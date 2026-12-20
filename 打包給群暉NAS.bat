@@ -42,6 +42,14 @@ if exist ".git" (
     exit /b 1
   )
 )
+if exist "static" (
+  robocopy "%CD%\static" "%DEST%\static" /E /NFL /NDL /NJH /NJS /NC /NS >nul
+  if errorlevel 8 (
+    echo [錯誤] 複製 static 資料夾失敗！
+    pause
+    exit /b 1
+  )
+)
 
 echo [3/4] 匯出目前完整的 PostgreSQL 資料庫（群暉首次啟動將自動匯入）...
 python -B -c "import pathlib, subprocess, sys; r=subprocess.run(['docker','exec','shopee-pg-v1','pg_dump','-U','shopee','-d','shopee_finance','--encoding=UTF8','--no-owner','--no-privileges'], capture_output=True, check=True); data=r.stdout; assert len(data)>10000 and not data.startswith(b'\xef\xbb\xbf'), f'invalid pg_dump size={len(data)}'; out=pathlib.Path(sys.argv[1]); out.write_bytes(data); print(f'  已匯出 {out} ({len(data):,} bytes, UTF-8 無 BOM)')" "%DEST%\initdb\01_shopee_finance.sql"

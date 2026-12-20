@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir --default-timeout=100 -r /app/requirements.txt
 
 # 複製應用程式碼（群暉實際運行時會掛載 .:/app 以支援一鍵拉取更新）
 COPY *.py *.html *.json *.sql VERSION /app/
+COPY static /app/static
 
 RUN mkdir -p /app/storage/attachments /app/storage/uploads /app/storage/open_cache
 

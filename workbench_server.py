@@ -1519,6 +1519,22 @@ def _upload_bytes(body):
 # ---------- HTTP ----------
 BIND_HOST = os.environ.get("SHOPEE_BIND_HOST", "0.0.0.0").strip() or "0.0.0.0"
 
+_STATIC_MIME = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".json": "application/json; charset=utf-8",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".map": "application/json; charset=utf-8",
+}
+
 _ALLOWED_ORIGINS = {
     f"http://127.0.0.1:{PORT}",
     f"http://localhost:{PORT}",
@@ -1644,8 +1660,8 @@ class H(BaseHTTPRequestHandler):
             # 瀏覽器重新整理或關閉分頁時會中斷連線，屬正常現象，不該噴 traceback
             pass
 
-    def _send_file(self, fp, ctype="text/html; charset=utf-8", download_name=None):
-        """直接回傳本機檔案（供根路徑載入工作台頁面或附件下載）"""
+    def _send_file(self, fp, ctype="text/html; charset=utf-8", download_name=None, cache_control="no-store"):
+        """直接回傳本機檔案（供根路徑載入工作台頁面、靜態資源或附件下載）"""
         try:
             with open(fp, "rb") as f:
                 body = f.read()
@@ -1658,7 +1674,7 @@ class H(BaseHTTPRequestHandler):
         if download_name:
             safe_disp = os.path.basename(download_name)
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(safe_disp)}")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         try:
             self.end_headers()
             self.wfile.write(body)
@@ -1741,6 +1757,31 @@ class H(BaseHTTPRequestHandler):
                     self._send_file(fp)
                 else:
                     self._send(api_err("找不到 工作台_正式版_v1.0.html", "ERR_NOT_FOUND"), 404)
+                return
+            if p.startswith("/static/"):
+                rel = unquote(p[len("/static/"):])
+                if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+                    self._send(api_err("無效的靜態資源路徑", "ERR_BAD_REQUEST"), 400)
+                    return
+                parts = [seg for seg in rel.split("/") if seg]
+                if not parts or any(seg in (".", "..") for seg in parts):
+                    self._send(api_err("無效的靜態資源路徑", "ERR_BAD_REQUEST"), 400)
+                    return
+                base_real = os.path.realpath(os.path.join(HERE, "static"))
+                target_real = os.path.realpath(os.path.join(base_real, *parts))
+                try:
+                    in_static = os.path.commonpath([base_real, target_real]) == base_real
+                except ValueError:
+                    in_static = False
+                if not in_static or target_real == base_real:
+                    self._send(api_err("禁止存取靜態目錄外路徑", "ERR_FORBIDDEN"), 403)
+                    return
+                if not os.path.isfile(target_real):
+                    self._send(api_err("找不到靜態資源", "ERR_NOT_FOUND"), 404)
+                    return
+                ext = os.path.splitext(target_real)[1].lower()
+                ctype = _STATIC_MIME.get(ext) or _mime_of(target_real)
+                self._send_file(target_real, ctype=ctype, cache_control="no-cache")
                 return
             # 允許直接以檔名開啟本目錄下的 HTML（含中文檔名）。
             # 只接受單層安全檔名，禁止路徑穿越；其餘交給後面的 API / 404 處理。
