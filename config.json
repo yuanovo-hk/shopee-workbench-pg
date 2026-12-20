@@ -1,0 +1,18 @@
+{
+  "port": 8766,
+  "pg": {
+    "host": "127.0.0.1",
+    "port": 5433,
+    "dbname": "shopee_finance",
+    "user": "shopee",
+    "password": "shopee_local_2026",
+    "min_size": 2,
+    "max_size": 20
+  },
+  "storage_dir": "storage",
+  "active_year": "2026",
+  "update": {
+    "repo": "https://github.com/yuanovo-hk/shopee-workbench-pg.git",
+    "branch": "main"
+  }
+}

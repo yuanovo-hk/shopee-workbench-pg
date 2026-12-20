@@ -1,0 +1,2263 @@
+{
+  "01 公司": [
+    {
+      "name": "設立登記日期",
+      "field_name": "設立登記日期",
+      "type": "datetime"
+    },
+    {
+      "name": "公司登記日期(最新)",
+      "field_name": "公司登記日期(最新)",
+      "type": "datetime"
+    },
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "number"
+    },
+    {
+      "name": "登記地址",
+      "field_name": "登記地址",
+      "type": "text"
+    },
+    {
+      "name": "連絡電話",
+      "field_name": "連絡電話",
+      "type": "text"
+    },
+    {
+      "name": "負責人",
+      "field_name": "負責人",
+      "type": "text"
+    },
+    {
+      "name": "公司英文名字",
+      "field_name": "公司英文名字",
+      "type": "text"
+    },
+    {
+      "name": "登記電話",
+      "field_name": "登記電話",
+      "type": "text"
+    },
+    {
+      "name": "銷項代開總額",
+      "field_name": "銷項代開總額",
+      "type": "text"
+    },
+    {
+      "name": "營業額總計",
+      "field_name": "營業額總計",
+      "type": "number"
+    },
+    {
+      "name": "賣場",
+      "field_name": "賣場",
+      "type": "link"
+    },
+    {
+      "name": "門號",
+      "field_name": "門號",
+      "type": "link"
+    },
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    },
+    {
+      "name": "負責聯絡人",
+      "field_name": "負責聯絡人",
+      "type": "text"
+    },
+    {
+      "name": "進出口卡發文日期",
+      "field_name": "進出口卡發文日期",
+      "type": "datetime"
+    },
+    {
+      "name": "公司履歷",
+      "field_name": "公司履歷",
+      "type": "link"
+    },
+    {
+      "name": "營運項目",
+      "field_name": "營運項目",
+      "type": "select"
+    },
+    {
+      "name": "國稅局登記日期(最新)",
+      "field_name": "國稅局登記日期(最新)",
+      "type": "datetime"
+    },
+    {
+      "name": "備註",
+      "field_name": "備註",
+      "type": "text"
+    },
+    {
+      "name": "統一編號／身分證字號",
+      "field_name": "統一編號／身分證字號",
+      "type": "text"
+    },
+    {
+      "name": "商務中心簽約日期",
+      "field_name": "商務中心簽約日期",
+      "type": "datetime"
+    },
+    {
+      "name": "最新狀態",
+      "field_name": "最新狀態",
+      "type": "select"
+    },
+    {
+      "name": "負責人身份證字號",
+      "field_name": "負責人身份證字號",
+      "type": "text"
+    },
+    {
+      "name": "銀行帳戶",
+      "field_name": "銀行帳戶",
+      "type": "link"
+    },
+    {
+      "name": "稅籍編號",
+      "field_name": "稅籍編號",
+      "type": "text"
+    },
+    {
+      "name": "公司類別",
+      "field_name": "公司類別",
+      "type": "select"
+    },
+    {
+      "name": "公司編號",
+      "field_name": "公司編號",
+      "type": "text"
+    },
+    {
+      "name": "購票證",
+      "field_name": "購票證",
+      "type": "select"
+    },
+    {
+      "name": "名稱：公司／自然人",
+      "field_name": "名稱：公司／自然人",
+      "type": "text"
+    },
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    }
+  ],
+  "02 人": [
+    {
+      "name": "錢包結算方式",
+      "field_name": "錢包結算方式",
+      "type": "text"
+    },
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "number"
+    },
+    {
+      "name": "備註",
+      "field_name": "備註",
+      "type": "text"
+    },
+    {
+      "name": "營運項目",
+      "field_name": "營運項目",
+      "type": "select"
+    },
+    {
+      "name": "賣場(業務)",
+      "field_name": "賣場(業務)",
+      "type": "link"
+    },
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    },
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    },
+    {
+      "name": "角色",
+      "field_name": "角色",
+      "type": "select"
+    },
+    {
+      "name": "雜支結算方式",
+      "field_name": "雜支結算方式",
+      "type": "text"
+    },
+    {
+      "name": "賣場(營運商)",
+      "field_name": "賣場(營運商)",
+      "type": "link"
+    },
+    {
+      "name": "名稱",
+      "field_name": "名稱",
+      "type": "text"
+    },
+    {
+      "name": "編號",
+      "field_name": "編號",
+      "type": "text"
+    },
+    {
+      "name": "付款資訊",
+      "field_name": "付款資訊",
+      "type": "text"
+    },
+    {
+      "name": "雜支帳本",
+      "field_name": "雜支帳本",
+      "type": "link"
+    },
+    {
+      "name": "聯絡電話",
+      "field_name": "聯絡電話",
+      "type": "text"
+    },
+    {
+      "name": "合作狀態",
+      "field_name": "合作狀態",
+      "type": "select"
+    }
+  ],
+  "03 銀行帳戶": [
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    },
+    {
+      "name": "負責人",
+      "field_name": "負責人",
+      "type": "text"
+    },
+    {
+      "name": "銀行代號",
+      "field_name": "銀行代號",
+      "type": "text"
+    },
+    {
+      "name": "營運項目",
+      "field_name": "營運項目",
+      "type": "select"
+    },
+    {
+      "name": "銀行全稱",
+      "field_name": "銀行全稱",
+      "type": "text"
+    },
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "number"
+    },
+    {
+      "name": "身份證字號/統一編號",
+      "field_name": "身份證字號/統一編號",
+      "type": "text"
+    },
+    {
+      "name": "銀行帳號",
+      "field_name": "銀行帳號",
+      "type": "text"
+    },
+    {
+      "name": "銀行戶名",
+      "field_name": "銀行戶名",
+      "type": "text"
+    },
+    {
+      "name": "類別",
+      "field_name": "類別",
+      "type": "select"
+    },
+    {
+      "name": "編號",
+      "field_name": "編號",
+      "type": "text"
+    },
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    },
+    {
+      "name": "賣場",
+      "field_name": "賣場",
+      "type": "link"
+    },
+    {
+      "name": "銀行名稱",
+      "field_name": "銀行名稱",
+      "type": "select"
+    },
+    {
+      "name": "所屬公司",
+      "field_name": "所屬公司",
+      "type": "link"
+    }
+  ],
+  "04 門號": [
+    {
+      "name": "姓名",
+      "field_name": "姓名",
+      "type": "text"
+    },
+    {
+      "name": "電話號碼",
+      "field_name": "電話號碼",
+      "type": "text"
+    },
+    {
+      "name": "門號者",
+      "field_name": "門號者",
+      "type": "text"
+    },
+    {
+      "name": "門號證明",
+      "field_name": "門號證明",
+      "type": "select"
+    },
+    {
+      "name": "門號類型",
+      "field_name": "門號類型",
+      "type": "select"
+    },
+    {
+      "name": "金額(月租or儲值)",
+      "field_name": "金額(月租or儲值)",
+      "type": "number"
+    },
+    {
+      "name": "電信公司",
+      "field_name": "電信公司",
+      "type": "select"
+    },
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    },
+    {
+      "name": "狀態",
+      "field_name": "狀態",
+      "type": "select"
+    },
+    {
+      "name": "類別",
+      "field_name": "類別",
+      "type": "select"
+    },
+    {
+      "name": "儲值/月租起始日",
+      "field_name": "儲值/月租起始日",
+      "type": "datetime"
+    },
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "number"
+    },
+    {
+      "name": "備註",
+      "field_name": "備註",
+      "type": "text"
+    },
+    {
+      "name": "下次儲值/續約日",
+      "field_name": "下次儲值/續約日",
+      "type": "datetime"
+    },
+    {
+      "name": "使用平台",
+      "field_name": "使用平台",
+      "type": "select"
+    },
+    {
+      "name": "所屬公司",
+      "field_name": "所屬公司",
+      "type": "link"
+    },
+    {
+      "name": "使用型態",
+      "field_name": "使用型態",
+      "type": "select"
+    },
+    {
+      "name": "賣場",
+      "field_name": "賣場",
+      "type": "link"
+    },
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    }
+  ],
+  "05 賣場": [
+    {
+      "name": "密碼",
+      "field_name": "密碼",
+      "type": "text"
+    },
+    {
+      "name": "個人戶申報狀態",
+      "field_name": "個人戶申報狀態",
+      "type": "select"
+    },
+    {
+      "name": "業務聯絡電話",
+      "field_name": "業務聯絡電話",
+      "type": "lookup"
+    },
+    {
+      "name": "關聯：公司",
+      "field_name": "關聯：公司",
+      "type": "link"
+    },
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    },
+    {
+      "name": "賣場最新狀態",
+      "field_name": "賣場最新狀態",
+      "type": "select"
+    },
+    {
+      "name": "高風險商品",
+      "field_name": "高風險商品",
+      "type": "select"
+    },
+    {
+      "name": "賣場帳號",
+      "field_name": "賣場帳號",
+      "type": "text"
+    },
+    {
+      "name": "巡檢記錄",
+      "field_name": "巡檢記錄",
+      "type": "link"
+    },
+    {
+      "name": "高風險賣家凍結審核",
+      "field_name": "高風險賣家凍結審核",
+      "type": "select"
+    },
+    {
+      "name": "營業額區間",
+      "field_name": "營業額區間",
+      "type": "select"
+    },
+    {
+      "name": "店鋪數設定值",
+      "field_name": "店鋪數設定值",
+      "type": "number"
+    },
+    {
+      "name": "營業額(月)",
+      "field_name": "營業額(月)",
+      "type": "number"
+    },
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "text"
+    },
+    {
+      "name": "銀行戶名",
+      "field_name": "銀行戶名",
+      "type": "lookup"
+    },
+    {
+      "name": "提領明細",
+      "field_name": "提領明細",
+      "type": "link"
+    },
+    {
+      "name": "門號類型",
+      "field_name": "門號類型",
+      "type": "select"
+    },
+    {
+      "name": "異常原因",
+      "field_name": "異常原因",
+      "type": "text"
+    },
+    {
+      "name": "公司統一編號",
+      "field_name": "公司統一編號",
+      "type": "lookup"
+    },
+    {
+      "name": "營運商聯絡電話",
+      "field_name": "營運商聯絡電話",
+      "type": "lookup"
+    },
+    {
+      "name": "進帳彙總類型",
+      "field_name": "進帳彙總類型",
+      "type": "select"
+    },
+    {
+      "name": "賣家宅配",
+      "field_name": "賣家宅配",
+      "type": "select"
+    },
+    {
+      "name": "代開發票金額",
+      "field_name": "代開發票金額",
+      "type": "number"
+    },
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    },
+    {
+      "name": "銀行全稱",
+      "field_name": "銀行全稱",
+      "type": "lookup"
+    },
+    {
+      "name": "廠商歷程",
+      "field_name": "廠商歷程",
+      "type": "link"
+    },
+    {
+      "name": "電子信箱",
+      "field_name": "電子信箱",
+      "type": "text"
+    },
+    {
+      "name": "關聯：門號",
+      "field_name": "關聯：門號",
+      "type": "link"
+    },
+    {
+      "name": "網路銷售提供",
+      "field_name": "網路銷售提供",
+      "type": "select"
+    },
+    {
+      "name": "銀行帳號",
+      "field_name": "銀行帳號",
+      "type": "lookup"
+    },
+    {
+      "name": "蝦皮賣場編號",
+      "field_name": "蝦皮賣場編號",
+      "type": "text"
+    },
+    {
+      "name": "賣場名稱",
+      "field_name": "賣場名稱",
+      "type": "text"
+    },
+    {
+      "name": "註冊狀態",
+      "field_name": "註冊狀態",
+      "type": "select"
+    },
+    {
+      "name": "期初餘額",
+      "field_name": "期初餘額",
+      "type": "number"
+    },
+    {
+      "name": "銷項編號",
+      "field_name": "銷項編號",
+      "type": "text"
+    },
+    {
+      "name": "戶主變更",
+      "field_name": "戶主變更",
+      "type": "link"
+    },
+    {
+      "name": "公開揭示",
+      "field_name": "公開揭示",
+      "type": "select"
+    },
+    {
+      "name": "期初基準年月",
+      "field_name": "期初基準年月",
+      "type": "text"
+    },
+    {
+      "name": "賣場販賣性質",
+      "field_name": "賣場販賣性質",
+      "type": "select"
+    },
+    {
+      "name": "錢包報表",
+      "field_name": "錢包報表",
+      "type": "link"
+    },
+    {
+      "name": "綁定類型",
+      "field_name": "綁定類型",
+      "type": "select"
+    },
+    {
+      "name": "營業額確認日",
+      "field_name": "營業額確認日",
+      "type": "datetime"
+    },
+    {
+      "name": "關聯：銀行帳戶",
+      "field_name": "關聯：銀行帳戶",
+      "type": "link"
+    },
+    {
+      "name": "門號者",
+      "field_name": "門號者",
+      "type": "lookup"
+    },
+    {
+      "name": "賣場注意事項",
+      "field_name": "賣場注意事項",
+      "type": "text"
+    },
+    {
+      "name": "對帳單彙總",
+      "field_name": "對帳單彙總",
+      "type": "link"
+    },
+    {
+      "name": "關聯：業務",
+      "field_name": "關聯：業務",
+      "type": "link"
+    },
+    {
+      "name": "進帳報表",
+      "field_name": "進帳報表",
+      "type": "link"
+    },
+    {
+      "name": "門號狀態",
+      "field_name": "門號狀態",
+      "type": "select"
+    },
+    {
+      "name": "關聯：營運商",
+      "field_name": "關聯：營運商",
+      "type": "link"
+    },
+    {
+      "name": "進項-發票設定",
+      "field_name": "進項-發票設定",
+      "type": "text"
+    },
+    {
+      "name": "公司負責人",
+      "field_name": "公司負責人",
+      "type": "lookup"
+    }
+  ],
+  "匯率參數": [
+    {
+      "name": "更新時間",
+      "field_name": "更新時間",
+      "type": "datetime"
+    },
+    {
+      "name": "開始日期KEY",
+      "field_name": "開始日期KEY",
+      "type": "text"
+    },
+    {
+      "name": "更新人",
+      "field_name": "更新人",
+      "type": "select"
+    },
+    {
+      "name": "結算日",
+      "field_name": "結算日",
+      "type": "datetime"
+    },
+    {
+      "name": "建立人",
+      "field_name": "建立人",
+      "type": "select"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "select"
+    },
+    {
+      "name": "起算日",
+      "field_name": "起算日",
+      "type": "datetime"
+    },
+    {
+      "name": "建立時間",
+      "field_name": "建立時間",
+      "type": "datetime"
+    },
+    {
+      "name": "記錄號碼",
+      "field_name": "記錄號碼",
+      "type": "text"
+    },
+    {
+      "name": "定期報表匯率",
+      "field_name": "定期報表匯率",
+      "type": "number"
+    }
+  ],
+  "06 公司履歷": [
+    {
+      "name": "Kintone記錄號碼",
+      "field_name": "Kintone記錄號碼",
+      "type": "text"
+    },
+    {
+      "name": "履歷摘要",
+      "field_name": "履歷摘要",
+      "type": "text"
+    },
+    {
+      "name": "明細編號",
+      "field_name": "明細編號",
+      "type": "text"
+    },
+    {
+      "name": "日期",
+      "field_name": "日期",
+      "type": "datetime"
+    },
+    {
+      "name": "到期日",
+      "field_name": "到期日",
+      "type": "datetime"
+    },
+    {
+      "name": "內容",
+      "field_name": "內容",
+      "type": "text"
+    },
+    {
+      "name": "所屬公司",
+      "field_name": "所屬公司",
+      "type": "link"
+    },
+    {
+      "name": "履歷類型",
+      "field_name": "履歷類型",
+      "type": "select"
+    },
+    {
+      "name": "狀態",
+      "field_name": "狀態",
+      "type": "select"
+    },
+    {
+      "name": "年限",
+      "field_name": "年限",
+      "type": "number"
+    },
+    {
+      "name": "原因",
+      "field_name": "原因",
+      "type": "text"
+    }
+  ],
+  "07 賣場巡檢": [
+    {
+      "name": "蝦皮賣場狀態",
+      "field_name": "蝦皮賣場狀態",
+      "type": "select"
+    },
+    {
+      "name": "巡檢備註",
+      "field_name": "巡檢備註",
+      "type": "text"
+    },
+    {
+      "name": "明細編號",
+      "field_name": "明細編號",
+      "type": "text"
+    },
+    {
+      "name": "所屬賣場",
+      "field_name": "所屬賣場",
+      "type": "link"
+    },
+    {
+      "name": "巡檢摘要",
+      "field_name": "巡檢摘要",
+      "type": "text"
+    },
+    {
+      "name": "巡檢日期",
+      "field_name": "巡檢日期",
+      "type": "datetime"
+    }
+  ],
+  "08 賣場戶主": [
+    {
+      "name": "明細編號",
+      "field_name": "明細編號",
+      "type": "text"
+    },
+    {
+      "name": "銀行資訊",
+      "field_name": "銀行資訊",
+      "type": "text"
+    },
+    {
+      "name": "所屬賣場",
+      "field_name": "所屬賣場",
+      "type": "link"
+    },
+    {
+      "name": "使用狀態",
+      "field_name": "使用狀態",
+      "type": "text"
+    },
+    {
+      "name": "迄日",
+      "field_name": "迄日",
+      "type": "datetime"
+    },
+    {
+      "name": "戶主名稱",
+      "field_name": "戶主名稱",
+      "type": "text"
+    },
+    {
+      "name": "原綁定銀行資訊",
+      "field_name": "原綁定銀行資訊",
+      "type": "text"
+    },
+    {
+      "name": "起日",
+      "field_name": "起日",
+      "type": "datetime"
+    },
+    {
+      "name": "變更備註",
+      "field_name": "變更備註",
+      "type": "text"
+    }
+  ],
+  "09 賣場廠商": [
+    {
+      "name": "起日",
+      "field_name": "起日",
+      "type": "datetime"
+    },
+    {
+      "name": "廠商備註",
+      "field_name": "廠商備註",
+      "type": "text"
+    },
+    {
+      "name": "電話備註",
+      "field_name": "電話備註",
+      "type": "text"
+    },
+    {
+      "name": "廠商狀態",
+      "field_name": "廠商狀態",
+      "type": "text"
+    },
+    {
+      "name": "迄日",
+      "field_name": "迄日",
+      "type": "datetime"
+    },
+    {
+      "name": "廠商",
+      "field_name": "廠商",
+      "type": "text"
+    },
+    {
+      "name": "明細編號",
+      "field_name": "明細編號",
+      "type": "text"
+    },
+    {
+      "name": "電話號碼",
+      "field_name": "電話號碼",
+      "type": "text"
+    },
+    {
+      "name": "所屬賣場",
+      "field_name": "所屬賣場",
+      "type": "link"
+    }
+  ],
+  "10 對帳單彙總": [
+    {
+      "name": "對帳區間",
+      "field_name": "對帳區間",
+      "type": "text"
+    },
+    {
+      "name": "買家支付商品金額A",
+      "field_name": "買家支付商品金額A",
+      "type": "number"
+    },
+    {
+      "name": "買家支付運費金額B",
+      "field_name": "買家支付運費金額B",
+      "type": "number"
+    },
+    {
+      "name": "檢核結果",
+      "field_name": "檢核結果",
+      "type": "formula"
+    },
+    {
+      "name": "報表識別號",
+      "field_name": "報表識別號",
+      "type": "text"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    },
+    {
+      "name": "賣場帳號",
+      "field_name": "賣場帳號",
+      "type": "text"
+    },
+    {
+      "name": "會員編號",
+      "field_name": "會員編號",
+      "type": "text"
+    },
+    {
+      "name": "發票收件截止日",
+      "field_name": "發票收件截止日",
+      "type": "text"
+    },
+    {
+      "name": "銷售金額未稅",
+      "field_name": "銷售金額未稅",
+      "type": "number"
+    },
+    {
+      "name": "檢核3_未稅營業稅",
+      "field_name": "檢核3_未稅營業稅",
+      "type": "formula"
+    },
+    {
+      "name": "檢核2_應開",
+      "field_name": "檢核2_應開",
+      "type": "formula"
+    },
+    {
+      "name": "買家退款金額C",
+      "field_name": "買家退款金額C",
+      "type": "number"
+    },
+    {
+      "name": "合計總金額",
+      "field_name": "合計總金額",
+      "type": "number"
+    },
+    {
+      "name": "銷帳序號",
+      "field_name": "銷帳序號",
+      "type": "text"
+    },
+    {
+      "name": "發票筆數",
+      "field_name": "發票筆數",
+      "type": "number"
+    },
+    {
+      "name": "檢核4_營業稅率",
+      "field_name": "檢核4_營業稅率",
+      "type": "formula"
+    },
+    {
+      "name": "賣場優惠券D",
+      "field_name": "賣場優惠券D",
+      "type": "number"
+    },
+    {
+      "name": "應開立發票金額",
+      "field_name": "應開立發票金額",
+      "type": "number"
+    },
+    {
+      "name": "對帳單PDF",
+      "field_name": "對帳單PDF",
+      "type": "attachment"
+    },
+    {
+      "name": "非當月個案調整E",
+      "field_name": "非當月個案調整E",
+      "type": "number"
+    },
+    {
+      "name": "所屬賣場",
+      "field_name": "所屬賣場",
+      "type": "link"
+    },
+    {
+      "name": "檢核1_合計",
+      "field_name": "檢核1_合計",
+      "type": "formula"
+    },
+    {
+      "name": "服務費總金額",
+      "field_name": "服務費總金額",
+      "type": "number"
+    },
+    {
+      "name": "營業稅",
+      "field_name": "營業稅",
+      "type": "number"
+    },
+    {
+      "name": "明細",
+      "field_name": "明細",
+      "type": "link"
+    }
+  ],
+  "11 對帳單明細": [
+    {
+      "name": "買家退款金額",
+      "field_name": "買家退款金額",
+      "type": "number"
+    },
+    {
+      "name": "對帳月份",
+      "field_name": "對帳月份",
+      "type": "text"
+    },
+    {
+      "name": "買家支付運費金額",
+      "field_name": "買家支付運費金額",
+      "type": "number"
+    },
+    {
+      "name": "買家支付商品金額",
+      "field_name": "買家支付商品金額",
+      "type": "number"
+    },
+    {
+      "name": "賣場優惠券",
+      "field_name": "賣場優惠券",
+      "type": "number"
+    },
+    {
+      "name": "類型",
+      "field_name": "類型",
+      "type": "select"
+    },
+    {
+      "name": "對帳區間",
+      "field_name": "對帳區間",
+      "type": "text"
+    },
+    {
+      "name": "應開立發票金額",
+      "field_name": "應開立發票金額",
+      "type": "number"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    },
+    {
+      "name": "蝦皮帳號",
+      "field_name": "蝦皮帳號",
+      "type": "text"
+    },
+    {
+      "name": "發票筆數",
+      "field_name": "發票筆數",
+      "type": "number"
+    },
+    {
+      "name": "銷帳序號",
+      "field_name": "銷帳序號",
+      "type": "text"
+    },
+    {
+      "name": "訂單編號",
+      "field_name": "訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "合計總金額",
+      "field_name": "合計總金額",
+      "type": "number"
+    },
+    {
+      "name": "服務費總金額",
+      "field_name": "服務費總金額",
+      "type": "number"
+    },
+    {
+      "name": "對帳單彙總",
+      "field_name": "對帳單彙總",
+      "type": "link"
+    }
+  ],
+  "12 稅單明細": [
+    {
+      "name": "快遞業者",
+      "field_name": "快遞業者",
+      "type": "text"
+    },
+    {
+      "name": "提裝貨單號",
+      "field_name": "提裝貨單號",
+      "type": "text"
+    },
+    {
+      "name": "船(機)名及呼號(班次)",
+      "field_name": "船(機)名及呼號(班次)",
+      "type": "text"
+    },
+    {
+      "name": "檢核結果",
+      "field_name": "檢核結果",
+      "type": "formula"
+    },
+    {
+      "name": "報單號碼",
+      "field_name": "報單號碼",
+      "type": "text"
+    },
+    {
+      "name": "列印者代號",
+      "field_name": "列印者代號",
+      "type": "text"
+    },
+    {
+      "name": "納稅義務人",
+      "field_name": "納稅義務人",
+      "type": "text"
+    },
+    {
+      "name": "進口稅",
+      "field_name": "進口稅",
+      "type": "number"
+    },
+    {
+      "name": "填發日期（繳款日期）",
+      "field_name": "填發日期（繳款日期）",
+      "type": "datetime"
+    },
+    {
+      "name": "報關行箱號",
+      "field_name": "報關行箱號",
+      "type": "text"
+    },
+    {
+      "name": "檢核2_營業稅",
+      "field_name": "檢核2_營業稅",
+      "type": "formula"
+    },
+    {
+      "name": "稅費合計",
+      "field_name": "稅費合計",
+      "type": "number"
+    },
+    {
+      "name": "填發關員",
+      "field_name": "填發關員",
+      "type": "text"
+    },
+    {
+      "name": "稅單PDF",
+      "field_name": "稅單PDF",
+      "type": "attachment"
+    },
+    {
+      "name": "進口貨物日期",
+      "field_name": "進口貨物日期",
+      "type": "text"
+    },
+    {
+      "name": "檢核4_統編",
+      "field_name": "檢核4_統編",
+      "type": "formula"
+    },
+    {
+      "name": "稅單號碼",
+      "field_name": "稅單號碼",
+      "type": "text"
+    },
+    {
+      "name": "統一編號",
+      "field_name": "統一編號",
+      "type": "text"
+    },
+    {
+      "name": "推廣貿易服務費",
+      "field_name": "推廣貿易服務費",
+      "type": "number"
+    },
+    {
+      "name": "檢核3_稅單號",
+      "field_name": "檢核3_稅單號",
+      "type": "formula"
+    },
+    {
+      "name": "進口年月",
+      "field_name": "進口年月",
+      "type": "text"
+    },
+    {
+      "name": "備註",
+      "field_name": "備註",
+      "type": "text"
+    },
+    {
+      "name": "件數",
+      "field_name": "件數",
+      "type": "number"
+    },
+    {
+      "name": "營業稅稅基",
+      "field_name": "營業稅稅基",
+      "type": "number"
+    },
+    {
+      "name": "貨名",
+      "field_name": "貨名",
+      "type": "text"
+    },
+    {
+      "name": "營業稅",
+      "field_name": "營業稅",
+      "type": "number"
+    },
+    {
+      "name": "報表識別號",
+      "field_name": "報表識別號",
+      "type": "text"
+    },
+    {
+      "name": "檢核1_合計",
+      "field_name": "檢核1_合計",
+      "type": "formula"
+    }
+  ],
+  "Summary": [
+    {
+      "name": "檢核摘要",
+      "field_name": "檢核摘要",
+      "type": "formula"
+    },
+    {
+      "name": "營業額總計",
+      "field_name": "營業額總計",
+      "type": "formula"
+    },
+    {
+      "name": "運費折扣",
+      "field_name": "運費折扣",
+      "type": "number"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "attachment"
+    },
+    {
+      "name": "關聯：賣場",
+      "field_name": "關聯：賣場",
+      "type": "link"
+    },
+    {
+      "name": "購買總金額 小計",
+      "field_name": "購買總金額 小計",
+      "type": "formula"
+    },
+    {
+      "name": "總花費_計算",
+      "field_name": "總花費_計算",
+      "type": "formula"
+    },
+    {
+      "name": "賣場優惠券",
+      "field_name": "賣場優惠券",
+      "type": "number"
+    },
+    {
+      "name": "賣場帳號",
+      "field_name": "賣場帳號",
+      "type": "text"
+    },
+    {
+      "name": "銀行帳號來源",
+      "field_name": "銀行帳號來源",
+      "type": "text"
+    },
+    {
+      "name": "賣場商品促銷折扣",
+      "field_name": "賣場商品促銷折扣",
+      "type": "number"
+    },
+    {
+      "name": "賣家負擔蝦幣回饋共資券",
+      "field_name": "賣家負擔蝦幣回饋共資券",
+      "type": "number"
+    },
+    {
+      "name": "銀行名稱",
+      "field_name": "銀行名稱",
+      "type": "text"
+    },
+    {
+      "name": "彙總檢核",
+      "field_name": "彙總檢核",
+      "type": "formula"
+    },
+    {
+      "name": "銀行資訊",
+      "field_name": "銀行資訊",
+      "type": "formula"
+    },
+    {
+      "name": "其他服務費",
+      "field_name": "其他服務費",
+      "type": "number"
+    },
+    {
+      "name": "蝦皮補助運費",
+      "field_name": "蝦皮補助運費",
+      "type": "number"
+    },
+    {
+      "name": "賣家負擔共資券",
+      "field_name": "賣家負擔共資券",
+      "type": "number"
+    },
+    {
+      "name": "帳款調整",
+      "field_name": "帳款調整",
+      "type": "link"
+    },
+    {
+      "name": "蝦皮代付運費",
+      "field_name": "蝦皮代付運費",
+      "type": "number"
+    },
+    {
+      "name": "服務費明細",
+      "field_name": "服務費明細",
+      "type": "link"
+    },
+    {
+      "name": "退款金額",
+      "field_name": "退款金額",
+      "type": "number"
+    },
+    {
+      "name": "金流與系統處理費",
+      "field_name": "金流與系統處理費",
+      "type": "number"
+    },
+    {
+      "name": "商品原價",
+      "field_name": "商品原價",
+      "type": "number"
+    },
+    {
+      "name": "期間迄",
+      "field_name": "期間迄",
+      "type": "datetime"
+    },
+    {
+      "name": "成交手續費",
+      "field_name": "成交手續費",
+      "type": "number"
+    },
+    {
+      "name": "買家支付運費",
+      "field_name": "買家支付運費",
+      "type": "number"
+    },
+    {
+      "name": "全部入帳金額",
+      "field_name": "全部入帳金額",
+      "type": "formula"
+    },
+    {
+      "name": "營業額差異",
+      "field_name": "營業額差異",
+      "type": "formula"
+    },
+    {
+      "name": "累計帳款調整",
+      "field_name": "累計帳款調整",
+      "type": "formula"
+    },
+    {
+      "name": "總花費",
+      "field_name": "總花費",
+      "type": "formula"
+    },
+    {
+      "name": "進帳明細",
+      "field_name": "進帳明細",
+      "type": "link"
+    },
+    {
+      "name": "報表識別號",
+      "field_name": "報表識別號",
+      "type": "text"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "text"
+    },
+    {
+      "name": "賣家蝦幣回饋券",
+      "field_name": "賣家蝦幣回饋券",
+      "type": "number"
+    },
+    {
+      "name": "帳號類型",
+      "field_name": "帳號類型",
+      "type": "formula"
+    },
+    {
+      "name": "賣家運費總支付 小計",
+      "field_name": "賣家運費總支付 小計",
+      "type": "formula"
+    },
+    {
+      "name": "賣場運費補助(參考用)",
+      "field_name": "賣場運費補助(參考用)",
+      "type": "number"
+    },
+    {
+      "name": "營業額_計算",
+      "field_name": "營業額_計算",
+      "type": "formula"
+    },
+    {
+      "name": "退貨運費",
+      "field_name": "退貨運費",
+      "type": "number"
+    },
+    {
+      "name": "銀行帳號",
+      "field_name": "銀行帳號",
+      "type": "text"
+    },
+    {
+      "name": "期間起",
+      "field_name": "期間起",
+      "type": "datetime"
+    },
+    {
+      "name": "全部入帳_計算",
+      "field_name": "全部入帳_計算",
+      "type": "formula"
+    },
+    {
+      "name": "優惠碼 ＆ 回饋金 小計",
+      "field_name": "優惠碼 ＆ 回饋金 小計",
+      "type": "formula"
+    },
+    {
+      "name": "AMS推廣費用",
+      "field_name": "AMS推廣費用",
+      "type": "number"
+    },
+    {
+      "name": "成交 ＆ 金流手續費 小計",
+      "field_name": "成交 ＆ 金流手續費 小計",
+      "type": "formula"
+    },
+    {
+      "name": "入帳差異",
+      "field_name": "入帳差異",
+      "type": "formula"
+    },
+    {
+      "name": "蝦皮補貼金額",
+      "field_name": "蝦皮補貼金額",
+      "type": "number"
+    },
+    {
+      "name": "銀行帳號姓名",
+      "field_name": "銀行帳號姓名",
+      "type": "text"
+    }
+  ],
+  "Income": [
+    {
+      "name": "期間迄",
+      "field_name": "期間迄",
+      "type": "datetime"
+    },
+    {
+      "name": "金流與系統處理費率",
+      "field_name": "金流與系統處理費率",
+      "type": "number"
+    },
+    {
+      "name": "其他服務費",
+      "field_name": "其他服務費",
+      "type": "number"
+    },
+    {
+      "name": "分期付款期數",
+      "field_name": "分期付款期數",
+      "type": "number"
+    },
+    {
+      "name": "退貨運費",
+      "field_name": "退貨運費",
+      "type": "number"
+    },
+    {
+      "name": "退款金額",
+      "field_name": "退款金額",
+      "type": "number"
+    },
+    {
+      "name": "賣家蝦幣回饋券",
+      "field_name": "賣家蝦幣回饋券",
+      "type": "number"
+    },
+    {
+      "name": "買家帳號",
+      "field_name": "買家帳號",
+      "type": "text"
+    },
+    {
+      "name": "成交手續費",
+      "field_name": "成交手續費",
+      "type": "number"
+    },
+    {
+      "name": "AMS推廣費用",
+      "field_name": "AMS推廣費用",
+      "type": "number"
+    },
+    {
+      "name": "優惠代碼",
+      "field_name": "優惠代碼",
+      "type": "text"
+    },
+    {
+      "name": "所屬報表識別號",
+      "field_name": "所屬報表識別號",
+      "type": "formula"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    },
+    {
+      "name": "撥款來源",
+      "field_name": "撥款來源",
+      "type": "text"
+    },
+    {
+      "name": "蝦皮補貼金額",
+      "field_name": "蝦皮補貼金額",
+      "type": "number"
+    },
+    {
+      "name": "商品原價",
+      "field_name": "商品原價",
+      "type": "number"
+    },
+    {
+      "name": "買家支付運費",
+      "field_name": "買家支付運費",
+      "type": "number"
+    },
+    {
+      "name": "金流與系統處理費",
+      "field_name": "金流與系統處理費",
+      "type": "number"
+    },
+    {
+      "name": "關聯：進帳報表",
+      "field_name": "關聯：進帳報表",
+      "type": "link"
+    },
+    {
+      "name": "賣場商品促銷折扣",
+      "field_name": "賣場商品促銷折扣",
+      "type": "number"
+    },
+    {
+      "name": "所屬結算年月KEY",
+      "field_name": "所屬結算年月KEY",
+      "type": "formula"
+    },
+    {
+      "name": "期間起",
+      "field_name": "期間起",
+      "type": "datetime"
+    },
+    {
+      "name": "蝦皮代付運費",
+      "field_name": "蝦皮代付運費",
+      "type": "number"
+    },
+    {
+      "name": "損失賠償",
+      "field_name": "損失賠償",
+      "type": "number"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "蝦皮補助運費",
+      "field_name": "蝦皮補助運費",
+      "type": "number"
+    },
+    {
+      "name": "訂單成立日期",
+      "field_name": "訂單成立日期",
+      "type": "datetime"
+    },
+    {
+      "name": "賣場運費補助(參考用)",
+      "field_name": "賣場運費補助(參考用)",
+      "type": "number"
+    },
+    {
+      "name": "退款編號",
+      "field_name": "退款編號",
+      "type": "text"
+    },
+    {
+      "name": "序號",
+      "field_name": "序號",
+      "type": "number"
+    },
+    {
+      "name": "訂單編號",
+      "field_name": "訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "錢包入帳金額",
+      "field_name": "錢包入帳金額",
+      "type": "number"
+    },
+    {
+      "name": "賣場優惠券",
+      "field_name": "賣場優惠券",
+      "type": "number"
+    },
+    {
+      "name": "錢包入帳日期",
+      "field_name": "錢包入帳日期",
+      "type": "datetime"
+    },
+    {
+      "name": "買家付款方式",
+      "field_name": "買家付款方式",
+      "type": "text"
+    }
+  ],
+  "Service Fee Details": [
+    {
+      "name": "關聯：進帳報表",
+      "field_name": "關聯：進帳報表",
+      "type": "link"
+    },
+    {
+      "name": "所屬結算年月KEY",
+      "field_name": "所屬結算年月KEY",
+      "type": "formula"
+    },
+    {
+      "name": "蝦皮店到店-環保無包裝訂單處理費",
+      "field_name": "蝦皮店到店-環保無包裝訂單處理費",
+      "type": "number"
+    },
+    {
+      "name": "預購訂單服務費",
+      "field_name": "預購訂單服務費",
+      "type": "number"
+    },
+    {
+      "name": "免運及進階賣家專案 6% 服務費",
+      "field_name": "免運及進階賣家專案 6% 服務費",
+      "type": "number"
+    },
+    {
+      "name": "費用合計",
+      "field_name": "費用合計",
+      "type": "number"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    },
+    {
+      "name": "期間迄",
+      "field_name": "期間迄",
+      "type": "datetime"
+    },
+    {
+      "name": "期間起",
+      "field_name": "期間起",
+      "type": "datetime"
+    },
+    {
+      "name": "物流隱碼服務費",
+      "field_name": "物流隱碼服務費",
+      "type": "number"
+    },
+    {
+      "name": "訂單編號",
+      "field_name": "訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "蝦幣回饋專案(長期版5倍) 1.5%",
+      "field_name": "蝦幣回饋專案(長期版5倍) 1.5%",
+      "type": "number"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "免運補貼方案(長期版) 7% 服務費",
+      "field_name": "免運補貼方案(長期版) 7% 服務費",
+      "type": "number"
+    }
+  ],
+  "Adjustment": [
+    {
+      "name": "所屬結算年月KEY",
+      "field_name": "所屬結算年月KEY",
+      "type": "formula"
+    },
+    {
+      "name": "期間迄",
+      "field_name": "期間迄",
+      "type": "datetime"
+    },
+    {
+      "name": "相關訂單編號",
+      "field_name": "相關訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "調整原因",
+      "field_name": "調整原因",
+      "type": "text"
+    },
+    {
+      "name": "關聯：進帳報表",
+      "field_name": "關聯：進帳報表",
+      "type": "link"
+    },
+    {
+      "name": "期間起",
+      "field_name": "期間起",
+      "type": "datetime"
+    },
+    {
+      "name": "累計帳款調整",
+      "field_name": "累計帳款調整",
+      "type": "formula"
+    },
+    {
+      "name": "明細",
+      "field_name": "明細",
+      "type": "link"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    }
+  ],
+  "Adjustment Detail": [
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "text"
+    },
+    {
+      "name": "識別",
+      "field_name": "識別",
+      "type": "text"
+    },
+    {
+      "name": "錢包入帳日期",
+      "field_name": "錢包入帳日期",
+      "type": "datetime"
+    },
+    {
+      "name": "金額",
+      "field_name": "金額",
+      "type": "number"
+    },
+    {
+      "name": "調整原因",
+      "field_name": "調整原因",
+      "type": "text"
+    },
+    {
+      "name": "所屬結算年月KEY",
+      "field_name": "所屬結算年月KEY",
+      "type": "formula"
+    },
+    {
+      "name": "關聯：Adjustment",
+      "field_name": "關聯：Adjustment",
+      "type": "link"
+    },
+    {
+      "name": "期間起",
+      "field_name": "期間起",
+      "type": "datetime"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "相關訂單編號",
+      "field_name": "相關訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "序號",
+      "field_name": "序號",
+      "type": "number"
+    },
+    {
+      "name": "撥款日期",
+      "field_name": "撥款日期",
+      "type": "datetime"
+    },
+    {
+      "name": "調整種類描述",
+      "field_name": "調整種類描述",
+      "type": "text"
+    },
+    {
+      "name": "期間迄",
+      "field_name": "期間迄",
+      "type": "datetime"
+    }
+  ],
+  "Transaction Report": [
+    {
+      "name": "進帳筆數",
+      "field_name": "進帳筆數",
+      "type": "number"
+    },
+    {
+      "name": "開始日期",
+      "field_name": "開始日期",
+      "type": "datetime"
+    },
+    {
+      "name": "結束日期",
+      "field_name": "結束日期",
+      "type": "datetime"
+    },
+    {
+      "name": "明細筆數_計算",
+      "field_name": "明細筆數_計算",
+      "type": "formula"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "合計差異",
+      "field_name": "合計差異",
+      "type": "formula"
+    },
+    {
+      "name": "交易明細",
+      "field_name": "交易明細",
+      "type": "link"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "text"
+    },
+    {
+      "name": "支出總計",
+      "field_name": "支出總計",
+      "type": "number"
+    },
+    {
+      "name": "進帳總計",
+      "field_name": "進帳總計",
+      "type": "number"
+    },
+    {
+      "name": "批次",
+      "field_name": "批次",
+      "type": "text"
+    },
+    {
+      "name": "彙總檢核",
+      "field_name": "彙總檢核",
+      "type": "formula"
+    },
+    {
+      "name": "幣值",
+      "field_name": "幣值",
+      "type": "text"
+    },
+    {
+      "name": "筆數差異",
+      "field_name": "筆數差異",
+      "type": "formula"
+    },
+    {
+      "name": "報表識別號",
+      "field_name": "報表識別號",
+      "type": "text"
+    },
+    {
+      "name": "關聯：賣場",
+      "field_name": "關聯：賣場",
+      "type": "link"
+    },
+    {
+      "name": "明細金額_計算",
+      "field_name": "明細金額_計算",
+      "type": "formula"
+    },
+    {
+      "name": "來源檔案",
+      "field_name": "來源檔案",
+      "type": "attachment"
+    },
+    {
+      "name": "檢核摘要",
+      "field_name": "檢核摘要",
+      "type": "formula"
+    },
+    {
+      "name": "支出筆數",
+      "field_name": "支出筆數",
+      "type": "number"
+    }
+  ],
+  "Transaction Detail": [
+    {
+      "name": "待調整金額",
+      "field_name": "待調整金額",
+      "type": "number"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "text"
+    },
+    {
+      "name": "訂單編號",
+      "field_name": "訂單編號",
+      "type": "text"
+    },
+    {
+      "name": "狀態",
+      "field_name": "狀態",
+      "type": "text"
+    },
+    {
+      "name": "損益",
+      "field_name": "損益",
+      "type": "number"
+    },
+    {
+      "name": "賣家帳號",
+      "field_name": "賣家帳號",
+      "type": "text"
+    },
+    {
+      "name": "進帳/支出",
+      "field_name": "進帳/支出",
+      "type": "text"
+    },
+    {
+      "name": "關聯：Transaction Report",
+      "field_name": "關聯：Transaction Report",
+      "type": "link"
+    },
+    {
+      "name": "批次",
+      "field_name": "批次",
+      "type": "text"
+    },
+    {
+      "name": "交易識別",
+      "field_name": "交易識別",
+      "type": "text"
+    },
+    {
+      "name": "金額",
+      "field_name": "金額",
+      "type": "number"
+    },
+    {
+      "name": "交易日期",
+      "field_name": "交易日期",
+      "type": "datetime"
+    },
+    {
+      "name": "描述",
+      "field_name": "描述",
+      "type": "text"
+    },
+    {
+      "name": "交易類型",
+      "field_name": "交易類型",
+      "type": "text"
+    }
+  ],
+  "17 雜支帳本": [
+    {
+      "name": "結算年月",
+      "field_name": "結算年月",
+      "type": "text"
+    },
+    {
+      "name": "信用卡",
+      "field_name": "信用卡",
+      "type": "select"
+    },
+    {
+      "name": "日期",
+      "field_name": "日期",
+      "type": "datetime"
+    },
+    {
+      "name": "細項分類",
+      "field_name": "細項分類",
+      "type": "select"
+    },
+    {
+      "name": "原幣金額",
+      "field_name": "原幣金額",
+      "type": "number"
+    },
+    {
+      "name": "營運商",
+      "field_name": "營運商",
+      "type": "text"
+    },
+    {
+      "name": "關聯：營運商",
+      "field_name": "關聯：營運商",
+      "type": "link"
+    },
+    {
+      "name": "幣別",
+      "field_name": "幣別",
+      "type": "select"
+    },
+    {
+      "name": "台幣TWD",
+      "field_name": "台幣TWD",
+      "type": "number"
+    },
+    {
+      "name": "費用類別",
+      "field_name": "費用類別",
+      "type": "select"
+    },
+    {
+      "name": "折合RMB",
+      "field_name": "折合RMB",
+      "type": "number"
+    },
+    {
+      "name": "匯率",
+      "field_name": "匯率",
+      "type": "number"
+    },
+    {
+      "name": "編號",
+      "field_name": "編號",
+      "type": "text"
+    },
+    {
+      "name": "原記錄號碼",
+      "field_name": "原記錄號碼",
+      "type": "text"
+    },
+    {
+      "name": "備註",
+      "field_name": "備註",
+      "type": "text"
+    }
+  ],
+  "15 批次提領": [
+    {
+      "name": "已提領金額",
+      "field_name": "已提領金額",
+      "type": "number"
+    },
+    {
+      "name": "賣場帳號",
+      "field_name": "賣場帳號",
+      "type": "text"
+    },
+    {
+      "name": "銀行",
+      "field_name": "銀行",
+      "type": "text"
+    },
+    {
+      "name": "提現金額",
+      "field_name": "提現金額",
+      "type": "number"
+    },
+    {
+      "name": "實際入款總額",
+      "field_name": "實際入款總額",
+      "type": "number"
+    },
+    {
+      "name": "寫入時間",
+      "field_name": "寫入時間",
+      "type": "text"
+    },
+    {
+      "name": "未提領金額",
+      "field_name": "未提領金額",
+      "type": "number"
+    },
+    {
+      "name": "批次",
+      "field_name": "批次",
+      "type": "text"
+    },
+    {
+      "name": "營業額",
+      "field_name": "營業額",
+      "type": "number"
+    },
+    {
+      "name": "稅金8%",
+      "field_name": "稅金8%",
+      "type": "number"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "text"
+    },
+    {
+      "name": "關聯：賣場",
+      "field_name": "關聯：賣場",
+      "type": "link"
+    },
+    {
+      "name": "識別號",
+      "field_name": "識別號",
+      "type": "text"
+    }
+  ],
+  "16 提領明細": [
+    {
+      "name": "批次選擇",
+      "field_name": "批次選擇",
+      "type": "text"
+    },
+    {
+      "name": "提領識別碼",
+      "field_name": "提領識別碼",
+      "type": "text"
+    },
+    {
+      "name": "結算年月KEY",
+      "field_name": "結算年月KEY",
+      "type": "text"
+    },
+    {
+      "name": "手續費",
+      "field_name": "手續費",
+      "type": "number"
+    },
+    {
+      "name": "銀行戶名",
+      "field_name": "銀行戶名",
+      "type": "text"
+    },
+    {
+      "name": "銀行帳號",
+      "field_name": "銀行帳號",
+      "type": "text"
+    },
+    {
+      "name": "賣場帳號",
+      "field_name": "賣場帳號",
+      "type": "text"
+    },
+    {
+      "name": "營運商",
+      "field_name": "營運商",
+      "type": "text"
+    },
+    {
+      "name": "提款金額",
+      "field_name": "提款金額",
+      "type": "number"
+    },
+    {
+      "name": "關聯：賣場",
+      "field_name": "關聯：賣場",
+      "type": "link"
+    },
+    {
+      "name": "銀行名稱",
+      "field_name": "銀行名稱",
+      "type": "select"
+    },
+    {
+      "name": "提款日期",
+      "field_name": "提款日期",
+      "type": "datetime"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+# 本地敏感資料、資料庫、原件與工作筆記不進版本控制
+.env
+config.local.json
+_data/
+storage/
+backups/
+pgdata/
+initdb/
+工作總結_*.md
+__pycache__/
+*.pyc
+*.pyo
+*.log

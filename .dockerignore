@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+.git/
+storage/
+backups/
+pgdata/
+initdb/
+_data/
+*.bat
+*.md
+*.txt
+docker-compose*.yml

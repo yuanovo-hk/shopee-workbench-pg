@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: shopee-pg-v1
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DB:-shopee_finance}
+      POSTGRES_USER: ${PG_USER:-shopee}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-shopee_local_2026}
+      TZ: Asia/Taipei
+      PGTZ: Asia/Taipei
+    ports:
+      - "127.0.0.1:${PG_PORT:-5433}:5432"
+    volumes:
+      - shopee_pg_v1_data:/var/lib/postgresql/data
+      - ./backups:/backups
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=512MB"
+      - "-c"
+      - "work_mem=32MB"
+      - "-c"
+      - "max_connections=150"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-shopee} -d ${PG_DB:-shopee_finance}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  shopee_pg_v1_data:
+    name: shopee_pg_v1_data

@@ -1,0 +1,347 @@
+-- 蝦皮帳務工作台 PostgreSQL v1 資料庫結構
+-- 適用 PostgreSQL 16+，支援多年度帳套、百萬筆級明細索引與本地原件附件管理。
+
+CREATE TABLE IF NOT EXISTS ledgers (
+    code        TEXT PRIMARY KEY,
+    year        TEXT NOT NULL UNIQUE,
+    label       TEXT NOT NULL,
+    is_active   BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO ledgers (code, year, label, is_active)
+VALUES ('2026', '2026', 'PostgreSQL 總帳庫', TRUE)
+ON CONFLICT (code) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS attachments (
+    token        TEXT PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    table_name   TEXT NOT NULL,
+    record_id    TEXT NOT NULL,
+    field_name   TEXT NOT NULL,
+    filename     TEXT NOT NULL,
+    sha256       TEXT NOT NULL,
+    size_bytes   BIGINT NOT NULL DEFAULT 0,
+    storage_path TEXT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_rec ON attachments (ledger_code, table_name, record_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha ON attachments (sha256);
+
+-- ==================== 基礎維度主檔 ====================
+
+CREATE TABLE IF NOT EXISTS t_01_company (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    name        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'名稱：公司／自然人', '')) STORED,
+    tax_id      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'統一編號／身分證字號', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t01_ledger_taxid ON t_01_company (ledger_code, tax_id);
+CREATE INDEX IF NOT EXISTS idx_t01_ledger_seq ON t_01_company (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_02_person (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    name        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'名稱', '')) STORED,
+    role        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'角色', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t02_ledger_role ON t_02_person (ledger_code, role);
+
+CREATE TABLE IF NOT EXISTS t_03_bank (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    bank_name   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'銀行名稱', '')) STORED,
+    bank_acct   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'銀行帳號', '')) STORED,
+    holder      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'銀行戶名', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t03_ledger ON t_03_bank (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_04_phone (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    phone_no    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'電話號碼', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t04_ledger ON t_04_phone (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_05_shop (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣場帳號', '')) STORED,
+    shop_no     TEXT GENERATED ALWAYS AS (COALESCE(fields->>'蝦皮賣場編號', '')) STORED,
+    acct_type   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'進帳彙總類型', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t05_ledger_acct ON t_05_shop (ledger_code, acct);
+
+CREATE TABLE IF NOT EXISTS t_rate (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_trate_ledger_ym ON t_rate (ledger_code, ym_key);
+
+-- 輔助主檔表（保留原 Lark 結構相容性）
+CREATE TABLE IF NOT EXISTS t_06_company_history (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t06_ledger ON t_06_company_history (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_07_shop_inspect (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t07_ledger ON t_07_shop_inspect (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_08_shop_owner (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t08_ledger ON t_08_shop_owner (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_09_shop_vendor (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t09_ledger ON t_09_shop_vendor (ledger_code, seq);
+
+-- ==================== 對帳單與海關稅單 ====================
+
+CREATE TABLE IF NOT EXISTS t_10_settlement (
+    record_id    TEXT PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    seq          BIGSERIAL,
+    fields       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_key   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'報表識別號', '')) STORED,
+    serial_no    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'銷帳序號', '')) STORED,
+    check_result TEXT GENERATED ALWAYS AS (COALESCE(fields->>'檢核結果', '')) STORED,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t10_ledger_serial ON t_10_settlement (ledger_code, serial_no);
+CREATE INDEX IF NOT EXISTS idx_t10_ledger_seq ON t_10_settlement (ledger_code, seq);
+
+CREATE TABLE IF NOT EXISTS t_11_settlement_detail (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    parent_rid  TEXT GENERATED ALWAYS AS (COALESCE(fields->'對帳單彙總'->>0, '')) STORED,
+    serial_no   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'銷帳序號', '')) STORED,
+    order_no    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'訂單編號', '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'蝦皮帳號', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE t_11_settlement_detail
+    ADD COLUMN IF NOT EXISTS parent_rid TEXT GENERATED ALWAYS AS (COALESCE(fields->'對帳單彙總'->>0, '')) STORED;
+CREATE INDEX IF NOT EXISTS idx_t11_ledger_parent ON t_11_settlement_detail (ledger_code, parent_rid);
+CREATE INDEX IF NOT EXISTS idx_t11_ledger_serial ON t_11_settlement_detail (ledger_code, serial_no);
+CREATE INDEX IF NOT EXISTS idx_t11_ledger_order ON t_11_settlement_detail (ledger_code, order_no);
+
+CREATE TABLE IF NOT EXISTS t_12_tax (
+    record_id    TEXT PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    seq          BIGSERIAL,
+    fields       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    tax_no       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'稅單號碼', '')) STORED,
+    tax_id       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'統一編號', '')) STORED,
+    taxpayer     TEXT GENERATED ALWAYS AS (COALESCE(fields->>'納稅義務人', '')) STORED,
+    carrier      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'快遞業者', '')) STORED,
+    import_ym    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'進口年月', '')) STORED,
+    check_result TEXT GENERATED ALWAYS AS (COALESCE(fields->>'檢核結果', '')) STORED,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_taxno ON t_12_tax (ledger_code, tax_no);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_taxid ON t_12_tax (ledger_code, tax_id);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_ym ON t_12_tax (ledger_code, import_ym);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_check ON t_12_tax (ledger_code, check_result);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_seq ON t_12_tax (ledger_code, seq);
+
+-- ==================== 進帳報表與百萬筆級明細 ====================
+
+CREATE TABLE IF NOT EXISTS t_income_summary (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_key  TEXT GENERATED ALWAYS AS (COALESCE(fields->>'報表識別號', '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣場帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    shop_rid    TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：賣場'->>0, '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tincsum_ledger_key ON t_income_summary (ledger_code, report_key);
+CREATE INDEX IF NOT EXISTS idx_tincsum_ledger_acct_ym ON t_income_summary (ledger_code, acct, ym_key);
+
+CREATE TABLE IF NOT EXISTS t_income (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_rid  TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：進帳報表'->>0, '')) STORED,
+    report_key  TEXT GENERATED ALWAYS AS (COALESCE(fields->>'所屬報表識別號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'所屬結算年月KEY', '')) STORED,
+    order_no    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'訂單編號', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tincome_ledger_rid ON t_income (ledger_code, report_rid);
+CREATE INDEX IF NOT EXISTS idx_tincome_ledger_key ON t_income (ledger_code, report_key);
+CREATE INDEX IF NOT EXISTS idx_tincome_ledger_ym ON t_income (ledger_code, ym_key);
+CREATE INDEX IF NOT EXISTS idx_tincome_ledger_order ON t_income (ledger_code, order_no);
+
+CREATE TABLE IF NOT EXISTS t_service_fee (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_rid  TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：進帳報表'->>0, '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'所屬結算年月KEY', '')) STORED,
+    order_no    TEXT GENERATED ALWAYS AS (COALESCE(fields->>'訂單編號', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tfee_ledger_rid ON t_service_fee (ledger_code, report_rid);
+CREATE INDEX IF NOT EXISTS idx_tfee_ledger_ym ON t_service_fee (ledger_code, ym_key);
+CREATE INDEX IF NOT EXISTS idx_tfee_ledger_order ON t_service_fee (ledger_code, order_no);
+
+CREATE TABLE IF NOT EXISTS t_adjustment (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_rid  TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：進帳報表'->>0, '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'所屬結算年月KEY', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tadj_ledger_rid ON t_adjustment (ledger_code, report_rid);
+
+CREATE TABLE IF NOT EXISTS t_adjustment_detail (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    adj_rid     TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：Adjustment'->>0, '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣家帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'所屬結算年月KEY', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tadjd_ledger_adjrid ON t_adjustment_detail (ledger_code, adj_rid);
+CREATE INDEX IF NOT EXISTS idx_tadjd_ledger_acct_ym ON t_adjustment_detail (ledger_code, acct, ym_key);
+
+-- ==================== 錢包報表、提領與雜支 ====================
+
+CREATE TABLE IF NOT EXISTS t_wallet_report (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_key  TEXT GENERATED ALWAYS AS (COALESCE(fields->>'報表識別號', '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣家帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    batch       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'批次', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_twr_ledger_acct_ym ON t_wallet_report (ledger_code, acct, ym_key);
+
+CREATE TABLE IF NOT EXISTS t_wallet_detail (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    report_rid  TEXT GENERATED ALWAYS AS (COALESCE(fields->'關聯：Transaction Report'->>0, '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣家帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    tx_id       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'交易識別', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_twd_ledger_rid ON t_wallet_detail (ledger_code, report_rid);
+CREATE INDEX IF NOT EXISTS idx_twd_ledger_acct_ym ON t_wallet_detail (ledger_code, acct, ym_key);
+CREATE INDEX IF NOT EXISTS idx_twd_ledger_txid ON t_wallet_detail (ledger_code, tx_id);
+
+CREATE TABLE IF NOT EXISTS t_15_batch_withdraw (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    batch_key   TEXT GENERATED ALWAYS AS (COALESCE(fields->>'識別號', '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣場帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t15_ledger_key ON t_15_batch_withdraw (ledger_code, batch_key);
+
+CREATE TABLE IF NOT EXISTS t_16_withdraw (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    wd_id       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'提領識別碼', '')) STORED,
+    acct        TEXT GENERATED ALWAYS AS (COALESCE(fields->>'賣場帳號', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月KEY', '')) STORED,
+    batch       TEXT GENERATED ALWAYS AS (COALESCE(fields->>'批次選擇', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t16_ledger_acct_ym ON t_16_withdraw (ledger_code, acct, ym_key);
+CREATE INDEX IF NOT EXISTS idx_t16_ledger_wdid ON t_16_withdraw (ledger_code, wd_id);
+
+CREATE TABLE IF NOT EXISTS t_17_expense (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    seq         BIGSERIAL,
+    fields      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    exp_id      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'編號', fields->>'支出識別碼', '')) STORED,
+    ym_key      TEXT GENERATED ALWAYS AS (COALESCE(fields->>'結算年月', fields->>'結算年月KEY', '')) STORED,
+    op          TEXT GENERATED ALWAYS AS (COALESCE(fields->>'營運商', '')) STORED,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_t17_ledger_ym ON t_17_expense (ledger_code, ym_key);
