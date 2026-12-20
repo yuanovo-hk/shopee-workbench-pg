@@ -54,6 +54,14 @@ def current_version():
 def _git(*args, timeout=20):
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if not env.get("HTTPS_PROXY") and not env.get("https_proxy"):
+        proxies = urllib.request.getproxies()
+        p_https = proxies.get("https") or proxies.get("http")
+        p_http = proxies.get("http") or p_https
+        if p_http:
+            env["HTTP_PROXY"] = p_http
+        if p_https:
+            env["HTTPS_PROXY"] = p_https
     cmd = ["git", "-C", str(HERE), "-c", f"safe.directory={HERE}"] + list(args)
     kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout, "env": env}
     if os.name == "nt":
