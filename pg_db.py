@@ -1903,7 +1903,7 @@ def list_closing_status(ledger):
                 ("income_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_income_summary WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
                 ("wallet_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_wallet_report WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
                 ("withdraw_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_16_withdraw WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
-                ("expense_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_17_expense WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
+                ("expense_n", "SELECT COALESCE(NULLIF(fields->>'結算年月', ''), NULLIF(fields->>'結算年月KEY', ''), substring(COALESCE(fields->>'日期', '') FROM '(20[0-9]{2}[-/]?[0-9]{2})'), '') AS ym, COUNT(*) AS c FROM t_17_expense WHERE ledger_code = %s GROUP BY 1"),
                 ("tax_n", "SELECT import_ym AS ym, COUNT(*) AS c FROM t_12_tax WHERE ledger_code = %s AND import_ym <> '' GROUP BY import_ym"),
                 ("settlement_n", "SELECT substring(COALESCE(fields->>'結算起日', fields->>'開立日期', fields->>'報表識別號', '') FROM '(20[0-9]{2}[-/]?[0-9]{2})') AS ym, COUNT(*) AS c FROM t_10_settlement WHERE ledger_code = %s GROUP BY 1"),
             ]
