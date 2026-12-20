@@ -1,7 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: shopee-pg-v1
+    container_name: shopee-pg-nas
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${PG_DB:-shopee_finance}
@@ -9,15 +9,14 @@ services:
       POSTGRES_PASSWORD: ${PG_PASSWORD:-shopee_local_2026}
       TZ: Asia/Taipei
       PGTZ: Asia/Taipei
-    ports:
-      - "127.0.0.1:${PG_PORT:-5433}:5432"
     volumes:
-      - shopee_pg_v1_data:/var/lib/postgresql/data
+      - ./pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
       - ./backups:/backups
     command:
       - "postgres"
       - "-c"
-      - "shared_buffers=512MB"
+      - "shared_buffers=256MB"
       - "-c"
       - "work_mem=32MB"
       - "-c"
@@ -28,6 +27,26 @@ services:
       timeout: 3s
       retries: 20
 
-volumes:
-  shopee_pg_v1_data:
-    name: shopee_pg_v1_data
+  workbench:
+    build: .
+    image: shopee-workbench-pg:v1
+    container_name: shopee-workbench-nas
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${PG_DB:-shopee_finance}
+      PGUSER: ${PG_USER:-shopee}
+      PGPASSWORD: ${PG_PASSWORD:-shopee_local_2026}
+      SHOPEE_BIND_HOST: 0.0.0.0
+      SHOPEE_UPDATE_REPO: ${SHOPEE_UPDATE_REPO:-https://github.com/yuanovo-hk/shopee-workbench-pg.git}
+      SHOPEE_UPDATE_BRANCH: ${SHOPEE_UPDATE_BRANCH:-main}
+      TZ: Asia/Taipei
+    ports:
+      - "8766:8766"
+    volumes:
+      # 掛載整個專案目錄：網頁內點「立即更新」git pull 會直接更新程式並在 2 秒內自動重啟
+      - .:/app

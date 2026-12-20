@@ -9,8 +9,8 @@
 1. 確認這台電腦的 Docker 正在執行（PostgreSQL 容器 `shopee-pg-v1` 運行中）。
 2. 雙擊執行 **`打包給群暉NAS.bat`**。
 3. 等它跑完（約 10～30 秒），會在 `E:\workbuddy\shopee_nas_deploy\` 產出一個已經整理好的資料夾，裡面包含：
-   - 所有工作台程式碼、`Dockerfile`、`docker-compose.yml`
-   - `initdb/01_shopee_finance.sql`（你目前全部 2026 帳庫的完整資料庫備份，NAS 第一次啟動時會**自動匯入**，不用手動操作！）
+   - 所有工作台程式碼、`Dockerfile`、開箱即用的 **`docker-compose.yml`**（已是完整群暉 `postgres` + `workbench` 堆疊，無需覆蓋或改名，且與 Git 版本一致）
+   - `initdb/01_shopee_finance.sql`（你目前全部 2026 帳庫的完整 UTF-8 資料庫備份，NAS 第一次啟動時會**自動匯入**，不用手動操作！）
    - `storage/`（全部 PDF 與 Excel 原件檔案庫）
    - `pgdata/` 與 `backups/`（空白資料夾，給 NAS 的 PostgreSQL 存資料與備份用）
 
@@ -22,6 +22,7 @@
 2. 進到 **`docker`** 共用資料夾，在裡面新建一個資料夾，命名為 **`shopee-workbench`**。
 3. 把剛才電腦上的 `E:\workbuddy\shopee_nas_deploy\` **裡面的全部檔案與子資料夾**，全部上傳（或透過網路芳鄰 SMB 複製）到群暉的 `/docker/shopee-workbench/` 裡面。
    - 上傳完成後，確認 `/docker/shopee-workbench/` 第一層直接看得到 `docker-compose.yml`、`Dockerfile`、`initdb`、`storage`、`pgdata`、`backups`。
+   - **貼心提醒**：若透過 File Station 拖曳上傳時略過了隱藏的 `.git` 資料夾也沒關係！群暉容器啟動後，日後點選網頁左下角「檢查更新 → 立即更新」時，系統會**自動補建 `.git` 並平滑同步 GitHub 最新程式碼**，同時 100% 保留 `pgdata/`、`storage/`、`backups/`、`initdb/`、`.env` 與 `config.local.json`。
 
 ---
 
@@ -32,7 +33,7 @@
 3. 填寫以下 3 格：
    - **專案名稱**：`shopee-workbench`
    - **路徑**：選擇剛剛上傳的 `/docker/shopee-workbench`
-   - **來源**：Container Manager 會自動偵測到資料夾裡的 `docker-compose.yml`（若問你是否使用既有的 `docker-compose.yml`，選 **使用既有的**）。
+   - **來源**：Container Manager 會自動偵測到資料夾裡開箱即用的 `docker-compose.yml`（若問你是否使用既有的 `docker-compose.yml`，選 **使用既有的**）。
 4. 一直點「下一步」→ **「完成」**。
    - 第一次建置映像檔並自動匯入資料庫大約需要 **1～3 分鐘**（會下載 `python:3.12-slim`、`postgres:16-alpine` 與安裝 Python 套件）。
    - 等看到專案狀態變成綠色「**正在執行（Running）**」（兩個容器 `shopee-pg-nas` 和 `shopee-workbench-nas` 都是綠燈）就大功告成！
@@ -60,11 +61,10 @@
   ```
   （每天自動備份一份 `.sql` 並保留最近 30 天，不佔空間又安心！）
 
-
 ---
 
 ## 日後更新工作台（網頁內一鍵完成）
 
 1. 在你自己的電腦改好程式後，雙擊執行 **`發布新版本到GitHub.bat`**（會自動遞增版本號並推送到 GitHub `yuanovo-hk/shopee-workbench-pg`）。
 2. 打開群暉上的工作台網頁（`http://<群暉NAS的IP>:8766`），點左側底部的 **「檢查更新」** → 點 **「立即更新」**。
-3. 工作台會自動從 GitHub 拉取最新程式碼、不更動任何資料庫與 PDF／Excel 原件，並於 2 秒內自動重啟並重新整理頁面！
+3. 工作台會自動從 GitHub 拉取最新程式碼（即使先前上傳時漏掉 `.git` 也會自動重建並同步）、不更動任何資料庫與 PDF／Excel 原件，並於 2 秒內自動重啟並重新整理頁面！

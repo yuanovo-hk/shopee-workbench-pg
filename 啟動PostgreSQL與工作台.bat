@@ -20,7 +20,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-docker compose up -d
+docker compose -f docker-compose.local.yml up -d
 if errorlevel 1 (
   echo [錯誤] 啟動 PostgreSQL 容器失敗，請檢查上方訊息。
   pause

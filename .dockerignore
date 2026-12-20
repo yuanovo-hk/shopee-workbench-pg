@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.pyo
 .git/
+.env
+config.local.json
 storage/
 backups/
 pgdata/
@@ -10,4 +12,6 @@ _data/
 *.bat
 *.md
 *.txt
+!requirements.txt
+*.log
 docker-compose*.yml

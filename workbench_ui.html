@@ -4660,13 +4660,14 @@ function renderRuleCard(title,rules,note){
 }
 
 const IS_LOCAL_HOST=(location.protocol==="file:"||["127.0.0.1","localhost","[::1]"].includes(location.hostname));
+let SERVER_LOCAL_DESKTOP=IS_LOCAL_HOST;
 
-/* 用本機 Excel 開啟來源檔案（本機走 POST /open-excel；內網遠端電腦改由瀏覽器直接下載後開啟） */
+/* 用本機 Excel 開啟來源檔案（本機桌面走 POST /open-excel；遠端或 NAS/Docker 改由瀏覽器直接下載後開啟） */
 async function openInExcel(el){
   const url=el.dataset.open||"";
   if(!url){toast("沒有來源檔案",true);return;}
   if(el.disabled)return;
-  if(!IS_LOCAL_HOST){
+  if(!SERVER_LOCAL_DESKTOP){
     const p=new URL(url,API_BASE).searchParams;
     p.set("dl","1");
     const a=document.createElement("a");
@@ -5306,7 +5307,7 @@ z.onclick=e=>{
 uq("btnPickFiles").onclick=()=>uq("upInput").click();
 uq("btnPickFolder").onclick=async()=>{
   if(upQ.busy)return;
-  if(!IS_LOCAL_HOST){
+  if(!SERVER_LOCAL_DESKTOP){
     uq("upFolderInput").click();
     return;
   }
@@ -8766,6 +8767,9 @@ function renderOverview(){
 async function boot(){
   renderShop();               // 資料未到時先渲染空表
   _ovRefresh();
+  fetch(API_BASE+"/health",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{
+    if(d&&typeof d.local_desktop==="boolean") SERVER_LOCAL_DESKTOP=IS_LOCAL_HOST&&Boolean(d.local_desktop);
+  }).catch(()=>{});
   await loadBases();
   await syncAll();
   _ovRefresh();
@@ -8798,6 +8802,7 @@ boot();
     state.textContent="正在檢查版本…";
     try{
       const local=await get("version");
+      if(typeof local.local_desktop==="boolean") SERVER_LOCAL_DESKTOP=IS_LOCAL_HOST&&Boolean(local.local_desktop);
       current=local.version;supervised=local.supervised;
       el("wbCurrent").textContent=current;
       if(current)document.title="蝦皮帳務工作台 — PostgreSQL "+current;

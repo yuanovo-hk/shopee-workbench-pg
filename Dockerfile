@@ -11,11 +11,11 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
-    && git config --global --add safe.directory /app
+    && git config --system --add safe.directory '*'
 
 # 先安裝 Python 套件
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir --default-timeout=100 -r /app/requirements.txt
 
 # 複製應用程式碼（群暉實際運行時會掛載 .:/app 以支援一鍵拉取更新）
 COPY *.py *.html *.json *.sql VERSION /app/
@@ -23,5 +23,8 @@ COPY *.py *.html *.json *.sql VERSION /app/
 RUN mkdir -p /app/storage/attachments /app/storage/uploads /app/storage/open_cache
 
 EXPOSE 8766
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=4)"]
 
 CMD ["python", "-B", "workbench_server.py"]

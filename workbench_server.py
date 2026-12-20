@@ -1435,33 +1435,68 @@ def _lan_ips():
     return ips
 
 
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_LAN_HOST_SUFFIXES = (
+    ".local", ".lan", ".internal", ".home", ".intranet",
+    ".synology.me", ".quickconnect.to", ".ts.net",
+)
+
+
+def _has_local_desktop():
+    return bool(os.name == "nt" and not UPD.is_docker())
+
+
 def _is_private_lan_origin(orig, host_hdr=""):
-    """允許本機 loopback 與區網私網（RFC1918 / 同 Host 內網主機名）於本服務 PORT 存取。"""
+    """允許本機 loopback、明確白名單、或與請求 Host 一致的區網／NAS／Tailscale 來源。"""
+    orig = (orig or "").strip()
     if not orig:
         return False
-    if orig in _ALLOWED_ORIGINS:
+    orig_clean = orig.rstrip("/")
+    if orig_clean in _ALLOWED_ORIGINS:
         return True
+    extra_raw = os.environ.get("SHOPEE_ALLOWED_ORIGINS") or ""
+    if extra_raw:
+        extra_origins = {x.strip().rstrip("/").lower() for x in extra_raw.split(",") if x.strip()}
+        if orig_clean.lower() in extra_origins:
+            return True
     try:
-        u = urlparse(orig)
+        u = urlparse(orig_clean)
+        port = u.port
     except Exception:
         return False
-    if u.scheme != "http":
+    if u.scheme not in ("http", "https"):
         return False
-    port = u.port or 80
-    if port != PORT:
+    if u.username or u.password or u.path not in ("", "/") or u.query or u.fragment:
         return False
     host = (u.hostname or "").strip().lower()
     if not host:
         return False
-    if host in ("localhost", "127.0.0.1", "::1"):
+    if u.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
         return True
+    default_port = 443 if u.scheme == "https" else 80
+    eff_port = port or default_port
+    host_netloc = f"[{host}]" if ":" in host else host
+    req_host = (host_hdr or "").strip().lower()
+    if not req_host:
+        return False
+    orig_netlocs = {u.netloc.lower(), f"{host_netloc}:{eff_port}"}
+    if eff_port == default_port:
+        orig_netlocs.add(host_netloc)
+    if req_host not in orig_netlocs:
+        return False
     try:
         ip = ipaddress.ip_address(host)
-        return bool(ip.is_private or ip.is_loopback)
+        return bool(
+            ip.is_private
+            or ip.is_loopback
+            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET)
+        )
     except ValueError:
-        # 允許內網主機名（例如 PC-NAME:8766 或 *.local:8766），前提是與請求的 Host 一致
-        req_host = (host_hdr or "").strip().lower()
-        return bool(req_host and u.netloc.lower() == req_host and ("." not in host or host.endswith(".local")))
+        if host.startswith(".") or host.endswith("."):
+            return False
+        if "." not in host:
+            return True
+        return any(host.endswith(suf) and len(host) > len(suf) for suf in _LAN_HOST_SUFFIXES)
 
 
 class H(BaseHTTPRequestHandler):
@@ -1692,6 +1727,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/health":
                 self._send({"ok": True, "service": "workbench-pg-v1", "engine": "postgresql",
                             "version": APP_VERSION, "port": PORT,
+                            "local_desktop": _has_local_desktop(),
                             "active_year": C.get_year(), "base_token": _B()})
             else:
                 self._send(api_err("not found", "ERR_NOT_FOUND"), 404)
@@ -1744,8 +1780,11 @@ class H(BaseHTTPRequestHandler):
                 return paths
 
             if p == "/open-excel":
-                if not self._is_local_client():
-                    self._send(api_err("內網遠端電腦請透過瀏覽器下載後於本機開啟 Excel", "ERR_FORBIDDEN"), 403); return
+                if not (self._is_local_client() and _has_local_desktop()):
+                    msg = ("目前服務運行於無桌面環境（如 NAS / Docker），請透過瀏覽器下載後於本機開啟 Excel"
+                           if not _has_local_desktop()
+                           else "內網遠端電腦請透過瀏覽器下載後於本機開啟 Excel")
+                    self._send(api_err(msg, "ERR_FORBIDDEN"), 403); return
                 if not body:
                     self._send(api_err("缺少參數", "ERR_BAD_REQUEST"), 400); return
                 tid = body.get("t", "")
@@ -1920,8 +1959,14 @@ class H(BaseHTTPRequestHandler):
                 self._send(settlement_ingest(paths))
 
             elif p == "/api/pick-report-folder":
-                if not self._is_local_client() or not self._allowed_origin() or self.headers.get("Host") != urlparse(req_origin).netloc:
-                    self._send(api_err("內網遠端電腦請直接拖入資料夾或使用瀏覽器選擇資料夾"), 403); return
+                if not (self._is_local_client() and _has_local_desktop()):
+                    msg = ("目前服務運行於無桌面環境（如 NAS / Docker），請直接拖入資料夾或使用瀏覽器選擇資料夾"
+                           if not _has_local_desktop()
+                           else "內網遠端電腦請直接拖入資料夾或使用瀏覽器選擇資料夾")
+                    self._send(api_err(msg, "ERR_FORBIDDEN"), 403); return
+                req_host = (self.headers.get("Host") or "").strip().lower()
+                if not self._allowed_origin() or not req_host or req_host != urlparse(req_origin).netloc.lower():
+                    self._send(api_err("內網遠端電腦請直接拖入資料夾或使用瀏覽器選擇資料夾", "ERR_FORBIDDEN"), 403); return
                 if not _picker_lock.acquire(blocking=False):
                     self._send(api_err("已有資料夾選擇視窗開啟"), 409); return
                 try:
