@@ -345,3 +345,31 @@ CREATE TABLE IF NOT EXISTS t_17_expense (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_t17_ledger_ym ON t_17_expense (ledger_code, ym_key);
+
+-- ==================== 月度關帳鎖定與操作稽核紀錄 ====================
+
+CREATE TABLE IF NOT EXISTS closed_months (
+    ledger_code TEXT NOT NULL,
+    ym_key      TEXT NOT NULL,
+    locked_by   TEXT NOT NULL DEFAULT '管理者',
+    note        TEXT NOT NULL DEFAULT '',
+    locked_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (ledger_code, ym_key)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id          BIGSERIAL PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    table_name  TEXT NOT NULL,
+    record_id   TEXT NOT NULL DEFAULT '',
+    action      TEXT NOT NULL,
+    ym_key      TEXT NOT NULL DEFAULT '',
+    operator    TEXT NOT NULL DEFAULT '系統使用者',
+    summary     TEXT NOT NULL DEFAULT '',
+    before_data JSONB,
+    after_data  JSONB,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ledger_time ON audit_logs (ledger_code, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_ledger_tbl_ym ON audit_logs (ledger_code, table_name, ym_key);
+CREATE INDEX IF NOT EXISTS idx_audit_ledger_action ON audit_logs (ledger_code, action);

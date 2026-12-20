@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """工作台後端讀取、彙總與查詢服務（對帳單、維度表、批次提領、稅單、進帳／錢包）。"""
 from concurrent.futures import ThreadPoolExecutor
+import datetime
 import json
 import os
 import re
+import ssl
 import time
 from urllib.parse import urlencode
+import urllib.request
 
 from parse_utils import parse_num, roc_to_iso as _pu_roc_to_iso
 import pg_db as DB
@@ -647,7 +650,7 @@ def _batch_rate(ym, rates):
     for r in rates:
         rm = (V.s(r.get("結算年月KEY")) or V.s(r.get("年月"))
               or V.s(r.get("月份")) or V.s(r.get("日期")))
-        fv = (V.s(r.get("定期報表匯率")) or V.s(r.get("匯率"))
+        fv = (V.s(r.get("實際結算匯率")) or V.s(r.get("定期報表匯率")) or V.s(r.get("匯率"))
               or V.s(r.get("數值")))
         if not fv:
             continue
@@ -1755,12 +1758,33 @@ def fetch_expenses(force=False):
         rate_recs = f_rate.result()
         pers_recs = f_pers.result()
 
-    rates = {}
+    rate_periods = []
     for r in rate_recs:
         ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
-        val = _fnum(r.get("定期報表匯率") or r.get("匯率"))
-        if ym and val > 0:
-            rates[ym] = round(val, 4)
+        val = _fnum(r.get("實際結算匯率") or r.get("定期報表匯率") or r.get("匯率"))
+        if val <= 0:
+            continue
+        st_d = _ymd(r.get("起算日")).replace("/", "-")
+        ed_d = _ymd(r.get("結算日")).replace("/", "-")
+        if not ym and st_d:
+            ym = st_d.replace("-", "")[:6]
+        try:
+            no_int = int(V.s(r.get("記錄號碼")) or 0)
+        except ValueError:
+            no_int = 0
+        rate_periods.append({
+            "no": no_int,
+            "ym": ym,
+            "start": st_d,
+            "end": ed_d,
+            "rate": round(val, 4),
+        })
+    # 依記錄號碼由新到舊排序（同日期區間有多筆時優先採用最新一筆）
+    rate_periods.sort(key=lambda x: (x["ym"] or "", x["start"] or "", x["no"]), reverse=True)
+    rates = {}
+    for rp in rate_periods:
+        if rp["ym"] and rp["ym"] not in rates:
+            rates[rp["ym"]] = rp["rate"]
 
     op_set = set()
     for r in pers_recs:
@@ -1856,6 +1880,596 @@ def fetch_expenses(force=False):
         "subs": [x for x in EXP_SUB_OPTS] + sorted(subs - set(EXP_SUB_OPTS)),
         "cards": sorted(cards),
         "rates": rates,
+        "rate_periods": rate_periods,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     return _cache_put("expenses", out)
+
+
+# ---------- 錢包自動提款一鍵轉提領 & 資金滯留警報 ----------
+
+def _build_shop_enrich_maps(shops, pers, banks):
+    """建立 賣場帳號 → {rid, shop_no, status, op, bank, bank_acct, holder, bank_full} 對照表。"""
+    pers_map = {r["record_id"]: V.s(r.get("名稱")) for r in (pers or []) if r.get("record_id")}
+    bank_map = {}
+    for r in (banks or []):
+        rid = r.get("record_id")
+        if rid:
+            bank_map[rid] = {
+                "bank": V.s(r.get("銀行名稱")),
+                "acct": V.s(r.get("銀行帳號")),
+                "holder": V.s(r.get("銀行戶名")),
+            }
+    out = {}
+    for r in (shops or []):
+        a = V.s(r.get("賣場帳號"))
+        if not a:
+            continue
+        ops = [pers_map[i] for i in (V.record_ids(r.get("關聯：營運商")) or []) if pers_map.get(i)]
+        binfo = {}
+        for bid in (V.record_ids(r.get("關聯：銀行帳戶")) or []):
+            if bid in bank_map:
+                binfo = bank_map[bid]
+                break
+        bank_full = V.s(r.get("銀行全稱"))
+        bank_name = binfo.get("bank") or (bank_full.split("-")[0].strip() if "-" in bank_full else "")
+        out[a] = {
+            "rid": r.get("record_id") or "",
+            "shop_no": V.s(r.get("蝦皮賣場編號")),
+            "status": V.s(r.get("賣場最新狀態")) or "正常",
+            "op": "、".join(ops),
+            "bank": bank_name,
+            "bank_acct": binfo.get("acct") or V.s(r.get("銀行帳號")),
+            "holder": binfo.get("holder") or V.s(r.get("銀行戶名")),
+            "bank_full": bank_full,
+        }
+    return out
+
+
+def fetch_wallet_withdraw_candidates(ym="", batch="", acct="", status="",
+                                     only_unlinked=True, force=False):
+    """列出錢包報表中的提款明細，標記是否已轉入「16 提領明細」，供一鍵批次核銷。"""
+    ym = re.sub(r"[^0-9]", "", str(ym or ""))[:6]
+    batch = (batch or "").strip()
+    acct = (acct or "").strip().lower()
+    status = (status or "").strip()
+
+    try:
+        raw = _batch_raw(force)
+        banks = V.all_records(_B(), _T("bank"), 200, 100000, 1)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+
+    shop_info = _build_shop_enrich_maps(raw["shops"], raw["pers"], banks)
+    wds = raw["wds"]
+    tds = raw["tds"]
+
+    # 建立已轉入對照：1) 精準來源交易識別 2) 舊手 key 紀錄（帳號+年月+日期+金額）
+    by_txid = {}
+    by_fuzzy = {}
+    for w in wds:
+        wid = V.s(w.get("提領識別碼")) or w.get("record_id", "")
+        wrid = w.get("record_id") or ""
+        src_tx = V.s(w.get("來源交易識別"))
+        if src_tx:
+            by_txid[src_tx] = (wid, wrid)
+        wa = V.s(w.get("賣場帳號"))
+        wym = re.sub(r"[^0-9]", "", V.s(w.get("結算年月KEY")))[:6]
+        wdt = _ymd(w.get("提款日期"))
+        try:
+            wamt = round(float(V.cell(w.get("提款金額")) or 0), 2)
+        except Exception:
+            wamt = 0.0
+        if wa and wym and wdt and wamt > 0:
+            by_fuzzy.setdefault((wa, wym, wdt, wamt), []).append((wid, wrid))
+
+    all_yms = set()
+    all_batches = set()
+    all_statuses = set()
+    total_all = 0
+    unlinked_count = 0
+    unlinked_amt = 0.0
+    linked_count = 0
+    items = []
+    fuzzy_used = {}
+
+    for r in tds:
+        try:
+            raw_amt = float(V.cell(r.get("金額")) or 0)
+        except Exception:
+            raw_amt = 0.0
+        tx_type = V.s(r.get("交易類型"))
+        if raw_amt >= 0 and "提款" not in tx_type:
+            continue
+        amt = round(abs(raw_amt), 2)
+        if amt <= 0:
+            continue
+
+        a = V.s(r.get("賣家帳號"))
+        r_ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        r_batch = V.s(r.get("批次")) or "第一批"
+        r_dt = _ymd(r.get("交易日期"))
+        r_status = V.s(r.get("狀態"))
+        r_desc = V.s(r.get("描述"))
+        tx_id = V.s(r.get("交易識別")) or f"{a}_{r_dt}_{amt}"
+
+        if r_ym:
+            all_yms.add(r_ym)
+        if r_batch:
+            all_batches.add(r_batch)
+        if r_status:
+            all_statuses.add(r_status)
+
+        linked_wd_id = ""
+        linked_wd_rid = ""
+        if tx_id in by_txid:
+            linked_wd_id, linked_wd_rid = by_txid[tx_id]
+        else:
+            fk = (a, r_ym, r_dt, amt)
+            cands = by_fuzzy.get(fk)
+            if cands:
+                idx = fuzzy_used.get(fk, 0)
+                if idx < len(cands):
+                    linked_wd_id, linked_wd_rid = cands[idx]
+                    fuzzy_used[fk] = idx + 1
+
+        is_linked = bool(linked_wd_rid)
+        total_all += 1
+        if is_linked:
+            linked_count += 1
+        else:
+            unlinked_count += 1
+            unlinked_amt += amt
+
+        if only_unlinked and is_linked:
+            continue
+        if ym and r_ym != ym:
+            continue
+        if batch and r_batch != batch:
+            continue
+        if status and r_status != status:
+            continue
+        if acct and acct not in a.lower():
+            continue
+
+        si = shop_info.get(a) or {}
+        items.append({
+            "_rid": r.get("record_id") or "",
+            "tx_id": tx_id,
+            "acct": a,
+            "shop_no": si.get("shop_no", ""),
+            "shop_status": si.get("status", ""),
+            "op": si.get("op", ""),
+            "bank": si.get("bank", ""),
+            "bank_acct": si.get("bank_acct", ""),
+            "holder": si.get("holder", ""),
+            "ym": r_ym,
+            "batch": r_batch,
+            "date": r_dt,
+            "amt": amt,
+            "status": r_status,
+            "desc": r_desc,
+            "linked": is_linked,
+            "linked_wd_id": linked_wd_id,
+            "linked_wd_rid": linked_wd_rid,
+        })
+
+    # 未核銷排前面，同組內日期新到舊
+    items.sort(key=lambda x: (1 if x["linked"] else 0, -int(re.sub(r"[^0-9]", "", x["date"] or "") or "0"), x["acct"]))
+
+    filtered_amt = round(sum(x["amt"] for x in items), 2)
+    return {
+        "ok": True,
+        "items": items,
+        "summary": {
+            "total_all": total_all,
+            "unlinked_count": unlinked_count,
+            "unlinked_amt": round(unlinked_amt, 2),
+            "linked_count": linked_count,
+            "filtered_count": len(items),
+            "filtered_amt": filtered_amt,
+        },
+        "yms": sorted(all_yms, reverse=True),
+        "batches": sorted(all_batches, key=_batch_sort_key),
+        "statuses": sorted(all_statuses),
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def convert_wallet_to_withdraw(td_rids):
+    """將勾選的錢包提款明細批次轉換寫入「16 提領明細」（具冪等去重與關帳鎖定保護）。"""
+    if not td_rids or not isinstance(td_rids, list):
+        return {"ok": False, "error": "請至少勾選一筆錢包提款紀錄"}
+    want = {str(x).strip() for x in td_rids if str(x).strip()}
+    if not want:
+        return {"ok": False, "error": "請至少勾選一筆錢包提款紀錄"}
+
+    raw = _batch_raw(force=True)
+    banks = V.all_records(_B(), _T("bank"), 200, 100000, 1)
+    shop_info = _build_shop_enrich_maps(raw["shops"], raw["pers"], banks)
+
+    wds = raw["wds"]
+    existing_txids = {V.s(w.get("來源交易識別")) for w in wds if V.s(w.get("來源交易識別"))}
+    max_no = 0
+    for w in wds:
+        m = re.match(r"^WD-(\d+)$", V.s(w.get("提領識別碼")))
+        if m:
+            max_no = max(max_no, int(m.group(1)))
+
+    to_create = []
+    created_ids = []
+    skipped = 0
+    total_amt = 0.0
+    td_by_rid = {r["record_id"]: r for r in raw["tds"] if r.get("record_id")}
+
+    for rid in td_rids:
+        r = td_by_rid.get(rid)
+        if not r:
+            skipped += 1
+            continue
+        try:
+            raw_amt = float(V.cell(r.get("金額")) or 0)
+        except Exception:
+            raw_amt = 0.0
+        amt = round(abs(raw_amt), 2)
+        if amt <= 0:
+            skipped += 1
+            continue
+        a = V.s(r.get("賣家帳號"))
+        r_ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        r_dt = _ymd(r.get("交易日期"))
+        tx_id = V.s(r.get("交易識別")) or f"{a}_{r_dt}_{amt}"
+        if tx_id in existing_txids:
+            skipped += 1
+            continue
+        existing_txids.add(tx_id)
+
+        max_no += 1
+        wd_id = f"WD-{max_no}"
+        si = shop_info.get(a) or {}
+        dt_slash = r_dt.replace("-", "/") if r_dt else time.strftime("%Y/%m/%d")
+        r_batch = V.s(r.get("批次")) or "第一批"
+        r_status = V.s(r.get("狀態"))
+        r_desc = V.s(r.get("描述"))
+
+        fields = {
+            "提領識別碼": wd_id,
+            "賣場帳號": a,
+            "提款日期": dt_slash,
+            "結算年月KEY": r_ym,
+            "批次選擇": r_batch,
+            "提款金額": amt,
+            "手續費": 0,
+            "來源交易識別": tx_id,
+            "備註": f"錢包報表一鍵轉入（{r_status or r_desc or '自動提款'}）",
+        }
+        if si.get("bank"):
+            fields["銀行名稱"] = si["bank"]
+        if si.get("holder"):
+            fields["銀行戶名"] = si["holder"]
+        if si.get("bank_acct"):
+            fields["銀行帳號"] = si["bank_acct"]
+        if si.get("op"):
+            fields["營運商"] = si["op"]
+        if si.get("rid"):
+            fields["關聯：賣場"] = [si["rid"]]
+
+        to_create.append(fields)
+        created_ids.append(wd_id)
+        total_amt += amt
+
+    if not to_create:
+        return {
+            "ok": True,
+            "created": 0,
+            "skipped": skipped,
+            "total_amt": 0.0,
+            "ids": [],
+            "message": "所選紀錄皆已轉換過或無有效金額，本次未新增。",
+        }
+
+    # 寫入 PostgreSQL（pg_db.batch_create 會自動檢查月度關帳鎖定並寫入稽核紀錄）
+    rids = DB.batch_create(_B(), _T("T_WD"), to_create)
+    _cache_clear("withdraw", "batch", "fund_alerts")
+    return {
+        "ok": True,
+        "created": len(rids),
+        "skipped": skipped,
+        "total_amt": round(total_amt, 2),
+        "ids": created_ids,
+        "record_ids": rids,
+    }
+
+
+def fetch_fund_alerts(idle_days=15, force=False):
+    """資金滯留與高風險賣場警報（凍結／異常／終止仍有餘額 ＋ 正常賣場超期未提領）。"""
+    try:
+        idle_days = max(1, min(365, int(idle_days or 15)))
+    except Exception:
+        idle_days = 15
+
+    ck = f"fund_alerts:{idle_days}"
+    cached = _cache_get(ck, force)
+    if cached is not None:
+        return cached
+
+    try:
+        raw = _batch_raw(force)
+        banks = V.all_records(_B(), _T("bank"), 200, 100000, 1)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+
+    shops = raw["shops"]
+    tds = raw["tds"]
+    wds = raw["wds"]
+    shop_info = _build_shop_enrich_maps(shops, raw["pers"], banks)
+    ob_all = compute_opening_balances(shops, tds, wds, target_ym="999999")
+
+    # 統計各賣場累計錢包入款、累計提領、最近錢包日、最近提領日
+    in_sum = {}
+    wd_sum = {}
+    last_wlt_dt = {}
+    last_wd_dt = {}
+    shop_open_ym = {a: (ob_all.get(a) or {}).get("open_ym", "") for a in ob_all}
+
+    for r in tds:
+        a = V.s(r.get("賣家帳號"))
+        m = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        if not a:
+            continue
+        oy = shop_open_ym.get(a, "")
+        if oy and m and m < oy:
+            continue
+        try:
+            v = float(V.cell(r.get("金額")) or 0)
+        except Exception:
+            v = 0.0
+        in_sum[a] = in_sum.get(a, 0.0) + (-v)
+        d = _ymd(r.get("交易日期"))
+        if d and d > last_wlt_dt.get(a, ""):
+            last_wlt_dt[a] = d
+
+    for r in wds:
+        a = V.s(r.get("賣場帳號"))
+        m = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        if not a:
+            continue
+        oy = shop_open_ym.get(a, "")
+        if oy and m and m < oy:
+            continue
+        try:
+            v = float(V.cell(r.get("提款金額")) or 0) + float(V.cell(r.get("手續費")) or 0)
+        except Exception:
+            v = 0.0
+        wd_sum[a] = wd_sum.get(a, 0.0) + v
+        d = _ymd(r.get("提款日期"))
+        if d and d > last_wd_dt.get(a, ""):
+            last_wd_dt[a] = d
+
+    today = datetime.date.today()
+
+    def _days_since(ymd_str):
+        if not ymd_str or len(ymd_str) < 10:
+            return None
+        try:
+            dt = datetime.date.fromisoformat(ymd_str[:10].replace("/", "-"))
+            return max(0, (today - dt).days)
+        except Exception:
+            return None
+
+    items = []
+    risk_count = 0
+    risk_amt = 0.0
+    frozen_count = 0
+    frozen_amt = 0.0
+    idle_count = 0
+    idle_amt = 0.0
+
+    for a, info in ob_all.items():
+        bal = round(float(info.get("opening") or 0.0), 2)
+        if bal <= 0.005:
+            continue
+        si = shop_info.get(a) or {}
+        st = si.get("status") or "正常"
+        lw_wd = last_wd_dt.get(a, "")
+        lw_wlt = last_wlt_dt.get(a, "")
+        ref_dt = lw_wd or lw_wlt
+        days = _days_since(ref_dt)
+        is_risk = st not in ("正常", "")
+        is_idle = (not is_risk) and (days is not None and days >= idle_days)
+        if not (is_risk or is_idle):
+            continue
+
+        if is_risk:
+            risk_count += 1
+            risk_amt += bal
+            if "凍結" in st or "異常" in st:
+                frozen_count += 1
+                frozen_amt += bal
+            kind = "risk"
+            reason = f"賣場狀態「{st}」但仍有未提領餘額"
+        else:
+            idle_count += 1
+            idle_amt += bal
+            kind = "idle"
+            reason = (
+                f"距上次提領已 {days} 天" if lw_wd
+                else f"尚未有提領紀錄（最近入款已 {days} 天）"
+            )
+
+        items.append({
+            "kind": kind,
+            "acct": a,
+            "shop_rid": si.get("rid", ""),
+            "shop_no": si.get("shop_no", ""),
+            "status": st,
+            "op": si.get("op", ""),
+            "bank": si.get("bank", ""),
+            "balance": bal,
+            "open_base": round(float(info.get("open_base") or 0.0), 2),
+            "total_in": round(in_sum.get(a, 0.0), 2),
+            "total_wd": round(wd_sum.get(a, 0.0), 2),
+            "last_wd_date": lw_wd,
+            "last_wlt_date": lw_wlt,
+            "days_idle": days,
+            "reason": reason,
+        })
+
+    items.sort(key=lambda x: (0 if x["kind"] == "risk" else 1, -x["balance"], x["acct"]))
+
+    out = {
+        "ok": True,
+        "idle_days": idle_days,
+        "summary": {
+            "risk_count": risk_count,
+            "risk_amt": round(risk_amt, 2),
+            "frozen_count": frozen_count,
+            "frozen_amt": round(frozen_amt, 2),
+            "idle_count": idle_count,
+            "idle_amt": round(idle_amt, 2),
+            "total_count": risk_count + idle_count,
+            "total_amt": round(risk_amt + idle_amt, 2),
+        },
+        "items": items,
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    return _cache_put(ck, out)
+
+
+def fetch_rates(force=False):
+    """讀取「匯率參數」表（t_rate），供前端檢視、篩選與增刪改。"""
+    cached = _cache_get("rates", force)
+    if cached is not None:
+        return cached
+    try:
+        recs = V.all_records(_B(), _T("T_RATE"), 200, 100000, 1)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+
+    items = []
+    max_no = 0
+    for r in recs:
+        no_raw = V.s(r.get("記錄號碼"))
+        try:
+            no_int = int(no_raw) if no_raw else 0
+        except ValueError:
+            no_int = 0
+        if no_int > max_no:
+            max_no = no_int
+        rv = V.s(r.get("實際結算匯率")) or V.s(r.get("定期報表匯率")) or V.s(r.get("匯率"))
+        try:
+            rate_num = float(rv) if rv != "" else 0.0
+        except ValueError:
+            rate_num = 0.0
+        qv = V.s(r.get("即期牌告匯率"))
+        try:
+            quoted_num = float(qv) if qv != "" else 0.0
+        except ValueError:
+            quoted_num = 0.0
+        start_ymd = _ymd(r.get("起算日")).replace("/", "-")
+        end_ymd = _ymd(r.get("結算日")).replace("/", "-")
+        ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        if not ym and start_ymd:
+            ym = start_ymd.replace("-", "")[:6]
+        start_key = re.sub(r"[^0-9]", "", V.s(r.get("開始日期KEY")))[:8] or start_ymd.replace("-", "")
+        upd = V.s(r.get("更新時間")) or V.s(r.get("建立時間"))
+        if "T" in upd:
+            upd = upd.replace("T", " ")[:19]
+        items.append({
+            "_rid": r["record_id"],
+            "no": no_int,
+            "no_str": no_raw or str(no_int or ""),
+            "ym": ym,
+            "start": start_ymd,
+            "end": end_ymd,
+            "start_key": start_key,
+            "quoted_rate": quoted_num,
+            "quoted_str": qv or "",
+            "rate": rate_num,
+            "rate_str": rv or "0",
+            "note": V.s(r.get("備註")),
+            "creator": V.s(r.get("更新人")) or V.s(r.get("建立人")),
+            "updated_at": upd,
+        })
+
+    items.sort(key=lambda x: (x["ym"] or "", x["start_key"] or "", x["no"]), reverse=True)
+    yms = sorted({x["ym"] for x in items if x["ym"]}, reverse=True)
+    latest = next((x for x in items if x["rate"] > 0), None) or (items[0] if items else None)
+
+    out = {
+        "ok": True,
+        "items": items,
+        "count": len(items),
+        "yms": yms,
+        "max_no": max_no,
+        "latest": latest,
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    return _cache_put("rates", out)
+
+
+def fetch_taishin_cny_rate():
+    """即時抓取台新銀行官方牌告匯率（人民幣 CNY：即期／現金買賣價，預設採現金賣出價）。"""
+    url = "https://www.taishinbank.com.tw/eServiceA/transactionrate/transactionrateExport.jsp?no=5"
+    ctx = ssl.create_default_context()
+    if hasattr(ssl, "VERIFY_X509_STRICT"):
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept-Language": "zh-TW,zh;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+            txt = resp.read().decode("utf-8", errors="ignore")
+    except Exception as e:
+        return {"ok": False, "error": f"無法連線台新銀行匯率服務：{e}"}
+
+    lines = re.findall(r"document\.writeln\('(.*)'\);", txt)
+    html_body = "\n".join(lines).replace(r"\/", "/").replace(r"\'", "'").replace(r'\"', '"')
+
+    # 解析牌告時間
+    tm_m = re.search(r"(20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}:\d{2})", html_body)
+    quoted_at = tm_m.group(1) if tm_m else time.strftime("%Y/%m/%d %H:%M:%S")
+
+    # 解析人民幣 CNY 橫列（台新表格依序為：即期買入、即期賣出、現金買入、現金賣出）
+    nums = None
+    for tr in re.findall(r"<tr[^>]*>.*?</tr>", html_body, flags=re.S | re.I):
+        if "CNY" not in tr and "\\u4EBA\\u6C11\\u5E63" not in tr and "人民幣" not in tr:
+            continue
+        cells = [
+            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", td)).strip()
+            for td in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", tr, flags=re.S | re.I)
+        ]
+        parsed = []
+        for c in cells:
+            try:
+                v = float(c)
+                if 1.0 < v < 20.0:
+                    parsed.append(v)
+            except ValueError:
+                pass
+        if len(parsed) >= 4:
+            nums = parsed[:4]
+            break
+
+    if not nums:
+        return {"ok": False, "error": "台新銀行回傳頁面格式異常，無法解析人民幣（CNY）牌告匯率"}
+
+    spot_buy, spot_sell, cash_buy, cash_sell = nums
+    return {
+        "ok": True,
+        "bank": "台新銀行",
+        "currency": "CNY",
+        "quoted_at": quoted_at,
+        "spot_buy": spot_buy,
+        "spot_sell": spot_sell,
+        "cash_buy": cash_buy,
+        "cash_sell": cash_sell,
+        "recommended": cash_sell,
+        "recommended_label": "現金賣出價",
+        "source_url": url,
+    }
+

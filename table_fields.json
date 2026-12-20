@@ -717,8 +717,18 @@
     },
     {
       "name": "定期報表匯率",
-      "field_name": "定期報表匯率",
+      "field_name": "實際結算匯率",
       "type": "number"
+    },
+    {
+      "field_name": "即期牌告匯率",
+      "type": 1,
+      "is_primary": false
+    },
+    {
+      "field_name": "備註",
+      "type": 1,
+      "is_primary": false
     }
   ],
   "06 公司履歷": [

@@ -1295,6 +1295,77 @@ table.tight td{padding:7px 8px;font-size:13.5px}
 #wbNotes:empty,#wbUpdate [hidden]{display:none!important}
 #wbUpdate small{display:block;color:var(--ink3);line-height:1.65;margin:12px 0 20px}
 #wbUpdate footer{justify-content:flex-end}
+/* ---------- 資金滯留警報 / 錢包轉提領 / 系統治理（關帳・稽核・備份） ---------- */
+.side-bkp-pill{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;margin-top:8px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:11.5px;color:var(--ink2);cursor:pointer;text-align:left;transition:background .15s,border-color .15s;overflow:hidden}
+.side-bkp-pill:hover{background:#F7F8FC;border-color:var(--brand-2)}
+.side-bkp-pill .bdot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.side-bkp-pill.ok .bdot{background:#10B981}
+.side-bkp-pill.warn .bdot{background:#F59E0B}
+.side-bkp-pill.danger .bdot,.side-bkp-pill.never .bdot{background:#EF4444}
+.gov-tabs{display:flex;gap:8px;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px;flex-wrap:wrap}
+.gov-tab{padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink2);font-size:13.5px;font-weight:500;cursor:pointer;transition:all .15s}
+.gov-tab:hover{background:var(--hover)}
+.gov-tab.on{background:var(--brand);color:#fff;border-color:var(--brand);font-weight:600}
+.gov-pane{display:none}
+.gov-pane.on{display:block}
+.fa-pills{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fa-pill{padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12.5px;color:var(--ink2);cursor:pointer}
+.fa-pill.on{background:var(--brand-soft);color:var(--brand-deep);border-color:var(--brand-2);font-weight:600}
+.fa-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.fa-tbl th,.fa-tbl td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:middle}
+.fa-tbl th{font-size:12px;color:var(--ink3);font-weight:600;background:#FAFBFD}
+.fa-tbl td.num,.fa-tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+#wltConvertDlg{width:min(1100px,94vw);max-height:88vh;margin:auto;border:none;border-radius:14px;padding:0;box-shadow:0 20px 60px rgba(15,23,42,.25);overflow:hidden}
+#wltConvertDlg::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
+#wltConvertDlg[open]{display:flex;flex-direction:column}
+#wltConvertDlg header{display:flex;justify-content:space-between;align-items:flex-start;padding:16px 20px;border-bottom:1px solid var(--line);background:#FAFBFD}
+#wltConvertDlg header h2{margin:0;font-size:16px;color:var(--ink)}
+#wltConvertDlg header p{margin:4px 0 0;font-size:12.5px;color:var(--ink3)}
+#wltConvertDlg .filters input[type="checkbox"]{width:16px;height:16px;min-width:16px;padding:0;margin:0;flex:none;accent-color:var(--brand);cursor:pointer}
+#wltConvertDlg .wc-body{flex:1;overflow:auto;padding:12px 20px}
+#wltConvertDlg footer{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--line);background:#FAFBFD;flex-wrap:wrap}
+.wc-bar{display:flex;gap:14px;flex-wrap:wrap;padding:10px 14px;background:#F8FAFC;border:1px solid var(--line2);border-radius:10px;margin-bottom:10px;font-size:13px;color:var(--ink2)}
+.wc-bar b{color:var(--ink)}
+#bkpKpis .k-s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diff-tbl{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
+.diff-tbl th,.diff-tbl td{padding:6px 8px;border:1px solid var(--line2);vertical-align:top;word-break:break-all}
+.diff-tbl th{background:#F8FAFC;color:var(--ink3);font-weight:600;text-align:left}
+.diff-old{background:#FEF2F2;color:#991B1B}
+.diff-new{background:#ECFDF5;color:#065F46}
+/* 統一工作台風格確認彈窗（取代瀏覽器原生 confirm / prompt） */
+#uiConfirmDlg{width:min(440px,92vw);margin:auto;border:none;border-radius:14px;padding:0;box-shadow:0 24px 64px rgba(15,23,42,.26);overflow:hidden;background:#fff}
+#uiConfirmDlg::backdrop{background:rgba(15,23,42,.42);backdrop-filter:blur(2px)}
+#uiConfirmDlg[open]{display:flex;flex-direction:column}
+#uiConfirmDlg .cf-h{display:flex;align-items:center;gap:10px;padding:16px 20px 10px}
+#uiConfirmDlg .cf-ic{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0}
+#uiConfirmDlg .cf-ic.danger{background:var(--red-soft);color:var(--red)}
+#uiConfirmDlg .cf-ic.info{background:var(--brand-soft);color:var(--brand)}
+#uiConfirmDlg .cf-h h3{margin:0;font-size:15.5px;color:var(--ink)}
+#uiConfirmDlg .cf-b{padding:4px 20px 16px;font-size:13.5px;color:var(--ink2);line-height:1.65;white-space:pre-line}
+#uiConfirmDlg .cf-in{margin-top:10px;display:flex;flex-direction:column;gap:5px}
+#uiConfirmDlg .cf-in label{font-size:12.5px;color:var(--ink3)}
+#uiConfirmDlg .cf-in input{height:36px;padding:0 10px;border:1px solid var(--line-strong);border-radius:8px;font-size:13.5px;color:var(--ink);outline:none}
+#uiConfirmDlg .cf-in input:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+#uiConfirmDlg .cf-f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--line2);background:#FAFBFD}
+#uiConfirmDlg .btn.danger{background:var(--red);color:#fff;border-color:var(--red)}
+#uiConfirmDlg .btn.danger:hover{background:#B91C1C;border-color:#B91C1C}
+/* 1:1 蝦皮原件 Excel 預覽樣式（進帳報表／錢包報表抽屜） */
+.xlsx-mode-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0 10px;padding:6px 10px;background:#F6F7FB;border:1px solid var(--line);border-radius:10px}
+.xlsx-seg{display:inline-flex;gap:4px;background:#ECEEF5;padding:3px;border-radius:8px}
+.xlsx-seg button{border:none;background:transparent;padding:5px 12px;border-radius:6px;font-size:12.5px;color:var(--ink2);cursor:pointer;font-weight:500;transition:all .15s}
+.xlsx-seg button.on{background:#fff;color:var(--brand-deep);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.1)}
+.xlsx-fn{font-size:12px;color:var(--ink3);font-family:var(--font-mono)}
+.xlsx-frame{border:1px solid #D5DAE4;border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 1px 4px rgba(15,23,42,.04)}
+.xlsx-wrap{overflow:auto;max-height:62vh;background:#fff}
+.xlsx-sheet{width:100%;border-collapse:collapse;font-size:12.5px;color:#111827;background:#fff}
+.xlsx-sheet td{border:1px solid #E2E6EE;padding:5px 10px;line-height:1.45;white-space:nowrap;vertical-align:middle}
+.xlsx-sheet tr.x-blank td{height:10px;padding:0;border-left-color:transparent;border-right-color:transparent}
+.xlsx-tabs{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;background:#F1F3F7;border-top:1px solid #D5DAE4}
+.xlsx-tab-list{display:flex;gap:4px;flex-wrap:wrap}
+.xlsx-tab{border:1px solid #CFD5E2;border-bottom:none;background:#E6E9F0;color:#475569;padding:5px 12px;border-radius:6px 6px 0 0;font-size:12px;cursor:pointer;font-weight:500}
+.xlsx-tab:hover{background:#EEF1F6}
+.xlsx-tab.on{background:#fff;color:#EA580C;font-weight:700;border-color:#CBD5E1;box-shadow:0 -2px 0 #FF6600 inset}
+.xlsx-pager{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2)}
 </style>
 </head>
 <body>
@@ -1305,9 +1376,6 @@ table.tight td{padding:7px 8px;font-size:13.5px}
   <div class="brand" title="蝦皮帳務工作台 · 達鑫國際電商有限公司">
     <div class="mk" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.2 8 2l6 3.2-6 3.2z"/><path d="M2 8.4 8 11.6l6-3.2"/><path d="M2 11.6 8 14.8l6-3.2"/></svg></div>
     <div><b>蝦皮帳務工作台</b><span id="brandSub">達鑫國際電商有限公司</span></div>
-  </div>
-  <div class="year-sw" id="yearBox">
-    <button type="button" id="wbVersion" aria-haspopup="dialog" style="margin:0"><span id="wbCurrent">工作台版本</span><strong id="wbHint">本機版</strong></button>
   </div>
 
   <div class="nav-label">工作台</div>
@@ -1391,12 +1459,26 @@ table.tight td{padding:7px 8px;font-size:13.5px}
     <svg class="ic" aria-hidden="true" style="--c:#2C5AC4;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l1.2-3h9.6L14 6M2 6v7h12V6M2 6h12M6 13V9h4v4"/></svg>
     <span class="nav-t">賣場</span>
   </button>
+  <button class="nav" data-view="rate" data-group="基礎資訊" title="匯率參數">
+    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5h10M10.5 2.5 13 5l-2.5 2.5M13 11H3M5.5 8.5 3 11l2.5 2.5"/></svg>
+    <span class="nav-t">匯率參數</span>
+  </button>
+
+  <div class="nav-label">系統設定</div>
+  <button class="nav" data-view="gov" data-group="系統設定" title="系統設定（關帳・稽核・備份・更新）">
+    <svg class="ic" aria-hidden="true" style="--c:#0F766E;--s:#E6F7F5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M12.3 3.7l-1.1 1.1M4.8 11.2l-1.1 1.1"/></svg>
+    <span class="nav-t">系統設定</span>
+    <span id="sideUpdBadge" class="tag p" style="display:none;margin-left:auto;font-size:10.5px;padding:1px 6px">新版</span>
+  </button>
 
   <div class="side-foot">
     <div>目前身分</div>
     <div style="color:var(--ink2);margin-top:2px">本地工作台</div>
     <div style="margin-top:6px">資料來源</div>
     <div id="sideBaseInfo" style="color:var(--ink2);margin-top:2px">本地數據庫</div>
+    <button type="button" class="side-bkp-pill" id="sideBackupPill" title="點擊前往資料庫備份與關帳管理">
+      <span style="display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden"><span class="bdot"></span><span id="sideBackupTxt" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">備份狀態檢查中…</span></span>
+    </button>
     <div style="margin-top:6px">開發製作</div>
     <div style="color:var(--ink2);margin-top:2px">陳Sir電腦工作室</div>
   </div>
@@ -1470,6 +1552,27 @@ table.tight td{padding:7px 8px;font-size:13.5px}
         <div class="sp"><button class="btn sm" id="ovGoPhoneDue">前往門號管理 →</button></div>
       </div>
       <div class="ov-card-b" id="ovPhoneBox"><div class="ov-empty">正在掃描門號儲值到期日…</div></div>
+    </div>
+
+    <div class="card" id="ovFundAlertCard">
+      <div class="card-h" style="flex-wrap:wrap;gap:8px">
+        <h2>資金滯留與高風險賣場警報</h2>
+        <span class="sub" id="ovFundSub">掃描凍結／異常賣場餘額與超期未提領</span>
+        <div class="sp" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="fa-pills" id="faFilterPills">
+            <button type="button" class="fa-pill on" data-fa="all">全部警報</button>
+            <button type="button" class="fa-pill" data-fa="risk">凍結／異常</button>
+            <button type="button" class="fa-pill" data-fa="idle">超期未提領</button>
+          </div>
+          <select id="faIdleDays" title="超期未提領天數門檻" style="height:28px;padding:0 8px;border:1px solid var(--line);border-radius:7px;background:#fff;font-size:12.5px">
+            <option value="15" selected>超過 15 天</option>
+            <option value="30">超過 30 天</option>
+            <option value="7">超過 7 天</option>
+          </select>
+          <button type="button" class="btn sm" id="ovFundConvertBtn">⚡ 錢包提款一鍵核銷</button>
+        </div>
+      </div>
+      <div class="ov-card-b" id="ovFundBox"><div class="ov-empty">正在掃描各賣場資金滯留與凍結餘額…</div></div>
     </div>
 
     <div class="ov-grid-eq">
@@ -1888,6 +1991,11 @@ table.tight td{padding:7px 8px;font-size:13.5px}
       <div class="inc-filters">
         <select id="incYear"></select>
         <select id="incMonth"></select>
+        <select id="incType" aria-label="篩選戶別">
+          <option value="">全部戶別</option>
+          <option value="個人">個人戶</option>
+          <option value="公司">公司戶</option>
+        </select>
         <input id="incQ" placeholder="搜尋賣場帳號 / 銀行 / 戶名">
         <span class="inc-cov" id="incCov"></span>
       </div>
@@ -1922,6 +2030,7 @@ table.tight td{padding:7px 8px;font-size:13.5px}
         <p>PostgreSQL「Transaction Report」的內容。點任一列 → 右側顯示該報表的交易明細。</p></div>
       <div class="sp">
         <span class="chip" id="wltCount">—</span>
+        <button class="btn" id="wltConvertBtn">⚡ 提款一鍵轉提領明細</button>
         <button class="btn pri" data-go="upload" data-kind="wallet">＋ 上傳錢包</button>
       </div>
     </div>
@@ -2022,6 +2131,7 @@ table.tight td{padding:7px 8px;font-size:13.5px}
         <p>PostgreSQL「16 提領明細」· 支援新增、編輯、刪除，儲存後即時寫入資料庫並同步更新批次提領。</p></div>
       <div class="sp">
         <span class="chip" id="wdCount">—</span>
+        <button class="btn" id="wdFromWltBtn">⚡ 從錢包報表批次帶入</button>
         <button class="btn pri" id="wdAdd">＋ 新增提領</button>
       </div>
     </div>
@@ -2495,15 +2605,237 @@ table.tight td{padding:7px 8px;font-size:13.5px}
     <div class="hint">資料來自 PostgreSQL「05 賣場」。五維＝公司、營運商、業務、銀行帳戶、門號；點擊任一列可編輯賣場基本資料、五維綁定、進帳彙總類型，以及「期初基準年月」與「期初餘額」。</div>
   </section>
 
+  <!-- ============ 匯率參數（時段匯率管理：連動台幣與人民幣結算） ============ -->
+  <section class="view" id="v-rate">
+    <div class="top">
+      <div>
+        <h1>匯率參數</h1>
+        <p>管理各結算時段的台幣／人民幣匯率（採用台新銀行現金賣出價）；新增或修改後即時連動「批次提領」與「雜支帳本」結算換算。</p>
+      </div>
+      <div class="sp">
+        <span class="chip" id="rateCount">—</span>
+        <button type="button" class="btn" id="rateFetchTsBtn">⚡ 抓取台新銀行即時匯率</button>
+        <button type="button" class="btn pri" id="rateAddBtn">＋ 新增匯率</button>
+      </div>
+    </div>
+
+    <div class="kpis kbx" id="rateKpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
+
+    <div class="card">
+      <div class="filters">
+        <select id="rateYm"><option value="">全部結算年月</option></select>
+        <input id="rateQ" placeholder="搜尋日期／備註／記錄號碼" style="width:220px">
+        <button type="button" class="reset" id="rateReset">清除篩選</button>
+        <span class="found" id="rateFound"></span>
+      </div>
+      <div class="tw"><table>
+        <thead><tr>
+          <th>記錄號碼</th><th>結算年月</th><th>起算日</th><th>結算日</th>
+          <th class="num">即期牌告匯率</th><th class="num">實際結算匯率</th><th>備註</th><th>更新時間</th><th>操作</th>
+        </tr></thead>
+        <tbody id="tbRate"></tbody>
+      </table></div>
+      <div class="empty" id="emRate" style="display:none">沒有符合條件的匯率紀錄</div>
+      <div class="filters" id="ratePager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="ratePrev">← 上一頁</button>
+        <span class="found" id="ratePage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="rateNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="rateSize">
+          <option value="20" selected>20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
+        </select>
+        <span class="found" id="rateRange"></span>
+      </div>
+    </div>
+    <div class="hint">資料來自 PostgreSQL「匯率參數」。可點右上角「⚡ 抓取台新銀行即時匯率」自動帶入台新銀行人民幣（CNY）現金賣出價；「批次提領」與「雜支帳本」預設會自動採用該月份最新一筆非 0 的「實際結算匯率」。</div>
+  </section>
+
+  <!-- ============ 系統設定（月度關帳鎖定・操作稽核紀錄・資料庫一鍵備份・檢查更新） ============ -->
+  <section class="view" id="v-gov">
+    <div class="top">
+      <div>
+        <h1>系統設定</h1>
+        <p>管理月度關帳鎖定（防誤改已結清月份）、檢視操作稽核紀錄、執行資料庫一鍵備份與檢查工作台版本更新。</p>
+      </div>
+      <div class="sp">
+        <button class="btn" id="govRefreshBtn">重新整理</button>
+      </div>
+    </div>
+
+    <div class="gov-tabs" id="govTabs">
+      <button type="button" class="gov-tab on" data-gov="closing">🔒 月度關帳鎖定</button>
+      <button type="button" class="gov-tab" data-gov="audit">📋 操作稽核紀錄</button>
+      <button type="button" class="gov-tab" data-gov="backup">💾 資料庫一鍵備份</button>
+      <button type="button" class="gov-tab" data-gov="update">🔄 檢查更新</button>
+    </div>
+
+    <!-- Tab 1: 月度關帳鎖定 -->
+    <div class="gov-pane on" id="govPane-closing">
+      <div class="kpis kbx" id="clKpis"></div>
+      <div class="card">
+        <div class="card-h" style="flex-wrap:wrap;gap:8px">
+          <h2>各月份關帳狀態</h2>
+          <span class="sub">鎖定後，系統會禁止對該月份的進帳、錢包、提領、雜支、稅單、對帳單進行新增、修改或刪除（基礎主檔 01~05 不受影響）</span>
+          <div class="sp" style="display:flex;gap:8px;align-items:center">
+            <input id="clManualYm" placeholder="手動指定年月（如 202611）" style="height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;width:190px;font-size:13px">
+            <button type="button" class="btn pri sm" id="clManualLockBtn">🔒 鎖定指定月份</button>
+          </div>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>結算月份</th><th>狀態</th><th class="num">進帳報表</th><th class="num">錢包報表</th>
+            <th class="num">提領明細</th><th class="num">雜支帳本</th><th class="num">海關稅單</th>
+            <th class="num">對帳單</th><th>鎖定時間／備註</th><th>操作</th>
+          </tr></thead>
+          <tbody id="tbClosing"></tbody>
+        </table></div>
+        <div class="empty" id="emClosing" style="display:none">尚無任何月份資料</div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 操作稽核紀錄 -->
+    <div class="gov-pane" id="govPane-audit">
+      <div class="card">
+        <div class="filters">
+          <select id="auTable"><option value="">全部資料表</option></select>
+          <select id="auAction">
+            <option value="">全部動作</option>
+            <option value="CREATE">新增（CREATE）</option>
+            <option value="UPDATE">修改（UPDATE）</option>
+            <option value="DELETE">刪除（DELETE）</option>
+            <option value="LOCK_MONTH">關帳鎖定（LOCK）</option>
+            <option value="UNLOCK_MONTH">解鎖月份（UNLOCK）</option>
+            <option value="BACKUP">資料庫備份（BACKUP）</option>
+          </select>
+          <input id="auYm" placeholder="月份（如 202611）" style="width:140px">
+          <input id="auQ" placeholder="搜尋摘要／紀錄編號／操作者" style="width:220px">
+          <button type="button" class="btn sm" id="auSearchBtn">查詢</button>
+          <button type="button" class="reset" id="auResetBtn">清除篩選</button>
+          <span class="found" id="auFound"></span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>時間</th><th>動作</th><th>資料表</th><th>月份</th><th>操作者</th><th>異動摘要</th><th>詳情</th>
+          </tr></thead>
+          <tbody id="tbAudit"></tbody>
+        </table></div>
+        <div class="empty" id="emAudit" style="display:none">尚無符合條件的操作紀錄</div>
+        <div class="filters" style="border-top:1px solid var(--line2)">
+          <button type="button" class="btn" id="auPrev">← 上一頁</button>
+          <span class="found" id="auPage" style="margin-left:0">第 1 頁</span>
+          <button type="button" class="btn" id="auNext">下一頁 →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 3: 資料庫一鍵備份 -->
+    <div class="gov-pane" id="govPane-backup">
+      <div class="kpis kbx" id="bkpKpis"></div>
+      <div class="card">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <h2>備份檔案清單</h2>
+          <span class="sub" id="bkpDirTxt">存放路徑：backups/</span>
+          <div class="sp" style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn pri" id="bkpRunBtn">💾 立即備份資料庫</button>
+          </div>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>備份檔名</th><th>建立時間</th><th class="num">檔案大小</th><th>操作</th>
+          </tr></thead>
+          <tbody id="tbBackups"></tbody>
+        </table></div>
+        <div class="empty" id="emBackups" style="display:none">尚未建立任何資料庫備份，請點擊右上角「立即備份資料庫」。</div>
+      </div>
+      <div class="hint">備份檔採用 gzip 壓縮 SQL 格式（.sql.gz），同時相容 Windows 本機與群暉 NAS Docker 容器，隨時可點擊「下載」保存到其他磁碟；PDF／Excel 原件統一保存於 <code>storage/attachments/</code> 資料夾，建議定期隨 NAS 快照或外接硬碟同步。</div>
+    </div>
+
+    <!-- Tab 4: 檢查更新 -->
+    <div class="gov-pane" id="govPane-update">
+      <div class="kpis kbx">
+        <div class="kpi"><div class="k-l">目前執行版本</div><div class="k-v mono" id="wbCurrent" style="font-size:18px">—</div><div class="k-s" id="wbHint">檢查更新</div></div>
+        <div class="kpi"><div class="k-l">雲端最新版本</div><div class="k-v mono" id="wbLatest" style="font-size:18px">—</div><div class="k-s" id="wbState" role="status" aria-live="polite">尚未檢查</div></div>
+      </div>
+      <div class="card">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <h2>工作台版本更新</h2>
+          <span class="sub">僅更新程式碼，不動 PostgreSQL 資料庫與 PDF／Excel 原件</span>
+          <div class="sp" style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn" id="wbCheck">🔄 重新檢查</button>
+            <button type="button" class="btn pri" id="wbInstall" hidden>立即更新並重啟</button>
+          </div>
+        </div>
+        <div style="padding:16px 20px">
+          <div id="wbNotes" style="white-space:pre-wrap;font-size:13.5px;color:var(--ink2);line-height:1.7;background:#FAFBFD;border:1px solid var(--line2);border-radius:10px;padding:12px 14px;min-height:64px">點擊右上角「重新檢查」取得最新版本與更新說明。</div>
+          <div id="wbAdvice" style="margin-top:10px;font-size:12.5px;color:var(--ink3)">安裝前只會更新程式碼，不會更動資料庫與 PDF／Excel 原件，完成後工作台會於數秒內自動重啟。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
 </main>
 </div>
 
-<dialog id="wbUpdate" aria-labelledby="wbUpdateTitle">
-  <header><h2 id="wbUpdateTitle">工作台更新</h2><button id="wbClose" class="btn" aria-label="關閉">✕</button></header>
-  <p id="wbState" role="status" aria-live="polite"></p>
-  <div id="wbNotes"></div>
-  <small id="wbAdvice">更新前會備份程式並保留本機設定。安裝完成後工作台會重新啟動，請先儲存工作並關閉其他工作台分頁。</small>
-  <footer><button class="btn" id="wbCheck">重新檢查</button><button class="btn pri" id="wbInstall" hidden>立即更新</button></footer>
+<!-- 錢包自動提款一鍵帶入提領明細彈窗 -->
+<dialog id="wltConvertDlg" aria-labelledby="wcTitle">
+  <header>
+    <div>
+      <h2 id="wcTitle">⚡ 錢包自動提款一鍵帶入「16 提領明細」</h2>
+      <p>直接勾選已匯入的錢包報表提款紀錄，批次建立提領明細並自動帶入賣場銀行與營運商資訊（具去重保護，不會重複建立）。</p>
+    </div>
+    <button type="button" class="btn" id="wcClose" aria-label="關閉">✕</button>
+  </header>
+  <div class="filters" style="padding:10px 20px;border-bottom:1px solid var(--line2);background:#fff">
+    <select id="wcYm"><option value="">全部年月</option></select>
+    <select id="wcBatch"><option value="">全部批次</option></select>
+    <select id="wcStatus"><option value="">全部錢包狀態</option></select>
+    <input id="wcQ" placeholder="搜尋賣場帳號" style="width:160px">
+    <label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;cursor:pointer">
+      <input type="checkbox" id="wcOnlyUnlinked" checked> 只顯示尚未轉入
+    </label>
+    <button type="button" class="btn sm" id="wcReloadBtn">重新查詢</button>
+  </div>
+  <div class="wc-body">
+    <div class="wc-bar" id="wcBar">載入中…</div>
+    <div class="tw"><table class="fa-tbl">
+      <thead><tr>
+        <th style="width:34px"><input type="checkbox" id="wcCheckAll" title="全選本頁未轉換紀錄"></th>
+        <th>賣場帳號</th><th>年月</th><th>批次</th><th>交易日期</th>
+        <th class="num">提款金額</th><th>錢包狀態</th><th>營運商／銀行</th><th>核銷狀態</th>
+      </tr></thead>
+      <tbody id="tbWc"></tbody>
+    </table></div>
+    <div class="empty" id="emWc" style="display:none">沒有符合條件的錢包提款紀錄</div>
+  </div>
+  <footer>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button type="button" class="btn sm" id="wcSelectAllBtn">全選符合未轉入</button>
+      <button type="button" class="btn sm" id="wcClearSelBtn">清除勾選</button>
+      <span id="wcSelHint" style="font-size:13px;color:var(--ink2)">已勾選 0 筆</span>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button type="button" class="btn" id="wcCancelBtn">取消</button>
+      <button type="button" class="btn pri" id="wcCommitBtn" disabled>確認批次轉入提領明細（0 筆）</button>
+    </div>
+  </footer>
+</dialog>
+
+<dialog id="uiConfirmDlg" aria-labelledby="cfTitle">
+  <div class="cf-h">
+    <span class="cf-ic info" id="cfIcon">!</span>
+    <h3 id="cfTitle">確認操作</h3>
+  </div>
+  <div class="cf-b">
+    <div id="cfMsg"></div>
+    <div class="cf-in" id="cfInWrap" style="display:none">
+      <label id="cfInLabel" for="cfInput">備註</label>
+      <input type="text" id="cfInput">
+    </div>
+  </div>
+  <div class="cf-f">
+    <button type="button" class="btn" id="cfCancel">取消</button>
+    <button type="button" class="btn pri" id="cfOk">確認</button>
+  </div>
 </dialog>
 <dialog id="taxReview" aria-labelledby="trTitle">
   <header><div><h2 id="trTitle">重新識別稅單</h2>
@@ -3866,7 +4198,7 @@ function go(v){
     if(v==="withdraw")renderWdKpis(wdFiltered());
   }catch(e){console.warn("kpi pre-render",e);}
   // 切到稅單相關頁時自動取最新（15 秒快取內不重讀，不會卡）
-  if(v==="overview"){renderOverview();if(!OV_BATCH)loadOverviewBatch(false);}
+  if(v==="overview"){renderOverview();if(!OV_BATCH)loadOverviewBatch(false);loadFundAlerts(false);}
   if(v==="tax")loadTax();
   if(v==="taxstat")loadTaxStat();
   if(v==="taxquery")loadTax();
@@ -3875,6 +4207,8 @@ function go(v){
   if(v==="batch")loadBatchWithdraw(false);
   if(v==="withdraw")loadWithdrawList(false);
   if(v==="expense")loadExpenses(false);
+  if(v==="rate")loadRates(false);
+  if(v==="gov"){loadGovActiveTab(false);}
 }
 
 /* ---------- 批次提領 ---------- */
@@ -4382,7 +4716,13 @@ async function commitBatch(){
   }
   if(batch.filterType){
     const extra=batch.excluded?`\n另有 ${batch.excluded} 個戶別混合或未設定的帳號不會包含在內。`:"";
-    if(!confirm(`目前只篩選了「${batch.filterType}戶」（共 ${batch.count} 家），本次只會寫入這 ${batch.count} 家帳號。${extra}\n確定要寫入嗎？`))return;
+    const ok=await uiConfirm({
+      title:`確認寫入「${batch.filterType}戶」批次提領`,
+      msg:`目前只篩選了「${batch.filterType}戶」（共 ${batch.count} 家），本次只會寫入這 ${batch.count} 家帳號。${extra}\n確定要寫入嗎？`,
+      okText:"確認寫入",
+      icon:"!"
+    });
+    if(!ok)return;
   }
   const msg=document.getElementById("bwMsg");
   // 2026-12-11：寫入類按鈕要鎖定，否則連點會送出多次寫入請求。
@@ -4531,47 +4871,56 @@ function fillIncMonths(){
 function incFiltered(){
   const y=document.getElementById("incYear").value;
   const m=document.getElementById("incMonth").value;
+  const tp=document.getElementById("incType")?.value||"";
   const q=document.getElementById("incQ").value.trim().toLowerCase();
   return INC.items.filter(x=>{
     if(y&&!x.ym.startsWith(y))return false;
     if(m&&x.ym.slice(4)!==m)return false;
+    if(tp&&x.type!==tp)return false;
     if(q&&!(x.acct+" "+x.bank+" "+x.holder).toLowerCase().includes(q))return false;
     return true;
   });
 }
 
-/* 進帳報表 KPI：依目前篩選結果加總（與批次提領一致，換條件就重算） */
+/* 進帳報表 KPI：依目前篩選結果，將個人戶（營業額總計）與公司戶（全部入帳金額）分開統計 */
 function renderIncKpis(rs){
   const el=document.getElementById("incKpis");
   if(!el)return;
-  const sum=k=>rs.reduce((a,b)=>a+(Number(b[k])||0),0);
+  const sumOf=(arr,k)=>arr.reduce((a,b)=>a+(Number(b[k])||0),0);
+  const pers=rs.filter(r=>r.type==="個人");
+  const comp=rs.filter(r=>r.type==="公司");
   const base=INC.totalShops||0;
   const uniq=new Set(rs.map(r=>r.acct).filter(Boolean)).size;
   const cov=base?`已收 ${uniq} / ${base} 家（${Math.round(uniq/base*100)}%）`:`共 ${uniq} 家`;
   const bad=rs.filter(r=>r.ck_ok===false).length;
   el.innerHTML=
     kpiCard({ttl:"進帳報表",c:"#3B82F6",s:"#EAF2FE",ic:KIC.doc,val:rs.length?kpiNum(rs.length)+" 份":"—",pc:"b",pill:"篩選後",
-      side:rs.length?cov:"尚無資料（可能尚未載入或篩選為空）"})
-   +kpiCard({ttl:"營業額總計",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.turn,vc:"var(--brand-deep)",val:kpiVal(sum("rev"),rs.length),pc:"p",pill:"合計",
-      side:"購買總金額 ＋ 優惠碼＆回饋金"})
-   +kpiCard({ttl:"總花費",c:"#DC3B2E",s:"#FDECEA",ic:KIC.act,vc:"var(--red-ink)",val:kpiVal(sum("cost"),rs.length),pc:"r",pill:"合計",
-      side:"負數為支出"})
-   +kpiCard({ttl:"全部入帳金額",c:"#0891B2",s:"#E6F7FA",ic:KIC.coin,val:kpiVal(sum("net"),rs.length),pc:"b",pill:"合計",
-      side:rs.length?`營業額總計＋總花費<br>勾稽未過 ${bad} 份`:"尚無資料（可能尚未載入或篩選為空）"});
+      side:rs.length?`個人 ${pers.length} 份 · 公司 ${comp.length} 份<br>${cov}${bad?` · 未過 ${bad}`:""}`:"尚無資料（可能尚未載入或篩選為空）"})
+   +kpiCard({ttl:"個人戶｜營業額總計",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.turn,vc:"var(--brand-deep)",val:kpiVal(sumOf(pers,"rev"),pers.length),pc:"p",pill:`個人戶 ${pers.length} 份`,
+      side:"個人戶依「營業額總計」計入"})
+   +kpiCard({ttl:"公司戶｜全部入帳金額",c:"#0891B2",s:"#E6F7FA",ic:KIC.coin,vc:"var(--cyan)",val:kpiVal(sumOf(comp,"net"),comp.length),pc:"b",pill:`公司戶 ${comp.length} 份`,
+      side:"公司戶依「全部入帳金額」計入"})
+   +kpiCard({ttl:"總花費",c:"#DC3B2E",s:"#FDECEA",ic:KIC.act,vc:"var(--red-ink)",val:kpiVal(sumOf(rs,"cost"),rs.length),pc:"r",pill:"合計",
+      side:rs.length?`個人 ${fmt(sumOf(pers,"cost"))}<br>公司 ${fmt(sumOf(comp,"cost"))}`:"負數為支出"});
 }
 function renderIncList(){
   const rs=incFiltered();
   const tb=document.getElementById("tbIncList");
   const {part}=pgSlice("inc",rs,{unit:"份"});
-  tb.innerHTML=part.map(r=>`<tr data-rid="${esc(r.rid)}" class="${r.rid===INC.cur?"on":""}">
+  tb.innerHTML=part.map(r=>{
+    const isPers=r.type==="個人", isComp=r.type==="公司";
+    const typeTag=isPers?'<span class="tag p">個人</span>':(isComp?'<span class="tag b">公司</span>':(esc(r.type)||"—"));
+    const revTxt=r.rev?(isPers?`<b style="color:var(--brand-deep)">${fmt0(r.rev)}</b>`:fmt0(r.rev)):"—";
+    const netTxt=r.net?(isComp?`<b style="color:var(--cyan)">${fmt0(r.net)}</b>`:(isPers?fmt0(r.net):`<b>${fmt0(r.net)}</b>`)):"—";
+    return `<tr data-rid="${esc(r.rid)}" class="${r.rid===INC.cur?"on":""}">
       <td class="mono">${esc(r.acct)}</td>
       <td class="mono">${esc(r.start)}</td><td class="mono">${esc(r.end)}</td>
-      <td>${esc(r.type)||"—"}</td>
+      <td>${typeTag}</td>
       <td style="font-size:12px">${esc(r.bank)||"—"}</td>
       <td style="font-size:12px">${esc(r.holder)||"—"}</td>
-      <td class="num">${r.rev?fmt0(r.rev):"—"}</td>
+      <td class="num">${revTxt}</td>
       <td class="num">${r.cost?fmt0(r.cost):"—"}</td>
-      <td class="num"><b>${r.net?fmt0(r.net):"—"}</b></td>
+      <td class="num">${netTxt}</td>
       <td class="num">${r.adj?fmt0(r.adj):"—"}</td>
       <td>${r._att_url
         ? `<button class="att-btn" data-open="${esc(r._att_url)}"
@@ -4582,7 +4931,8 @@ function renderIncList(){
         : `<span class="na-s">未附</span>`}</td>
       <td>${ckCell(r)}</td>
       <td><span class="tag b">查看</span></td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
   document.getElementById("emIncList").style.display=rs.length?"none":"block";
   document.getElementById("incCount").textContent=`${rs.length} 份報表`;
   renderIncKpis(rs);
@@ -4789,10 +5139,7 @@ function _renderIncomeReport(r){
         </div>
       </div>`;
   }
-  document.getElementById("drBody").innerHTML=`
-      ${renderChecks(r.checks)}
-      ${diffHtml}
-      ${ackHtml}
+  const sysHtml=`
       <div class="inc-meta">
         <span>期間 <b>${esc(r.start)} ~ ${esc(r.end)}</b></span>
         <span>銀行 <b>${esc(r.bank)||"—"}</b></span>
@@ -4809,6 +5156,21 @@ function _renderIncomeReport(r){
           return `<tr class="${cls}${bad?" diff":""}"><td><span class="inc-name" style="padding-left:${pad}px">${esc(L.name)}</span></td>
             <td class="src">${esc(L.src||"")}</td><td class="num">${amt}</td></tr>`;
         }).join("")}</tbody></table>`;
+
+  document.getElementById("drBody").innerHTML=`
+      ${renderChecks(r.checks)}
+      ${diffHtml}
+      ${ackHtml}
+      <div class="xlsx-mode-bar">
+        <div class="xlsx-seg">
+          <button type="button" class="on" id="drModeXlsx">📄 原件 Excel 樣式</button>
+          <button type="button" id="drModeSys">🔍 系統對帳檢視</button>
+        </div>
+        <span class="xlsx-fn" id="drXlsxFn">正在載入原件…</span>
+      </div>
+      <div id="drPaneXlsx"><div class="empty">正在渲染蝦皮原始 Excel 報表…</div></div>
+      <div id="drPaneSys" style="display:none">${sysHtml}</div>`;
+  _mountXlsxDrawer("Summary", r.rid);
 }
 
 async function ackIncomeReport(rid, ack){
@@ -4861,6 +5223,7 @@ async function selectIncome(rid){
 }
 
 document.getElementById("incYear").onchange=()=>{fillIncMonths();renderIncList();};
+document.getElementById("incType").onchange=()=>{renderIncList();};
 document.getElementById("incMonth").onchange=()=>renderIncList();
 document.getElementById("incQ").oninput=()=>renderIncList();
 pgBind("inc",renderIncList);
@@ -4999,8 +5362,7 @@ function _renderWalletDetail(r){
   document.getElementById("drNote").textContent="資料來自 PostgreSQL「Transaction Detail」，金額為蝦皮錢包原始值";
   const types=(r.by_type||[]).map(t=>`<span class="ck"><span class="cl">${esc(t.type)}</span>
       <span class="cv">${fmt0(t.amt)}</span></span>`).join("");
-  document.getElementById("drBody").innerHTML=`
-      ${renderChecks(r.checks)}
+  const sysHtml=`
       <div class="inc-meta">
         <span>期間 <b>${esc(r.start)} ~ ${esc(r.end)}</b></span>
         <span>批次 <b>${esc(r.batch)||"—"}</b></span>
@@ -5024,6 +5386,93 @@ function _renderWalletDetail(r){
           <tr class="tot"><td colspan="5">合計</td>
             <td class="num">${fmt0(r.sum)}</td><td colspan="3"></td></tr>
         </tbody></table>`;
+
+  document.getElementById("drBody").innerHTML=`
+      ${renderChecks(r.checks)}
+      <div class="xlsx-mode-bar">
+        <div class="xlsx-seg">
+          <button type="button" class="on" id="drModeXlsx">📄 原件 Excel 樣式</button>
+          <button type="button" id="drModeSys">🔍 系統明細檢視</button>
+        </div>
+        <span class="xlsx-fn" id="drXlsxFn">正在載入原件…</span>
+      </div>
+      <div id="drPaneXlsx"><div class="empty">正在渲染蝦皮原始錢包報表…</div></div>
+      <div id="drPaneSys" style="display:none">${sysHtml}</div>`;
+  _mountXlsxDrawer("Transaction Report", r.rid);
+}
+
+/* 掛載 1:1 原件 Excel 預覽（支援多工作表分頁、大表分頁與系統檢視切換） */
+function _mountXlsxDrawer(tableName, rid){
+  const seq=_drSeq;
+  const bX=document.getElementById("drModeXlsx"), bS=document.getElementById("drModeSys");
+  const pX=document.getElementById("drPaneXlsx"), pS=document.getElementById("drPaneSys");
+  const fnEl=document.getElementById("drXlsxFn");
+  if(!bX||!bS||!pX||!pS)return;
+
+  const setMode=m=>{
+    bX.classList.toggle("on",m==="xlsx");
+    bS.classList.toggle("on",m==="sys");
+    pX.style.display=m==="xlsx"?"":"none";
+    pS.style.display=m==="sys"?"":"none";
+  };
+  bX.onclick=()=>setMode("xlsx");
+  bS.onclick=()=>setMode("sys");
+
+  let curSheet="", curOffset=0;
+  const PAGE_SIZE=250;
+
+  async function loadSheet(sheet="", offset=0){
+    curSheet=sheet; curOffset=offset;
+    pX.innerHTML=`<div class="empty">正在讀取原件工作表…</div>`;
+    try{
+      const qs=new URLSearchParams({
+        table:tableName, rid:rid||"", sheet:sheet||"",
+        offset:String(offset), limit:String(PAGE_SIZE)
+      });
+      const res=await fetch(`${API_BASE}/api/xlsx-preview?${qs.toString()}`,{cache:"no-store"});
+      const d=await res.json();
+      if(seq!==_drSeq)return;
+      if(!d.ok){
+        if(d.no_file){
+          if(fnEl)fnEl.textContent="此筆尚無本機 Excel 原件，已自動切換系統檢視";
+          setMode("sys");
+          return;
+        }
+        throw new Error(d.error||"原件載入失敗");
+      }
+      if(fnEl)fnEl.textContent=`原件：${d.filename}（${d.active_sheet} · 共 ${d.total_rows} 列）`;
+      const tabsHtml=(d.sheets||[]).map(s=>`
+        <button type="button" class="xlsx-tab${s.name===d.active_sheet?" on":""}" data-xs="${esc(s.name)}">
+          ${esc(s.name)} <span style="opacity:.65;font-weight:400">(${s.rows})</span>
+        </button>`).join("");
+      const needPager=d.total_rows>PAGE_SIZE;
+      const pagerHtml=needPager?`
+        <div class="xlsx-pager">
+          <button type="button" class="btn sm" id="xsPrev" ${d.offset<=0?"disabled":""}>← 上一頁</button>
+          <span>第 ${d.rendered_from}–${d.rendered_to} 列 / 共 ${d.total_rows} 列</span>
+          <button type="button" class="btn sm" id="xsNext" ${!d.has_more?"disabled":""}>下一頁 →</button>
+        </div>`:"";
+      pX.innerHTML=`
+        <div class="xlsx-frame">
+          <div class="xlsx-wrap">${d.html}</div>
+          <div class="xlsx-tabs">
+            <div class="xlsx-tab-list">${tabsHtml}</div>
+            ${pagerHtml}
+          </div>
+        </div>`;
+      pX.querySelectorAll(".xlsx-tab").forEach(btn=>{
+        btn.onclick=()=>{if(btn.dataset.xs!==d.active_sheet)loadSheet(btn.dataset.xs,0);};
+      });
+      const prev=document.getElementById("xsPrev"), next=document.getElementById("xsNext");
+      if(prev)prev.onclick=()=>loadSheet(d.active_sheet,Math.max(0,curOffset-PAGE_SIZE));
+      if(next)next.onclick=()=>loadSheet(d.active_sheet,curOffset+PAGE_SIZE);
+    }catch(e){
+      if(seq!==_drSeq)return;
+      if(fnEl)fnEl.textContent="原件預覽失敗";
+      pX.innerHTML=`<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
+    }
+  }
+  loadSheet("",0);
 }
 
 async function selectWallet(rid){
@@ -5224,10 +5673,17 @@ uq("upFiles").onclick=e=>{
   upFiles.splice(Number(btn.dataset.rm),1);renderUpFiles();
   uq("upFiles").scrollTop=top;
 };
-uq("upQRmFiltered").onclick=()=>{
+uq("upQRmFiltered").onclick=async ()=>{
   if(upQ.busy||!upQ.matched.length)return;
   const ids=new Set(upQ.matched.map(r=>r.index));
-  if(!confirm("從待上傳清單移除符合篩選的 "+upNum(ids.size)+" 份檔案（包含其他頁）？原始檔案會保留。"))return;
+  const ok=await uiConfirm({
+    title:"移除待上傳檔案",
+    msg:"從待上傳清單移除符合篩選的 "+upNum(ids.size)+" 份檔案（包含其他頁）？\n原始檔案會保留。",
+    okText:"確認移除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
   upFiles=upFiles.filter((_,i)=>!ids.has(i));upResetView();renderUpFiles();
 };
 
@@ -6898,8 +7354,15 @@ async function loadWithdrawList(force){
 
 async function deleteWithdraw(item,fromDrawer){
   if(!item||!item._rid){toast("此筆缺少資料庫記錄 ID，請先重新整理",true);return;}
-  const msg=`確定要刪除提領明細「${item.id||item._rid}」？\n\n賣場帳號：${item.acct}\n提款日期：${item.date}\n提款金額：${money(item.amt)}\n\n此操作會同步從 PostgreSQL「提領明細」刪除！`;
-  if(!confirm(msg))return;
+  const msg=`賣場帳號：${item.acct}\n提款日期：${item.date}\n提款金額：${money(item.amt)}\n\n此操作會同步從 PostgreSQL「提領明細」刪除！`;
+  const ok=await uiConfirm({
+    title:`刪除提領明細「${item.id||item._rid}」`,
+    msg,
+    okText:"確認刪除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
   try{
     const res=await api("/api/withdraw-detail/delete","POST",{record_id:item._rid});
     if(!res.ok)throw new Error(res.error||"刪除失敗");
@@ -7794,7 +8257,7 @@ async function loadExpenses(force){
   const apply=(d)=>{
     EXP.items=d.items||[]; EXP.matrix=d.matrix||[];
     EXP.yms=d.yms||[]; EXP.ops=d.ops||[]; EXP.cats=d.cats||["雜支","廣告充值","預支"];
-    EXP.subs=d.subs||[]; EXP.cards=d.cards||[]; EXP.rates=d.rates||{};
+    EXP.subs=d.subs||[]; EXP.cards=d.cards||[]; EXP.rates=d.rates||{}; EXP.ratePeriods=d.rate_periods||[];
     EXP.loaded=true;
     fillExpFilters();
     renderExpense();
@@ -7880,17 +8343,32 @@ function openExpenseMatrixDrawer(ym, op){
   renderRows();
 }
 
+function expLookupRate(dtStr, ymStr){
+  const dt=String(dtStr||"").trim().replace(/\//g,"-").slice(0,10);
+  const ym=String(ymStr||"").replace(/[^0-9]/g,"").slice(0,6)||(dt.length>=7?dt.slice(0,7).replace("-",""):"");
+  const ps=EXP.ratePeriods||[];
+  if(dt.length===10){
+    const hit=ps.find(p=>p.start&&p.end&&p.start<=dt&&dt<=p.end&&p.rate>0);
+    if(hit)return {rate:hit.rate, src:`時段 ${hit.start} ~ ${hit.end}`};
+  }
+  if(ym&&EXP.rates[ym]>0)return {rate:EXP.rates[ym], src:`月份 ${ymLabel(ym)} 最新`};
+  if(ps.length&&ps[0].rate>0)return {rate:ps[0].rate, src:`最新有效匯率（${ps[0].start||ymLabel(ps[0].ym)}）`};
+  const fb=Object.values(EXP.rates)[0]||4.65;
+  return {rate:fb, src:"預設匯率"};
+}
+
 function openExpenseEntryDrawer(item, prefill){
   const isEdit=!!item;
   const pf=prefill||{};
   const todayIso=_fmtIsoDate(new Date());
   let cat=isEdit?(item.cat||"雜支"):(pf.cat||EXP.cat||"雜支");
   const initOp=isEdit?(item.op||""):(pf.op||document.getElementById("expMatOp")?.value||document.getElementById("expListOp")?.value||EXP.ops[0]||"");
-  const initYm=isEdit?(item.ym||""):(pf.ym||document.getElementById("expMatYm")?.value||document.getElementById("expListYm")?.value||todayIso.replace(/-/g,"").slice(0,6));
   const initDate=isEdit?_fmtIsoDate(_parseIsoDate(item.date)):todayIso;
+  const initYm=isEdit?(item.ym||initDate.replace(/-/g,"").slice(0,6)):initDate.replace(/-/g,"").slice(0,6);
   const initSub=isEdit?(item.sub||""):(cat==="預支"?"預支":(cat==="廣告充值"?"信用卡廣告充值":"其他雜項"));
   const initCur=isEdit?(item.cur||"RMB"):(cat==="廣告充值"?"TW":"RMB");
-  const defRate=EXP.rates[initYm]||Object.values(EXP.rates)[0]||4.65;
+  const initMatch=expLookupRate(initDate,initYm);
+  const defRate=initMatch.rate;
   const initRate=isEdit?(item.rate||(initCur==="RMB"?1:defRate)):(initCur==="RMB"?1:defRate);
   const initAmt=isEdit?String(item.amt??""):"";
   const initCard=isEdit?(item.card||""):"";
@@ -7913,10 +8391,10 @@ function openExpenseEntryDrawer(item, prefill){
         <option value="">請選擇營運商</option>
         ${opList.map(o=>`<option value="${esc(o)}" ${o===initOp?"selected":""}>${esc(o)}</option>`).join("")}
       </select>
-      <label>結算年月<span class="req">*</span></label>
-      <input id="ef_ym" value="${esc(initYm)}" placeholder="例：202612" maxlength="6">
       <label>日期<span class="req">*</span></label>
       <input id="ef_date" type="date" value="${esc(initDate)}">
+      <label>結算年月</label>
+      <input id="ef_ym" class="ro" readonly value="${esc(initYm)}" placeholder="依日期自動生成" tabindex="-1">
       <label>細項分類</label>
       <select id="ef_sub">
         ${subList.map(o=>`<option value="${esc(o)}" ${o===initSub?"selected":""}>${esc(o)}</option>`).join("")}
@@ -7929,7 +8407,7 @@ function openExpenseEntryDrawer(item, prefill){
       <label>原幣金額<span class="req">*</span></label>
       <input id="ef_amt" type="number" step="0.01" value="${esc(initAmt)}" placeholder="輸入金額">
       <label id="ef_rate_lb">匯率</label>
-      <input id="ef_rate" type="number" step="0.0001" value="${esc(initRate)}">
+      <input id="ef_rate" class="ro" readonly type="number" step="0.0001" value="${esc(initRate)}" tabindex="-1">
       <label id="ef_prev_lb">即時折算</label>
       <div class="eq" id="ef_preview" style="margin:0">—</div>
       <label id="ef_card_lb">信用卡</label>
@@ -7983,17 +8461,30 @@ function openExpenseEntryDrawer(item, prefill){
 
   const curEl=document.getElementById("ef_cur"), amtEl=document.getElementById("ef_amt"),
         rateEl=document.getElementById("ef_rate"), ymEl=document.getElementById("ef_ym"),
+        dateEl=document.getElementById("ef_date"),
         subEl=document.getElementById("ef_sub"), cardEl=document.getElementById("ef_card"),
         prevEl=document.getElementById("ef_preview");
+  let lastRateSrc=initCur==="TW"?initMatch.src:"";
+
+  const applyPeriodRate=(forceReplace=true)=>{
+    if(curEl.value!=="TW")return;
+    const m=expLookupRate(dateEl.value,ymEl.value);
+    if(forceReplace||!Number(rateEl.value)||Number(rateEl.value)===1){
+      rateEl.value=String(m.rate);
+      lastRateSrc=m.src;
+    }
+    updatePrev();
+  };
 
   const updatePrev=()=>{
     const c=curEl.value, a=Number(amtEl.value||0), rt=Number(rateEl.value||0);
-    if(!a){prevEl.innerHTML='<span style="color:var(--ink3)">輸入金額後自動試算</span>';return;}
+    const srcTag=(c==="TW"&&lastRateSrc)?` <span style="font-size:11.5px;color:var(--ink3)">（${esc(lastRateSrc)}）</span>`:"";
+    if(!a){prevEl.innerHTML=`<span style="color:var(--ink3)">輸入金額後自動試算</span>${srcTag}`;return;}
     if(c==="RMB"){
       prevEl.innerHTML=`<span>RMB <b>${expFmt(a)}</b></span><span class="op">→</span><span class="res ok">折合 RMB ${expFmt(a)}</span>`;
     }else if(rt>0){
       const eq=Math.round((a/rt)*100)/100;
-      prevEl.innerHTML=`<span>TWD <b>${expFmt(a)}</b></span><span class="op">÷</span><span>${rt}</span><span class="op">=</span><span class="res ok">折合 RMB ${expFmt(eq)}</span>`;
+      prevEl.innerHTML=`<span>TWD <b>${expFmt(a)}</b></span><span class="op">÷</span><span>${rt}</span><span class="op">=</span><span class="res ok">折合 RMB ${expFmt(eq)}</span>${srcTag}`;
     }else{
       prevEl.innerHTML='<span class="res bad">請輸入大於 0 的匯率</span>';
     }
@@ -8005,37 +8496,37 @@ function openExpenseEntryDrawer(item, prefill){
       const el=document.getElementById(id); if(el)el.style.display=isAdv?"none":"";
     });
     if(isAdv){
-      curEl.value="RMB"; rateEl.value="1"; cardEl.value="";
+      curEl.value="RMB"; rateEl.value="1"; cardEl.value=""; lastRateSrc="";
       if(autoDefaults)subEl.value="預支";
     }else if(autoDefaults){
       if(cat==="廣告充值"){
         subEl.value="信用卡廣告充值"; curEl.value="TW";
-        rateEl.readOnly=false; rateEl.classList.remove("ro");
-        rateEl.value=String(EXP.rates[ymEl.value.trim()]||Object.values(EXP.rates)[0]||4.65);
+        rateEl.readOnly=true; rateEl.classList.add("ro");
+        applyPeriodRate(true);
       }else{
-        subEl.value="其他雜項"; curEl.value="RMB";
+        subEl.value="其他雜項"; curEl.value="RMB"; lastRateSrc="";
         rateEl.value="1"; rateEl.readOnly=true; rateEl.classList.add("ro");
       }
     }else{
-      const isRmb=curEl.value==="RMB";
-      rateEl.readOnly=isRmb; rateEl.classList.toggle("ro",isRmb);
+      rateEl.readOnly=true; rateEl.classList.add("ro");
     }
     updatePrev();
   };
   document.querySelectorAll("#ef_cats [data-ef-cat]").forEach(b=>b.onclick=()=>{cat=b.dataset.efCat;syncCatUI(true);});
   curEl.onchange=()=>{
-    if(curEl.value==="RMB"){rateEl.value="1";rateEl.readOnly=true;rateEl.classList.add("ro");}
+    rateEl.readOnly=true;rateEl.classList.add("ro");
+    if(curEl.value==="RMB"){rateEl.value="1";lastRateSrc="";updatePrev();}
     else{
-      rateEl.readOnly=false;rateEl.classList.remove("ro");
-      const r=EXP.rates[ymEl.value.trim()]||Object.values(EXP.rates)[0]||4.65;
-      if(!Number(rateEl.value)||Number(rateEl.value)===1)rateEl.value=String(r);
+      applyPeriodRate(true);
     }
-    updatePrev();
   };
-  ymEl.onchange=()=>{
-    if(curEl.value==="TW"&&EXP.rates[ymEl.value.trim()]){rateEl.value=String(EXP.rates[ymEl.value.trim()]);updatePrev();}
+  dateEl.onchange=()=>{
+    if(dateEl.value&&dateEl.value.length>=7){
+      ymEl.value=dateEl.value.slice(0,7).replace("-","");
+    }
+    applyPeriodRate(true);
   };
-  amtEl.oninput=updatePrev; rateEl.oninput=updatePrev;
+  amtEl.oninput=updatePrev;
   syncCatUI(false);
   const delBtn=document.getElementById("ef_del");
   if(delBtn&&item)delBtn.onclick=()=>deleteExpenseEntry(item,true);
@@ -8043,7 +8534,14 @@ function openExpenseEntryDrawer(item, prefill){
 
 async function deleteExpenseEntry(item,fromDrawer){
   if(!item||!item._rid){toast("缺少記錄 ID",true);return;}
-  if(!confirm(`確定刪除「${item.code||item._rid}」？\n\n營運商：${item.op}\n類別：${item.cat}\n日期：${item.date}\n金額：${item.cur} ${item.amt}`))return;
+  const ok=await uiConfirm({
+    title:`刪除雜支紀錄「${item.code||item._rid}」`,
+    msg:`營運商：${item.op}\n類別：${item.cat}\n日期：${item.date}\n金額：${item.cur} ${item.amt}`,
+    okText:"確認刪除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
   try{
     const res=await api("/api/expenses/delete","POST",{record_id:item._rid});
     if(!res.ok)throw new Error(res.error||"刪除失敗");
@@ -8784,10 +9282,10 @@ async function boot(){
 }
 boot();
 
-/* 工作台更新與 Lark 資料同步各自執行，離線時仍可使用原版。 */
+/* 工作台更新（已整合進「系統設定 → 檢查更新」分頁），離線時仍可使用原版。 */
 (()=>{
-  const el=id=>document.getElementById(id), panel=el("wbUpdate"), state=el("wbState"),
-        install=el("wbInstall"), check=el("wbCheck"), close=el("wbClose");
+  const el=id=>document.getElementById(id), state=el("wbState"),
+        install=el("wbInstall"), check=el("wbCheck");
   let running=false, checking=false, candidate="", candidateCommit="", current="", supervised=false;
   const get=async path=>{
     const res=await fetch(API_BASE+"/api/update/"+path,{cache:"no-store"});
@@ -8798,46 +9296,45 @@ boot();
   };
   async function inspect(force=false){
     if(checking||running)return;
-    checking=true;check.disabled=true;install.hidden=true;el("wbNotes").textContent="";
-    state.textContent="正在檢查版本…";
+    checking=true;if(check)check.disabled=true;if(install)install.hidden=true;
+    if(state)state.textContent="正在檢查版本…";
     try{
       const local=await get("version");
       if(typeof local.local_desktop==="boolean") SERVER_LOCAL_DESKTOP=IS_LOCAL_HOST&&Boolean(local.local_desktop);
       current=local.version;supervised=local.supervised;
-      el("wbCurrent").textContent=current;
+      if(el("wbCurrent"))el("wbCurrent").textContent=current||"—";
       if(current)document.title="蝦皮帳務工作台 — PostgreSQL "+current;
       const d=await get("check"+(force?"?force=1":""));
       candidate=d.latest;candidateCommit=d.commit||"";
-      el("wbVersion").classList.toggle("available",d.available);
-      el("wbHint").textContent=d.available?"有新版本":"檢查更新";
-      state.textContent=d.available?`目前 ${current}　→　新版 ${candidate}`:
+      if(el("wbLatest"))el("wbLatest").textContent=candidate||current||"—";
+      if(el("wbHint"))el("wbHint").textContent=d.available?"發現新版本可更新":"目前已是最新";
+      if(el("sideUpdBadge"))el("sideUpdBadge").style.display=d.available?"inline-block":"none";
+      if(state)state.textContent=d.available?`目前 ${current}　→　新版 ${candidate}`:
         (d.latest===current?`目前已是最新版本 ${current}`:`本機 ${current}，已發布版本 ${candidate}`);
-      el("wbNotes").textContent=d.notes;
-      install.hidden=!d.available||!supervised;
-      if(d.available&&!supervised)state.textContent+="　請於群暉 NAS 使用 Git 部署以啟用一鍵更新。";
+      if(el("wbNotes"))el("wbNotes").textContent=d.notes||"（尚無版本更新說明）";
+      if(install)install.hidden=!d.available||!supervised;
+      if(d.available&&!supervised&&state)state.textContent+="　（請於群暉 NAS 使用 Git 部署以啟用一鍵更新）";
     }catch(e){
-      el("wbHint").textContent="檢查更新";
-      el("wbVersion").classList.remove("available");
-      state.textContent=e.message;
-    }finally{checking=false;check.disabled=false;}
+      if(el("wbHint"))el("wbHint").textContent="離線或檢查失敗";
+      if(el("sideUpdBadge"))el("sideUpdBadge").style.display="none";
+      if(state)state.textContent=e.message;
+    }finally{checking=false;if(check)check.disabled=false;}
   }
-  el("wbVersion").onclick=()=>{panel.showModal();if(!candidate)inspect(true);el("wbAdvice").textContent=(trHistory.items.some(trReady)||trUploads.items.some(trReady)?"尚有未確認的稅單差異，更新後需重新比對。":"")+"安裝前只會更新程式碼，不會更動資料庫與 PDF／Excel 原件，完成後自動重啟。請先儲存工作。";};
-  close.onclick=()=>panel.close();
-  panel.oncancel=e=>{if(running)e.preventDefault();};
-  check.onclick=()=>inspect(true);
-  install.onclick=async()=>{
+  window._wbCheckUpdate=inspect;
+  if(check)check.onclick=()=>inspect(true);
+  if(install)install.onclick=async()=>{
     if(running||checking||!candidate)return;
     if(upQ.busy||upFiles.length||trHistory.running||trHistory.applying||trUploads.applying||
        el("drawer").classList.contains("on")){
-      state.textContent="請先完成上傳、表單編輯或稅單差異確認，避免重新啟動後遺失進度。";return;
+      if(state)state.textContent="請先完成上傳、表單編輯或稅單差異確認，避免重新啟動後遺失進度。";return;
     }
-    running=true;install.disabled=close.disabled=check.disabled=true;
-    state.textContent="正在從 GitHub 下載更新…";
+    running=true;install.disabled=true;if(check)check.disabled=true;
+    if(state)state.textContent="正在從 GitHub 下載更新…";
     try{
       const res=await fetch(API_BASE+"/api/update/install",{method:"POST",headers:{"Content-Type":"application/json","X-Workbench-Update":"confirm"},body:JSON.stringify({tag:candidate})});
       const d=await res.json();
       if(!d.ok)throw Error(d.error||"更新未完成，請重新檢查。");
-      state.textContent="更新完成，正在重新啟動工作台…";
+      if(state)state.textContent="更新完成，正在重新啟動工作台…";
       let old=0;
       for(let i=0;i<75;i++){
         await new Promise(r=>setTimeout(r,1000));
@@ -8849,11 +9346,813 @@ boot();
         }catch(_){}
       }
       throw Error("尚未確認新版啟動，請重新整理網頁。");
-    }catch(e){state.textContent=e.message;}
-    finally{running=false;install.disabled=close.disabled=check.disabled=false;}
+    }catch(e){if(state)state.textContent=e.message;}
+    finally{running=false;install.disabled=false;if(check)check.disabled=false;}
   };
   inspect();
 })();
+
+/* ==========================================================================
+   功能 4 & 5：資金滯留警報 / 錢包提款一鍵轉提領 / 關帳鎖定・稽核・備份
+   ========================================================================== */
+let FUND_ALERTS=null, FA_FILTER="all";
+let WC_DATA=null, WC_SEL=new Set();
+let GOV_TAB="closing", AU_OFFSET=0, AU_LAST=null;
+
+/* ---------- 4B. 營運總覽：資金滯留與高風險賣場警報 ---------- */
+async function loadFundAlerts(force=false){
+  const box=document.getElementById("ovFundBox");
+  const sub=document.getElementById("ovFundSub");
+  const days=Number(document.getElementById("faIdleDays")?.value||15);
+  try{
+    const res=await fetch(`${API_BASE}/api/fund-alerts?idle_days=${days}${force?"&force=1":""}`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"讀取資金警報失敗");
+    FUND_ALERTS=d;
+    renderFundAlerts();
+  }catch(e){
+    if(box)box.innerHTML=`<div class="ov-empty" style="color:var(--err)">無法載入資金警報：${esc(e.message)}</div>`;
+    if(sub)sub.textContent="載入失敗";
+  }
+}
+
+function renderFundAlerts(){
+  const box=document.getElementById("ovFundBox");
+  const sub=document.getElementById("ovFundSub");
+  if(!box||!FUND_ALERTS)return;
+  const s=FUND_ALERTS.summary||{};
+  if(sub){
+    sub.innerHTML=`凍結／異常滯留 <b style="color:#DC2626">${s.risk_count||0} 家（${fmt(s.risk_amt||0)}）</b> · 超期未提領 <b style="color:#D97706">${s.idle_count||0} 家（${fmt(s.idle_amt||0)}）</b>`;
+  }
+  const list=(FUND_ALERTS.items||[]).filter(x=>FA_FILTER==="all"||x.kind===FA_FILTER);
+  if(!list.length){
+    box.innerHTML=`<div class="ov-empty" style="color:var(--ok)">✓ 目前無符合條件的資金滯留或高風險賣場警報</div>`;
+    return;
+  }
+  const show=list.slice(0,25);
+  const rows=show.map(x=>{
+    const badge=x.kind==="risk"
+      ?`<span class="tag r">高風險滯留</span>`
+      :`<span class="tag w">超期未提領</span>`;
+    const dtInfo=x.last_wd_date?`提領 ${esc(x.last_wd_date)}`:(x.last_wlt_date?`入款 ${esc(x.last_wlt_date)}`:"—");
+    return `<tr>
+      <td>${badge}</td>
+      <td class="mono"><b>${esc(x.acct)}</b>${x.shop_no?` <span style="color:var(--ink3);font-size:11.5px">${esc(x.shop_no)}</span>`:""}</td>
+      <td><span class="tag ${x.kind==="risk"?"r":"n"}">${esc(x.status)}</span></td>
+      <td>${esc(x.op||"—")}</td>
+      <td class="num"><b style="color:${x.kind==="risk"?"#DC2626":"#B45309"}">${fmt(x.balance)}</b></td>
+      <td style="font-size:12px;color:var(--ink2)">${dtInfo}${x.days_idle!=null?`（${x.days_idle} 天）`:""}</td>
+      <td style="font-size:12px;color:var(--ink2)">${esc(x.reason)}</td>
+      <td>
+        <button type="button" class="btn sm" onclick="openWltConvertModal('${esc(x.acct)}')">核銷提款</button>
+      </td>
+    </tr>`;
+  }).join("");
+  const more=list.length>show.length?`<div style="padding:8px 4px 0;font-size:12px;color:var(--ink3)">僅顯示前 ${show.length} 筆（共 ${list.length} 家符合警報，按未提領餘額由高到低排序）</div>`:"";
+  box.innerHTML=`<div class="tw"><table class="fa-tbl">
+    <thead><tr>
+      <th>類型</th><th>賣場帳號</th><th>賣場狀態</th><th>營運商</th>
+      <th class="num">未提領餘額</th><th>最近活動</th><th>預警原因</th><th>快速處理</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>${more}`;
+}
+
+document.getElementById("faIdleDays")?.addEventListener("change",()=>loadFundAlerts(true));
+document.getElementById("faFilterPills")?.addEventListener("click",e=>{
+  const b=e.target.closest(".fa-pill");if(!b)return;
+  FA_FILTER=b.dataset.fa||"all";
+  document.querySelectorAll("#faFilterPills .fa-pill").forEach(x=>x.classList.toggle("on",x===b));
+  renderFundAlerts();
+});
+document.getElementById("ovFundConvertBtn")?.addEventListener("click",()=>openWltConvertModal(""));
+
+/* ---------- 4A. 錢包自動提款一鍵帶入「16 提領明細」 ---------- */
+async function openWltConvertModal(presetAcct=""){
+  const dlg=document.getElementById("wltConvertDlg");
+  if(!dlg)return;
+  WC_SEL.clear();
+  if(presetAcct!==undefined){
+    const qEl=document.getElementById("wcQ");
+    if(qEl)qEl.value=presetAcct||"";
+  }
+  if(!dlg.open)dlg.showModal();
+  await loadWltCandidates(true);
+}
+
+async function loadWltCandidates(force=false){
+  const ym=document.getElementById("wcYm")?.value||"";
+  const batch=document.getElementById("wcBatch")?.value||"";
+  const status=document.getElementById("wcStatus")?.value||"";
+  const q=document.getElementById("wcQ")?.value.trim()||"";
+  const onlyU=document.getElementById("wcOnlyUnlinked")?.checked?1:0;
+  const bar=document.getElementById("wcBar");
+  if(bar)bar.textContent="正在查詢錢包提款明細…";
+  try{
+    const qs=new URLSearchParams({ym,batch,status,acct:q,only_unlinked:String(onlyU),force:force?"1":"0"});
+    const res=await fetch(`${API_BASE}/api/wallet-withdraw-candidates?${qs.toString()}`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"查詢失敗");
+    WC_DATA=d;
+    // 填充下拉選項（保留已選值）
+    const fillSel=(id,arr,allLbl)=>{
+      const s=document.getElementById(id);if(!s)return;
+      const cur=s.value;
+      s.innerHTML=`<option value="">${allLbl}</option>`+(arr||[]).map(x=>`<option value="${esc(x)}">${esc(id==="wcYm"?ymLabel(x):x)}</option>`).join("");
+      s.value=cur;
+    };
+    fillSel("wcYm",d.yms,"全部年月");
+    fillSel("wcBatch",d.batches,"全部批次");
+    fillSel("wcStatus",d.statuses,"全部錢包狀態");
+    renderWltCandidates();
+  }catch(e){
+    if(bar)bar.innerHTML=`<span style="color:var(--err)">查詢失敗：${esc(e.message)}</span>`;
+  }
+}
+
+function _updateWcSelState(){
+  const items=(WC_DATA?.items)||[];
+  const byRid=new Map(items.map(x=>[x._rid,x]));
+  let cnt=0,amt=0;
+  for(const rid of WC_SEL){
+    const it=byRid.get(rid);
+    if(it&&!it.linked){cnt++;amt+=Number(it.amt||0);}
+  }
+  const hint=document.getElementById("wcSelHint");
+  const btn=document.getElementById("wcCommitBtn");
+  if(hint)hint.innerHTML=`已勾選 <b>${cnt}</b> 筆 · 合計 <b>${fmt(amt)}</b>`;
+  if(btn){
+    btn.disabled=cnt===0;
+    btn.textContent=`確認批次轉入提領明細（${cnt} 筆）`;
+  }
+}
+
+function renderWltCandidates(){
+  const tb=document.getElementById("tbWc"), em=document.getElementById("emWc"), bar=document.getElementById("wcBar");
+  if(!tb||!WC_DATA)return;
+  const s=WC_DATA.summary||{};
+  if(bar){
+    bar.innerHTML=`<span>全庫待核銷：<b>${s.unlinked_count||0} 筆</b>（${fmt(s.unlinked_amt||0)}）</span>`
+      +`<span>已核銷：<b>${s.linked_count||0} 筆</b></span>`
+      +`<span>目前篩選符合：<b>${s.filtered_count||0} 筆</b>（${fmt(s.filtered_amt||0)}）</span>`;
+  }
+  const items=WC_DATA.items||[];
+  const show=items.slice(0,300);
+  if(!show.length){
+    tb.innerHTML="";
+    if(em)em.style.display="block";
+    _updateWcSelState();
+    return;
+  }
+  if(em)em.style.display="none";
+  tb.innerHTML=show.map(x=>{
+    const chk=x.linked?"":`<input type="checkbox" class="wc-chk" data-rid="${esc(x._rid)}" ${WC_SEL.has(x._rid)?"checked":""}>`;
+    const stTag=x.status==="已轉入錢包"?`<span class="tag g">${esc(x.status)}</span>`:`<span class="tag w">${esc(x.status||x.desc||"—")}</span>`;
+    const lkTag=x.linked?`<span class="tag g">✓ 已核銷 ${esc(x.linked_wd_id)}</span>`:`<span class="tag n">未轉換</span>`;
+    return `<tr style="${x.linked?"opacity:.58":""}">
+      <td>${chk}</td>
+      <td class="mono"><b>${esc(x.acct)}</b></td>
+      <td>${esc(ymLabel(x.ym))}</td>
+      <td>${esc(x.batch)}</td>
+      <td>${esc(x.date||"—")}</td>
+      <td class="num"><b>${fmt(x.amt)}</b></td>
+      <td>${stTag}</td>
+      <td style="font-size:12px;color:var(--ink2)">${esc(x.op||"—")}${x.bank?` · ${esc(x.bank)}`:""}</td>
+      <td>${lkTag}</td>
+    </tr>`;
+  }).join("");
+  if(items.length>show.length){
+    tb.innerHTML+=`<tr><td colspan="9" style="text-align:center;color:var(--ink3);font-size:12px">尚有 ${items.length-show.length} 筆未展開，請用年月／批次／帳號縮小篩選範圍</td></tr>`;
+  }
+  _updateWcSelState();
+}
+
+document.getElementById("wltConvertBtn")?.addEventListener("click",()=>openWltConvertModal(""));
+document.getElementById("wdFromWltBtn")?.addEventListener("click",()=>openWltConvertModal(""));
+document.getElementById("wcClose")?.addEventListener("click",()=>document.getElementById("wltConvertDlg").close());
+document.getElementById("wcCancelBtn")?.addEventListener("click",()=>document.getElementById("wltConvertDlg").close());
+document.getElementById("wcReloadBtn")?.addEventListener("click",()=>loadWltCandidates(true));
+["wcYm","wcBatch","wcStatus","wcOnlyUnlinked"].forEach(id=>{
+  document.getElementById(id)?.addEventListener("change",()=>loadWltCandidates(false));
+});
+document.getElementById("wcQ")?.addEventListener("keydown",e=>{if(e.key==="Enter")loadWltCandidates(false);});
+document.getElementById("tbWc")?.addEventListener("change",e=>{
+  const cb=e.target.closest(".wc-chk");if(!cb)return;
+  if(cb.checked)WC_SEL.add(cb.dataset.rid);else WC_SEL.delete(cb.dataset.rid);
+  _updateWcSelState();
+});
+document.getElementById("wcCheckAll")?.addEventListener("change",e=>{
+  const on=e.target.checked;
+  document.querySelectorAll("#tbWc .wc-chk").forEach(cb=>{
+    cb.checked=on;
+    if(on)WC_SEL.add(cb.dataset.rid);else WC_SEL.delete(cb.dataset.rid);
+  });
+  _updateWcSelState();
+});
+document.getElementById("wcSelectAllBtn")?.addEventListener("click",()=>{
+  (WC_DATA?.items||[]).forEach(x=>{if(!x.linked)WC_SEL.add(x._rid);});
+  renderWltCandidates();
+});
+document.getElementById("wcClearSelBtn")?.addEventListener("click",()=>{
+  WC_SEL.clear();
+  const all=document.getElementById("wcCheckAll");if(all)all.checked=false;
+  renderWltCandidates();
+});
+document.getElementById("wcCommitBtn")?.addEventListener("click",async()=>{
+  const rids=[...WC_SEL];
+  if(!rids.length)return;
+  const btn=document.getElementById("wcCommitBtn");
+  btn.disabled=true;btn.textContent="正在批次寫入提領明細…";
+  try{
+    const res=await fetch(`${API_BASE}/api/wallet-withdraw-convert`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({record_ids:rids})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"轉入失敗");
+    toast(`✓ 已成功轉入 ${d.created} 筆提領明細（合計 ${fmt(d.total_amt||0)}）${d.skipped?`，略過 ${d.skipped} 筆已存在`:""}`);
+    WC_SEL.clear();
+    await loadWltCandidates(true);
+    try{loadWithdrawList(true);loadFundAlerts(true);}catch(_){}
+  }catch(e){
+    toast(e.message,true);
+  }finally{
+    _updateWcSelState();
+  }
+});
+
+/* ---------- 5A & 5B. 系統治理：月度關帳鎖定・操作稽核紀錄・資料庫一鍵備份 ---------- */
+function switchGovTab(tab){
+  GOV_TAB=tab||"closing";
+  document.querySelectorAll("#govTabs .gov-tab").forEach(b=>b.classList.toggle("on",b.dataset.gov===GOV_TAB));
+  document.querySelectorAll("#v-gov .gov-pane").forEach(p=>p.classList.toggle("on",p.id==="govPane-"+GOV_TAB));
+  loadGovActiveTab(false);
+}
+function loadGovActiveTab(force=false){
+  if(GOV_TAB==="closing")loadClosingStatus();
+  else if(GOV_TAB==="audit")loadAuditLogs(false);
+  else if(GOV_TAB==="backup")loadBackupStatus(force);
+  else if(GOV_TAB==="update"&&window._wbCheckUpdate)window._wbCheckUpdate(force);
+}
+document.getElementById("govTabs")?.addEventListener("click",e=>{
+  const b=e.target.closest(".gov-tab");if(b)switchGovTab(b.dataset.gov);
+});
+document.getElementById("govRefreshBtn")?.addEventListener("click",()=>loadGovActiveTab(true));
+document.getElementById("sideBackupPill")?.addEventListener("click",()=>{
+  go("gov");switchGovTab("backup");
+});
+
+/* -- Tab 1: 月度關帳鎖定 -- */
+async function loadClosingStatus(){
+  const tb=document.getElementById("tbClosing"), em=document.getElementById("emClosing"), kpis=document.getElementById("clKpis");
+  try{
+    const res=await fetch(`${API_BASE}/api/closing/status`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"載入關帳狀態失敗");
+    const items=d.items||[];
+    if(kpis){
+      kpis.innerHTML=`
+        <div class="kpi"><div class="k-l">已關帳鎖定月份</div><div class="k-v" style="color:${d.locked_count?"#0F766E":"var(--ink)"}">${d.locked_count||0} 個月</div><div class="k-s">${(d.locked_yms||[]).map(ymLabel).join("、")||"尚未鎖定任何月份"}</div></div>
+        <div class="kpi"><div class="k-l">帳庫總月份數</div><div class="k-v">${items.length} 個月</div><div class="k-s">所有年份皆存於單一連續帳庫</div></div>
+        <div class="kpi"><div class="k-l">受保護帳務表</div><div class="k-v">${(d.protected_tables||[]).length} 張</div><div class="k-s">含進帳／錢包／提領／雜支／稅單／對帳單</div></div>`;
+    }
+    if(!items.length){tb.innerHTML="";if(em)em.style.display="block";return;}
+    if(em)em.style.display="none";
+    tb.innerHTML=items.map(x=>{
+      const st=x.locked?`<span class="tag g">🔒 已關帳鎖定</span>`:`<span class="tag n">🔓 開放異動</span>`;
+      const info=x.locked?`${esc(x.locked_at)}${x.note?`<br><span style="color:var(--ink3);font-size:12px">${esc(x.note)}</span>`:""}`:"—";
+      const act=x.locked
+        ?`<button type="button" class="btn sm" onclick="unlockMonthAction('${esc(x.ym)}')">🔓 解鎖</button>`
+        :`<button type="button" class="btn pri sm" onclick="lockMonthAction('${esc(x.ym)}')">🔒 關帳鎖定</button>`;
+      return `<tr>
+        <td class="mono"><b>${esc(x.label)}</b></td>
+        <td>${st}</td>
+        <td class="num">${x.income_n}</td>
+        <td class="num">${x.wallet_n}</td>
+        <td class="num">${x.withdraw_n}</td>
+        <td class="num">${x.expense_n}</td>
+        <td class="num">${x.tax_n}</td>
+        <td class="num">${x.settlement_n}</td>
+        <td style="font-size:12.5px">${info}</td>
+        <td>${act}</td>
+      </tr>`;
+    }).join("");
+  }catch(e){
+    toast(e.message,true);
+  }
+}
+
+async function lockMonthAction(ym){
+  const resIn=await uiConfirm({
+    title:`關帳鎖定「${ymLabel(ym)}」`,
+    msg:`鎖定後將禁止對 ${ymLabel(ym)} 的進帳、錢包、提領、雜支、稅單與對帳單進行新增、修改或刪除。`,
+    okText:"🔒 確認鎖定",
+    icon:"🔒",
+    inputLabel:"關帳備註（選填）",
+    inputDefault:"核帳結清"
+  });
+  if(resIn===null)return;
+  const note=resIn;
+  try{
+    const res=await fetch(`${API_BASE}/api/closing/lock`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ym,note})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"鎖定失敗");
+    toast(`🔒 已關帳鎖定 ${ymLabel(d.ym)}`);
+    loadClosingStatus();
+  }catch(e){toast(e.message,true);}
+}
+
+async function unlockMonthAction(ym){
+  const resIn=await uiConfirm({
+    title:`解鎖已關帳月份「${ymLabel(ym)}」`,
+    msg:`解鎖後將恢復該月份的資料編輯權限，此次解鎖行為會自動寫入操作稽核紀錄。`,
+    okText:"🔓 確認解鎖",
+    danger:true,
+    icon:"🔓",
+    inputLabel:"解鎖原因",
+    inputDefault:"補帳調整"
+  });
+  if(resIn===null)return;
+  const note=resIn;
+  try{
+    const res=await fetch(`${API_BASE}/api/closing/unlock`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ym,note,confirm:true})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"解鎖失敗");
+    toast(`🔓 已解鎖月份 ${ymLabel(d.ym)}`);
+    loadClosingStatus();
+  }catch(e){toast(e.message,true);}
+}
+
+document.getElementById("clManualLockBtn")?.addEventListener("click",()=>{
+  const raw=(document.getElementById("clManualYm")?.value||"").replace(/[^0-9]/g,"").slice(0,6);
+  if(raw.length!==6){toast("請輸入 6 碼年月（例如 202611）",true);return;}
+  lockMonthAction(raw);
+});
+
+/* -- Tab 2: 操作稽核紀錄 -- */
+async function loadAuditLogs(resetOffset=false){
+  if(resetOffset)AU_OFFSET=0;
+  const table=document.getElementById("auTable")?.value||"";
+  const action=document.getElementById("auAction")?.value||"";
+  const ym=document.getElementById("auYm")?.value.trim()||"";
+  const q=document.getElementById("auQ")?.value.trim()||"";
+  const limit=50;
+  try{
+    const qs=new URLSearchParams({limit:String(limit),offset:String(AU_OFFSET),table,action,ym,q});
+    const res=await fetch(`${API_BASE}/api/audit-logs?${qs.toString()}`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"載入稽核紀錄失敗");
+    AU_LAST=d;
+    const tSel=document.getElementById("auTable");
+    if(tSel&&d.tables){
+      const cur=tSel.value;
+      tSel.innerHTML=`<option value="">全部資料表</option>`+d.tables.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join("");
+      tSel.value=cur;
+    }
+    const tb=document.getElementById("tbAudit"), em=document.getElementById("emAudit");
+    const items=d.items||[];
+    document.getElementById("auFound").textContent=`共 ${d.total||0} 筆`;
+    document.getElementById("auPage").textContent=`第 ${Math.floor(AU_OFFSET/limit)+1} 頁`;
+    document.getElementById("auPrev").disabled=AU_OFFSET<=0;
+    document.getElementById("auNext").disabled=(AU_OFFSET+limit)>=(d.total||0);
+    if(!items.length){tb.innerHTML="";if(em)em.style.display="block";return;}
+    if(em)em.style.display="none";
+    const actMap={
+      CREATE:["g","新增"],UPDATE:["p","修改"],DELETE:["r","刪除"],
+      LOCK_MONTH:["w","關帳鎖定"],UNLOCK_MONTH:["w","解鎖月份"],
+      BACKUP:["g","建立備份"],DELETE_BACKUP:["r","刪除備份"]
+    };
+    tb.innerHTML=items.map((x,idx)=>{
+      const [cls,lbl]=actMap[x.action]||["n",x.action];
+      const hasDiff=x.before_data||x.after_data;
+      return `<tr>
+        <td class="mono" style="font-size:12px;white-space:nowrap">${esc(x.created_at)}</td>
+        <td><span class="tag ${cls}">${esc(lbl)}</span></td>
+        <td>${esc(x.table_name)}</td>
+        <td class="mono">${esc(x.ym_key?ymLabel(x.ym_key):"—")}</td>
+        <td>${esc(x.operator||"—")}</td>
+        <td style="max-width:380px">${esc(x.summary)}</td>
+        <td>${hasDiff?`<button type="button" class="btn sm" onclick="showAuditDetail(${idx})">查看前後值</button>`:"—"}</td>
+      </tr>`;
+    }).join("");
+  }catch(e){toast(e.message,true);}
+}
+
+function showAuditDetail(idx){
+  const item=(AU_LAST?.items||[])[idx];
+  if(!item)return;
+  const b=item.before_data||{}, a=item.after_data||{};
+  const keys=[...new Set([...Object.keys(b),...Object.keys(a)])].sort();
+  const fmtV=v=>v===undefined||v===null?"（無）":(typeof v==="object"?JSON.stringify(v,null,2):String(v));
+  const rows=keys.map(k=>`<tr>
+    <td><b>${esc(k)}</b></td>
+    <td class="diff-old">${esc(fmtV(b[k]))}</td>
+    <td class="diff-new">${esc(fmtV(a[k]))}</td>
+  </tr>`).join("");
+  openDrawer(`稽核詳情 #${item.id}`,`${item.created_at} · ${item.table_name} · ${item.action}`,`
+    <div style="margin-bottom:10px;font-size:13px"><b>異動摘要：</b>${esc(item.summary)}</div>
+    <div style="margin-bottom:8px;font-size:12px;color:var(--ink3)">紀錄 ID：<span class="mono">${esc(item.record_id||"—")}</span>　｜　操作者：${esc(item.operator||"—")}</div>
+    <table class="diff-tbl">
+      <thead><tr><th style="width:28%">欄位</th><th style="width:36%">修改前（Before）</th><th style="width:36%">修改後（After）</th></tr></thead>
+      <tbody>${rows||`<tr><td colspan="3" style="text-align:center;color:var(--ink3)">無欄位細節</td></tr>`}</tbody>
+    </table>
+  `,null);
+  document.getElementById("drawer").classList.add("wide");
+}
+
+document.getElementById("auSearchBtn")?.addEventListener("click",()=>loadAuditLogs(true));
+["auTable","auAction"].forEach(id=>document.getElementById(id)?.addEventListener("change",()=>loadAuditLogs(true)));
+document.getElementById("auResetBtn")?.addEventListener("click",()=>{
+  ["auTable","auAction","auYm","auQ"].forEach(id=>{const e=document.getElementById(id);if(e)e.value="";});
+  loadAuditLogs(true);
+});
+document.getElementById("auPrev")?.addEventListener("click",()=>{AU_OFFSET=Math.max(0,AU_OFFSET-50);loadAuditLogs(false);});
+document.getElementById("auNext")?.addEventListener("click",()=>{AU_OFFSET+=50;loadAuditLogs(false);});
+
+/* -- Tab 3: 資料庫一鍵備份 & 側邊欄備份狀態燈號 -- */
+async function loadBackupStatus(force=false){
+  try{
+    const res=await fetch(`${API_BASE}/api/backup/status${force?"?force=1":""}`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"讀取備份狀態失敗");
+    // 更新側邊欄狀態膠囊
+    const pill=document.getElementById("sideBackupPill");
+    const ptxt=document.getElementById("sideBackupTxt");
+    if(pill&&ptxt){
+      pill.classList.remove("ok","warn","danger","never");
+      pill.classList.add(d.level||"never");
+      ptxt.textContent=`備份：${d.label||"未知"}`;
+    }
+    // 更新備份頁 KPI 與清單
+    const kpis=document.getElementById("bkpKpis");
+    if(kpis){
+      const lvColor=d.level==="ok"?"#059669":(d.level==="warn"?"#D97706":"#DC2626");
+      kpis.innerHTML=`
+        <div class="kpi"><div class="k-l">備份健康狀態</div><div class="k-v" style="color:${lvColor};font-size:18px">${esc(d.label)}</div><div class="k-s">${d.days_since!=null?`距上次約 ${d.hours_since} 小時`:"建議立即建立第一份備份"}</div></div>
+        <div class="kpi"><div class="k-l">最新備份時間</div><div class="k-v" style="font-size:16px">${esc(d.last_backup_at||"—")}</div><div class="k-s mono" style="font-size:11.5px">${esc(d.last_backup_file||"尚無備份檔")}</div></div>
+        <div class="kpi"><div class="k-l">資料庫備份檔案</div><div class="k-v">${d.backup_count||0} 份</div><div class="k-s">累計佔用 ${esc(d.total_size_text||"0 B")}</div></div>
+        <div class="kpi"><div class="k-l">PDF／Excel 原件庫</div><div class="k-v">${(d.attachments_count||0).toLocaleString()} 份</div><div class="k-s">共 ${esc(d.attachments_size_text||"0 B")}（獨立於資料庫外）</div></div>`;
+    }
+    const dirTxt=document.getElementById("bkpDirTxt");
+    if(dirTxt&&d.backup_dir)dirTxt.textContent=`存放路徑：${d.backup_dir}`;
+    const tb=document.getElementById("tbBackups"), em=document.getElementById("emBackups");
+    const files=d.files||[];
+    if(tb){
+      if(!files.length){tb.innerHTML="";if(em)em.style.display="block";}
+      else{
+        if(em)em.style.display="none";
+        tb.innerHTML=files.map(f=>`<tr>
+          <td class="mono"><b>${esc(f.name)}</b></td>
+          <td class="mono" style="font-size:12.5px">${esc(f.created_at)}</td>
+          <td class="num">${esc(f.size_text)}</td>
+          <td style="display:flex;gap:6px">
+            <a class="btn sm" href="${API_BASE}/api/backup/download?file=${encodeURIComponent(f.name)}" download="${esc(f.name)}">⬇ 下載</a>
+            <button type="button" class="btn sm" style="color:#DC2626" onclick="deleteBackupFileAction('${esc(f.name)}')">刪除</button>
+          </td>
+        </tr>`).join("");
+      }
+    }
+  }catch(e){
+    const ptxt=document.getElementById("sideBackupTxt");
+    if(ptxt)ptxt.textContent="備份狀態讀取失敗";
+  }
+}
+
+document.getElementById("bkpRunBtn")?.addEventListener("click",async()=>{
+  const btn=document.getElementById("bkpRunBtn");
+  btn.disabled=true;btn.textContent="⏳ 正在備份資料庫…";
+  try{
+    const res=await fetch(`${API_BASE}/api/backup/run`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({operator:"管理者"})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"備份失敗");
+    toast(`✓ 備份完成：${d.file}（${d.size_text}，耗時 ${d.elapsed_sec}s）`);
+    await loadBackupStatus(true);
+  }catch(e){
+    toast(e.message,true);
+  }finally{
+    btn.disabled=false;btn.textContent="💾 立即備份資料庫";
+  }
+});
+
+async function deleteBackupFileAction(fn){
+  const ok=await uiConfirm({
+    title:"刪除備份檔案",
+    msg:`確定要刪除備份檔「${fn}」嗎？\n此操作無法復原。`,
+    okText:"確認刪除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
+  try{
+    const res=await fetch(`${API_BASE}/api/backup/delete`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({file:fn})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"刪除失敗");
+    toast(`已刪除備份檔 ${fn}`);
+    loadBackupStatus(true);
+  }catch(e){toast(e.message,true);}
+}
+
+// 頁面啟動時背景載入備份狀態燈號與總覽資金警報
+setTimeout(()=>{loadBackupStatus(false);loadFundAlerts(false);},400);
+
+/* ==========================================================================
+   匯率參數管理（t_rate：檢視、篩選、新增、修改、刪除，即時連動批次提領與雜支）
+   ========================================================================== */
+let RATES_DATA=null, RATE_PAGE=1;
+
+async function loadRates(force=false){
+  try{
+    const res=await fetch(`${API_BASE}/api/rates${force?"?force=1":""}`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"載入匯率參數失敗");
+    RATES_DATA=d;
+    const ymSel=document.getElementById("rateYm");
+    if(ymSel){
+      const cur=ymSel.value;
+      ymSel.innerHTML=`<option value="">全部結算年月</option>`+(d.yms||[]).map(m=>`<option value="${esc(m)}">${esc(ymLabel(m))}</option>`).join("");
+      ymSel.value=cur;
+    }
+    renderRates();
+  }catch(e){toast(e.message,true);}
+}
+
+function renderRates(){
+  if(!RATES_DATA)return;
+  const ym=document.getElementById("rateYm")?.value||"";
+  const q=(document.getElementById("rateQ")?.value||"").trim().toLowerCase();
+  const all=RATES_DATA.items||[];
+  const list=all.filter(x=>{
+    if(ym&&x.ym!==ym)return false;
+    if(q){
+      const hay=`${x.no_str} ${x.ym} ${x.start} ${x.end} ${x.rate_str} ${x.note} ${x.creator}`.toLowerCase();
+      if(!hay.includes(q))return false;
+    }
+    return true;
+  });
+  const cntEl=document.getElementById("rateCount");
+  if(cntEl)cntEl.textContent=`共 ${all.length} 筆`;
+  const fdEl=document.getElementById("rateFound");
+  if(fdEl)fdEl.textContent=`顯示 ${list.length} / ${all.length} 筆`;
+
+  const kpis=document.getElementById("rateKpis");
+  if(kpis){
+    const lt=RATES_DATA.latest;
+    const qVal=(lt&&lt.quoted_rate>0)?esc(lt.quoted_str):"—";
+    const sVal=(lt&&lt.rate>0)?esc(lt.rate_str):"—";
+    const spanVal=(lt&&lt.start&&lt.end)?`${esc(lt.start)} ~ ${esc(lt.end)}`:"—";
+    kpis.innerHTML=
+      kpiCard({ttl:"即期牌告匯率",c:"#3B82F6",s:"#EAF2FE",ic:KIC.coin,vc:"var(--blue-ink)",val:qVal,pc:"b",pill:"台新現金賣出",
+        side:lt&&lt.quoted_rate>0?`最新牌告（#${esc(lt.no_str)}）`:"尚未抓取台新牌告（可點右上角抓取）"})
+     +kpiCard({ttl:"實際結算匯率",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.turn,vc:"var(--brand-deep)",val:sVal,pc:"p",pill:"最新生效",
+        side:lt&&lt.rate>0?`1 RMB = ${esc(lt.rate_str)} TWD（連動批次提領與雜支）`:"尚無有效結算匯率"})
+     +kpiCard({ttl:"匯率生效區間",c:"#0E8A5F",s:"#E7F7EF",ic:KIC.doc,vc:"var(--ink)",val:`<span style="font-size:17px">${spanVal}</span>`,pc:"g",pill:lt&&lt.ym?ymLabel(lt.ym):"最新時段",
+        side:`全表共 ${all.length} 筆（涵蓋 ${(RATES_DATA.yms||[]).length} 個月）`});
+  }
+
+  const tb=document.getElementById("tbRate"), em=document.getElementById("emRate");
+  if(!tb)return;
+  const pageSize=Number(document.getElementById("rateSize")?.value||20);
+  const total=list.length;
+  const totalPages=Math.max(1,Math.ceil(total/pageSize));
+  if(RATE_PAGE>totalPages)RATE_PAGE=totalPages;
+  if(RATE_PAGE<1)RATE_PAGE=1;
+  const startIdx=(RATE_PAGE-1)*pageSize;
+  const pageRows=list.slice(startIdx,startIdx+pageSize);
+
+  const pgEl=document.getElementById("ratePage"), rgEl=document.getElementById("rateRange"),
+        prevEl=document.getElementById("ratePrev"), nextEl=document.getElementById("rateNext");
+  if(pgEl)pgEl.textContent=`第 ${RATE_PAGE} / ${totalPages} 頁`;
+  if(rgEl)rgEl.textContent=total?`顯示第 ${startIdx+1}–${Math.min(startIdx+pageRows.length,total)} 筆，共 ${total} 筆`:"共 0 筆";
+  if(prevEl)prevEl.disabled=RATE_PAGE<=1;
+  if(nextEl)nextEl.disabled=RATE_PAGE>=totalPages;
+
+  if(!pageRows.length){tb.innerHTML="";if(em)em.style.display="block";return;}
+  if(em)em.style.display="none";
+  tb.innerHTML=pageRows.map(x=>{
+    const zeroTag=x.rate<=0?` <span class="tag w">未填</span>`:"";
+    const qTxt=x.quoted_rate>0?esc(x.quoted_str):`<span style="color:var(--ink3)">—</span>`;
+    return `<tr>
+      <td class="mono">#${esc(x.no_str||"—")}</td>
+      <td class="mono"><b>${esc(x.ym?ymLabel(x.ym):"—")}</b></td>
+      <td class="mono">${esc(x.start||"—")}</td>
+      <td class="mono">${esc(x.end||"—")}</td>
+      <td class="num">${qTxt}</td>
+      <td class="num"><b style="color:${x.rate>0?"var(--ink)":"var(--ink3)"}">${esc(x.rate_str)}</b>${zeroTag}</td>
+      <td style="font-size:12.5px;color:var(--ink2)">${esc(x.note||"—")}</td>
+      <td class="mono" style="font-size:12px;color:var(--ink3)">${esc(x.updated_at||"—")}</td>
+      <td style="white-space:nowrap">
+        <button type="button" class="btn sm" onclick="openRateForm('${esc(x._rid)}')">編輯</button>
+        <button type="button" class="btn sm" style="color:#DC2626" onclick="deleteRateAction('${esc(x._rid)}','${esc(x.start)}~${esc(x.end)}')">刪除</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function fetchTaishinLive(){
+  const res=await fetch(`${API_BASE}/api/rates/taishin-live`,{cache:"no-store"});
+  const d=await res.json();
+  if(!d.ok)throw Error(d.error||"無法取得台新銀行即時匯率");
+  return d;
+}
+
+function openRateForm(rid="", tsPrefill=null){
+  const item=rid?((RATES_DATA?.items||[]).find(x=>x._rid===rid)||null):null;
+  const isEdit=Boolean(item);
+  const today=new Date();
+  const y=today.getFullYear(), m=String(today.getMonth()+1).padStart(2,"0");
+  const lastDay=new Date(y,today.getMonth()+1,0).getDate();
+  const defStart=item?.start||`${y}-${m}-01`;
+  const defEnd=item?.end||`${y}-${m}-${String(lastDay).padStart(2,"0")}`;
+  const defYm=item?.ym||`${y}${m}`;
+  const defQuoted=tsPrefill?String(tsPrefill.cash_sell):(item?.quoted_str||"");
+  const defRate=tsPrefill?String(tsPrefill.cash_sell):(item?(item.rate>0?item.rate_str:""):(RATES_DATA?.latest?.rate_str||""));
+  const defNote=tsPrefill?`台新銀行現金賣出價（牌告 ${tsPrefill.quoted_at}）`:(item?.note||"");
+
+  const html=`
+    <div style="display:grid;gap:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:10px;background:#F8FAFC;border:1px solid var(--line)">
+        <div style="font-size:12.5px;color:var(--ink2)" id="rfTsInfo">${tsPrefill?`台新銀行 CNY 現金賣出 <b>${tsPrefill.cash_sell}</b>（即期賣出 ${tsPrefill.spot_sell} · 牌告 ${esc(tsPrefill.quoted_at)}）`:"可一鍵抓取台新銀行最新人民幣（CNY）現金賣出價"}</div>
+        <button type="button" class="btn sm" id="rfFetchTsBtn" style="white-space:nowrap">⚡ 抓取台新匯率</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+          <span>起算日 <b style="color:#DC2626">*</b></span>
+          <input type="date" id="rfStart" value="${esc(defStart)}" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+          <span>結算日 <b style="color:#DC2626">*</b></span>
+          <input type="date" id="rfEnd" value="${esc(defEnd)}" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px">
+        </label>
+      </div>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+        <span>結算年月 KEY（YYYYMM）</span>
+        <input type="text" id="rfYm" value="${esc(defYm)}" placeholder="例如 202612" maxlength="6" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+        <span>即期牌告匯率（台新現金賣出 · 自動帶入不可編輯）</span>
+        <input type="text" id="rfQuoted" value="${esc(defQuoted)}" readonly placeholder="請點擊上方抓取台新匯率" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:#F4F5F8;color:var(--ink2);cursor:not-allowed">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+        <span>實際結算匯率（1 RMB = ? TWD）<b style="color:#DC2626">*</b></span>
+        <input type="number" id="rfRate" step="0.0001" min="0.0001" value="${esc(defRate)}" placeholder="例如 4.9721" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px">
+      </label>
+      <div id="rfPreview" style="padding:10px 12px;border-radius:8px;background:var(--brand-soft);color:var(--brand-deep);font-size:13px"></div>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+        <span>備註（選填）</span>
+        <input type="text" id="rfNote" value="${esc(defNote)}" placeholder="例如：台新銀行現金賣出價／12 月第一批結算" style="height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px">
+      </label>
+    </div>`;
+
+  openDrawer(isEdit?`編輯匯率 #${item.no_str}`:"新增時段匯率",
+    "儲存後即時生效於「批次提領」與「雜支帳本」的台幣／人民幣結算換算",
+    html,
+    async()=>{
+      const rec={
+        start:document.getElementById("rfStart")?.value||"",
+        end:document.getElementById("rfEnd")?.value||"",
+        ym:document.getElementById("rfYm")?.value||"",
+        quoted_rate:document.getElementById("rfQuoted")?.value||"",
+        rate:document.getElementById("rfRate")?.value||"",
+        note:document.getElementById("rfNote")?.value||""
+      };
+      const url=isEdit?`${API_BASE}/api/rates/update`:`${API_BASE}/api/rates/create`;
+      const payload=isEdit?{record_id:item._rid,record:rec}:{record:rec};
+      const res=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const d=await res.json();
+      if(!d.ok){toast(d.error||"儲存失敗",true);return false;}
+      toast(isEdit?`✓ 已更新匯率（實際結算 ${rec.rate}）`:`✓ 已新增匯率 #${d.no}（實際結算 ${rec.rate}）`);
+      await loadRates(true);
+      try{BATCH=null;}catch(_){}
+      return true;
+    }
+  );
+
+  // 即時換算預覽、起算日連動與抽屜內抓取台新匯率
+  const updPrev=()=>{
+    const r=parseFloat(document.getElementById("rfRate")?.value||"0");
+    const pv=document.getElementById("rfPreview");
+    if(!pv)return;
+    if(r>0){
+      const rmb=(10000/r).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+      pv.innerHTML=`換算預覽：<b>NT$ 10,000 ÷ ${r} ≈ ¥ ${rmb} RMB</b>　｜　<b>¥ 1,000 RMB × ${r} = NT$ ${(1000*r).toLocaleString("en-US",{maximumFractionDigits:2})}</b>`;
+    }else{
+      pv.textContent="請輸入大於 0 的實際結算匯率（例如 4.9721）";
+    }
+  };
+  document.getElementById("rfRate")?.addEventListener("input",updPrev);
+  document.getElementById("rfStart")?.addEventListener("change",e=>{
+    const s=e.target.value||"";
+    const ymEl=document.getElementById("rfYm");
+    if(s.length>=7&&ymEl)ymEl.value=s.slice(0,7).replace("-","");
+  });
+  document.getElementById("rfFetchTsBtn")?.addEventListener("click",async()=>{
+    const b=document.getElementById("rfFetchTsBtn"), info=document.getElementById("rfTsInfo");
+    b.disabled=true;b.textContent="抓取中…";
+    try{
+      const ts=await fetchTaishinLive();
+      document.getElementById("rfQuoted").value=ts.cash_sell;
+      document.getElementById("rfRate").value=ts.cash_sell;
+      const nEl=document.getElementById("rfNote");
+      if(nEl&&(!nEl.value||nEl.value.startsWith("台新銀行")))nEl.value=`台新銀行現金賣出價（牌告 ${ts.quoted_at}）`;
+      if(info)info.innerHTML=`台新銀行 CNY 現金賣出 <b>${ts.cash_sell}</b>（即期賣出 ${ts.spot_sell} · 牌告 ${esc(ts.quoted_at)}）`;
+      updPrev();
+      toast(`✓ 已帶入台新銀行現金賣出價 ${ts.cash_sell}`);
+    }catch(e){toast(e.message,true);}
+    finally{b.disabled=false;b.textContent="⚡ 抓取台新匯率";}
+  });
+  updPrev();
+}
+
+document.getElementById("rateFetchTsBtn")?.addEventListener("click",async()=>{
+  const b=document.getElementById("rateFetchTsBtn");
+  b.disabled=true;b.textContent="⏳ 抓取台新匯率中…";
+  try{
+    const ts=await fetchTaishinLive();
+    toast(`✓ 已取得台新銀行現金賣出價 ${ts.cash_sell}（牌告 ${ts.quoted_at}）`);
+    openRateForm("",ts);
+  }catch(e){toast(e.message,true);}
+  finally{b.disabled=false;b.textContent="⚡ 抓取台新銀行即時匯率";}
+});
+
+async function deleteRateAction(rid,lbl){
+  const ok=await uiConfirm({
+    title:"刪除匯率紀錄",
+    msg:`確定要刪除時段「${lbl}」的匯率紀錄嗎？\n刪除後將同步重新計算該月份的結算匯率。`,
+    okText:"確認刪除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
+  try{
+    const res=await fetch(`${API_BASE}/api/rates/delete`,{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({record_id:rid})
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"刪除失敗");
+    toast("✓ 已刪除該筆匯率紀錄");
+    await loadRates(true);
+  }catch(e){toast(e.message,true);}
+}
+
+/* 統一風格確認／輸入彈窗（取代瀏覽器原生 confirm / prompt） */
+function uiConfirm(opts={}){
+  return new Promise(resolve=>{
+    const dlg=document.getElementById("uiConfirmDlg");
+    const ic=document.getElementById("cfIcon"), ttl=document.getElementById("cfTitle"),
+          msg=document.getElementById("cfMsg"), wrap=document.getElementById("cfInWrap"),
+          lbl=document.getElementById("cfInLabel"), inp=document.getElementById("cfInput"),
+          okBtn=document.getElementById("cfOk"), cancelBtn=document.getElementById("cfCancel");
+    const hasInput=opts.inputLabel!==undefined;
+    ic.textContent=opts.icon||(opts.danger?"!":"?");
+    ic.className="cf-ic "+(opts.danger?"danger":"info");
+    ttl.textContent=opts.title||"確認操作";
+    msg.textContent=opts.msg||"";
+    wrap.style.display=hasInput?"flex":"none";
+    if(hasInput){
+      lbl.textContent=opts.inputLabel||"備註";
+      inp.value=opts.inputDefault||"";
+    }
+    okBtn.textContent=opts.okText||"確認";
+    okBtn.className="btn "+(opts.danger?"danger":"pri");
+    const done=val=>{
+      okBtn.onclick=null;cancelBtn.onclick=null;dlg.oncancel=null;inp.onkeydown=null;
+      if(dlg.open)dlg.close();
+      resolve(val);
+    };
+    okBtn.onclick=()=>done(hasInput?inp.value.trim():true);
+    cancelBtn.onclick=()=>done(hasInput?null:false);
+    dlg.oncancel=e=>{e.preventDefault();done(hasInput?null:false);};
+    inp.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();okBtn.click();}};
+    dlg.showModal();
+    if(hasInput){inp.focus();inp.select();}else{okBtn.focus();}
+  });
+}
+
+document.getElementById("rateAddBtn")?.addEventListener("click",()=>openRateForm(""));
+document.getElementById("rateYm")?.addEventListener("change",()=>{RATE_PAGE=1;renderRates();});
+document.getElementById("rateQ")?.addEventListener("input",()=>{RATE_PAGE=1;renderRates();});
+document.getElementById("rateSize")?.addEventListener("change",()=>{RATE_PAGE=1;renderRates();});
+document.getElementById("ratePrev")?.addEventListener("click",()=>{if(RATE_PAGE>1){RATE_PAGE--;renderRates();}});
+document.getElementById("rateNext")?.addEventListener("click",()=>{RATE_PAGE++;renderRates();});
+document.getElementById("rateReset")?.addEventListener("click",()=>{
+  const a=document.getElementById("rateYm"), b=document.getElementById("rateQ");
+  if(a)a.value="";if(b)b.value="";
+  RATE_PAGE=1;
+  renderRates();
+});
 </script>
 </body>
 </html>

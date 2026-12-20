@@ -51,6 +51,29 @@ TABLE_SPECS = [
 NAME_TO_PG = dict(TABLE_SPECS)
 PG_TO_NAME = {pg: nm for nm, pg in TABLE_SPECS}
 
+# 受「月度關帳鎖定」保護的帳務資料表（基礎主檔 01~09 與匯率參數不鎖定）
+PERIOD_LOCK_TABLES = {
+    "10 對帳單彙總", "11 對帳單明細", "12 稅單明細",
+    "Summary", "Income", "Service Fee Details", "Adjustment", "Adjustment Detail",
+    "Transaction Report", "Transaction Detail",
+    "15 批次提領", "16 提領明細", "17 雜支帳本",
+}
+
+
+class MonthLockedError(RuntimeError):
+    """試圖異動已關帳鎖定月份之帳務資料時拋出。"""
+
+    def __init__(self, ym_keys, table_name=""):
+        self.ym_keys = sorted({str(m) for m in (ym_keys or []) if m})
+        self.table_name = table_name or ""
+        yms_txt = "、".join(
+            f"{m[:4]}-{m[4:]}" if len(m) == 6 else m for m in self.ym_keys
+        )
+        super().__init__(
+            f"月份 {yms_txt} 已關帳鎖定，禁止對「{self.table_name}」進行新增、修改或刪除；"
+            f"如需異動請先至「關帳與備份」解鎖該月份。"
+        )
+
 # 各表公式／查詢欄位集合（供 field_list 與 writable_fields 識別）
 FORMULA_FIELDS = {
     "03 銀行帳戶": {"銀行全稱"},
@@ -888,7 +911,7 @@ def record_list(ledger, table, limit=200, offset=0):
             return recs, (None if more else True), more
 
 
-def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True):
+def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True, audit=True):
     """批次建立紀錄（單一 PostgreSQL 交易，要嘛全成功、要嘛全回滾）。"""
     if not records:
         return []
@@ -909,6 +932,7 @@ def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True):
     with pool.connection() as conn:
         with conn.cursor() as cur:
             if run_hooks:
+                _assert_not_locked(cur, ledger, bname, [f for _, f in prepared])
                 _enrich_before_write(cur, ledger, bname, [f for _, f in prepared])
             cur.executemany(
                 f"""
@@ -923,11 +947,13 @@ def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True):
             )
             if run_hooks:
                 _after_write_hooks(cur, ledger, bname, [f for _, f in prepared], created_rids=rids)
+            if audit and run_hooks:
+                _record_audit_create(cur, ledger, bname, prepared)
         conn.commit()
     return rids
 
 
-def batch_update(ledger, table, mapping, run_hooks=True):
+def batch_update(ledger, table, mapping, run_hooks=True, audit=True):
     """批次部分更新紀錄（合併原 fields，與 Lark 行為一致）。"""
     if not mapping:
         return
@@ -942,11 +968,12 @@ def batch_update(ledger, table, mapping, run_hooks=True):
                 (ledger, rids),
             )
             existing = {r["record_id"]: dict(r["fields"]) for r in cur.fetchall()}
+            before_snap = {rid: dict(f) for rid, f in existing.items()}
             merged = []
             for rid, patch in mapping.items():
                 if rid not in existing:
                     continue
-                f = existing[rid]
+                f = dict(existing[rid])
                 for k, v in patch.items():
                     if k == "_rid":
                         continue
@@ -959,6 +986,9 @@ def batch_update(ledger, table, mapping, run_hooks=True):
             if not merged:
                 return
             if run_hooks:
+                # 同時檢查修改前與修改後的月份是否已關帳鎖定
+                check_rows = [before_snap[rid] for rid, _ in merged] + [f for _, f in merged]
+                _assert_not_locked(cur, ledger, bname, check_rows)
                 _enrich_before_write(cur, ledger, bname, [f for _, f in merged])
             cur.executemany(
                 f"UPDATE {pgt} SET fields = %s, updated_at = now() WHERE record_id = %s",
@@ -966,10 +996,12 @@ def batch_update(ledger, table, mapping, run_hooks=True):
             )
             if run_hooks:
                 _after_write_hooks(cur, ledger, bname, [f for _, f in merged], created_rids=[rid for rid, _ in merged])
+            if audit and run_hooks:
+                _record_audit_update(cur, ledger, bname, before_snap, merged)
         conn.commit()
 
 
-def batch_delete(ledger, table, record_ids):
+def batch_delete(ledger, table, record_ids, audit=True):
     if not record_ids:
         return 0
     bname = biz_table(table)
@@ -981,7 +1013,10 @@ def batch_delete(ledger, table, record_ids):
                 f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s)",
                 (ledger, list(record_ids)),
             )
-            old_rows = [r["fields"] for r in cur.fetchall()]
+            old_pairs = [(r["record_id"], dict(r["fields"])) for r in cur.fetchall()]
+            old_rows = [f for _, f in old_pairs]
+            if old_rows:
+                _assert_not_locked(cur, ledger, bname, old_rows)
             cur.execute(
                 f"DELETE FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s)",
                 (ledger, list(record_ids)),
@@ -989,6 +1024,8 @@ def batch_delete(ledger, table, record_ids):
             deleted = cur.rowcount
             if deleted:
                 _after_write_hooks(cur, ledger, bname, old_rows, created_rids=None)
+                if audit:
+                    _record_audit_delete(cur, ledger, bname, old_pairs)
         conn.commit()
     return deleted
 
@@ -1377,8 +1414,155 @@ def tax_query(ledger, tax_id=""):
 
 # ==================== 本地附件儲存與查詢 ====================
 
+_DOC_TYPE_FOLDER = {
+    "12 稅單明細": "海關稅單",
+    "Summary": "進帳報表",
+    "Transaction Report": "錢包報表",
+    "10 對帳單彙總": "對帳單",
+}
+
+
+def _safe_path_seg(s, fallback="未分類", max_len=80):
+    """清理資料夾／檔名片段，移除 Windows 與 Linux 禁用字元與結尾句點。"""
+    t = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(s or "").strip())
+    t = re.sub(r"\s+", " ", t).strip(" .")
+    if not t:
+        return fallback
+    return t[:max_len].strip(" .") or fallback
+
+
+def _resolve_attachment_rel_path(cur, ledger, bname, record_id, filename, exclude_token=""):
+    """計算易讀歸檔路徑：attachments/{年}/{年-月}/{公司名稱_統編}/{文件類型}/{原檔名}。"""
+    pgt = pg_table(bname)
+    cur.execute(
+        f"SELECT fields FROM {pgt} WHERE ledger_code = %s AND record_id = %s",
+        (ledger, record_id),
+    )
+    row = cur.fetchone()
+    f = (row.get("fields") or {}) if row else {}
+
+    # 1. 年與月資料夾
+    ym = _extract_ym_key(bname, f)
+    if len(ym) == 6:
+        year_seg = ym[:4]
+        ym_seg = f"{ym[:4]}-{ym[4:]}"
+    else:
+        y_fb = str(ledger)[:4] if re.fullmatch(r"20\d{2}", str(ledger)[:4]) else "未分類年份"
+        year_seg = y_fb
+        ym_seg = "未分類月份"
+
+    # 2. 文件類型資料夾
+    doc_seg = _DOC_TYPE_FOLDER.get(bname, _safe_path_seg(bname, "其他檔案"))
+
+    # 3. 公司主體資料夾（四類報表共同主鍵：01 公司）
+    comp_name, comp_tid = "", ""
+    if bname == "12 稅單明細":
+        tid = _s(f.get("統一編號")).strip()
+        if tid:
+            cur.execute(
+                "SELECT name, tax_id FROM t_01_company WHERE ledger_code = %s AND tax_id = %s LIMIT 1",
+                (ledger, tid),
+            )
+            cr = cur.fetchone()
+            if cr:
+                comp_name, comp_tid = _s(cr.get("name")), _s(cr.get("tax_id"))
+        if not comp_name:
+            comp_seg = "_未建檔自然人"
+        else:
+            comp_seg = _safe_path_seg(f"{comp_name}_{comp_tid}" if comp_tid else comp_name)
+    else:
+        acct = (_s(f.get("賣場帳號")) or _s(f.get("賣家帳號")) or _s(f.get("蝦皮帳號"))).strip()
+        shop_rids = _rids(f.get("關聯：賣場"))
+        shop_f = None
+        if shop_rids:
+            cur.execute(
+                "SELECT fields FROM t_05_shop WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+                (ledger, shop_rids[0]),
+            )
+            sr = cur.fetchone()
+            if sr:
+                shop_f = sr.get("fields") or {}
+        if not shop_f and acct:
+            cur.execute(
+                "SELECT fields FROM t_05_shop WHERE ledger_code = %s AND acct = %s LIMIT 1",
+                (ledger, acct),
+            )
+            sr = cur.fetchone()
+            if sr:
+                shop_f = sr.get("fields") or {}
+        if shop_f:
+            crids = _rids(shop_f.get("關聯：公司"))
+            if crids:
+                cur.execute(
+                    "SELECT name, tax_id FROM t_01_company WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+                    (ledger, crids[0]),
+                )
+                cr = cur.fetchone()
+                if cr:
+                    comp_name, comp_tid = _s(cr.get("name")), _s(cr.get("tax_id"))
+            if not comp_name:
+                stid = _s(shop_f.get("公司統一編號")).strip()
+                if stid:
+                    cur.execute(
+                        "SELECT name, tax_id FROM t_01_company WHERE ledger_code = %s AND tax_id = %s LIMIT 1",
+                        (ledger, stid),
+                    )
+                    cr = cur.fetchone()
+                    if cr:
+                        comp_name, comp_tid = _s(cr.get("name")), _s(cr.get("tax_id"))
+        if comp_name:
+            comp_seg = _safe_path_seg(f"{comp_name}_{comp_tid}" if comp_tid else comp_name)
+        elif acct:
+            comp_seg = _safe_path_seg(f"_未綁定公司_{acct}")
+        else:
+            comp_seg = "_未分類公司"
+
+    # 4. 目標檔名（保留原檔名；錢包報表加上批次與起迄日避免同月三批同名覆蓋）
+    orig_p = Path(filename or "file")
+    safe_ext = "".join(ch for ch in orig_p.suffix.lower() if ch.isalnum() or ch == ".")[:10]
+    orig_stem = _safe_path_seg(orig_p.stem, "file", max_len=90)
+
+    if bname == "Transaction Report":
+        acct = (_s(f.get("賣家帳號")) or _s(f.get("賣場帳號")) or orig_stem).strip()
+        batch = _s(f.get("批次")).strip()
+        s_md = re.sub(r"[^0-9]", "", _s(f.get("開始日期"))[:10])[4:8]
+        e_md = re.sub(r"[^0-9]", "", _s(f.get("結束日期"))[:10])[4:8]
+        parts = [_safe_path_seg(acct, orig_stem, 40)]
+        if batch:
+            parts.append(_safe_path_seg(batch, "", 16))
+        if s_md and e_md:
+            parts.append(f"{s_md}-{e_md}")
+        base_stem = "_".join(p for p in parts if p)
+    elif bname == "12 稅單明細" and comp_seg == "_未建檔自然人":
+        tp = _safe_path_seg(_s(f.get("納稅義務人")), "", 20)
+        base_stem = f"{tp}_{orig_stem}" if tp and tp not in orig_stem else orig_stem
+    else:
+        base_stem = orig_stem
+
+    rel_dir = Path("attachments") / year_seg / ym_seg / comp_seg / doc_seg
+
+    # 5. 防同名覆蓋（檢查 DB attachments 與磁碟是否已被其他 token 佔用）
+    cand_name = f"{base_stem}{safe_ext}"
+    rel_path = (rel_dir / cand_name).as_posix()
+    idx = 2
+    while True:
+        cur.execute(
+            "SELECT token FROM attachments WHERE storage_path = %s AND token <> %s LIMIT 1",
+            (rel_path, exclude_token or ""),
+        )
+        occupied_db = cur.fetchone() is not None
+        occupied_fs = (storage_root() / rel_path).exists() and not exclude_token
+        if not occupied_db and not occupied_fs:
+            break
+        cand_name = f"{base_stem}_{idx}{safe_ext}"
+        rel_path = (rel_dir / cand_name).as_posix()
+        idx += 1
+
+    return rel_path
+
+
 def save_attachment(ledger, table, record_id, field_name, src_path, filename=None):
-    """將 PDF／Excel 原件存入本地 storage/attachments 並綁定至指定紀錄。"""
+    """將 PDF／Excel 原件存入易讀歸檔目錄（年/月/公司_統編/文件類型/檔名）並綁定至指定紀錄。"""
     bname = biz_table(table)
     pgt = pg_table(bname)
     src = Path(src_path)
@@ -1388,17 +1572,15 @@ def save_attachment(ledger, table, record_id, field_name, src_path, filename=Non
     sha = hashlib.sha256(data).hexdigest()
     disp = filename or src.name
     token = "att_" + secrets.token_hex(12)
-    safe_ext = "".join(ch for ch in src.suffix.lower() if ch.isalnum() or ch == ".")[:10]
-    rel_dir = Path("attachments") / ledger / sha[:2]
-    abs_dir = storage_root() / rel_dir
-    abs_dir.mkdir(parents=True, exist_ok=True)
-    rel_path = (rel_dir / f"{token}{safe_ext}").as_posix()
-    (storage_root() / rel_path).write_bytes(data)
 
     att_entry = [{"name": disp, "file_token": token, "size": len(data)}]
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            rel_path = _resolve_attachment_rel_path(cur, ledger, bname, record_id, disp)
+            abs_path = storage_root() / rel_path
+            abs_path.parent.mkdir(parents=True, exist_ok=True)
+            abs_path.write_bytes(data)
             cur.execute(
                 """
                 INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
@@ -1482,3 +1664,395 @@ def add_ledger(year, label="", activate=False):
                 cur.execute("UPDATE ledgers SET is_active = (code = %s)", (y,))
         conn.commit()
     return {"code": y, "year": y, "label": lbl}
+
+
+# ==================== 月度關帳鎖定與操作稽核紀錄 ====================
+
+_YM_FIELDS = (
+    "結算年月KEY", "結算年月", "所屬結算年月KEY", "進口年月",
+    "提款日期", "日期", "交易日期", "結算起日", "開立日期", "報表識別號",
+)
+
+
+def _norm_ym_str(val):
+    s = _s(val).strip()
+    if not s:
+        return ""
+    m = re.search(r"(20\d{2})[-/年.]?(0[1-9]|1[0-2])", s)
+    if m:
+        return f"{m.group(1)}{m.group(2)}"
+    return ""
+
+
+def _extract_ym_key(bname, f):
+    if not isinstance(f, dict):
+        return ""
+    for k in _YM_FIELDS:
+        if k in f and f[k] not in (None, ""):
+            ym = _norm_ym_str(f[k])
+            if ym:
+                return ym
+    return ""
+
+
+def _record_label(bname, f):
+    """為稽核摘要產生簡短可讀的主鍵標籤。"""
+    if not isinstance(f, dict):
+        return ""
+    for k in ("提領識別碼", "編號", "稅單號碼", "報表識別號", "賣場帳號", "名稱：公司／自然人", "名稱", "銀行全稱", "電話號碼", "訂單編號"):
+        v = _s(f.get(k)).strip()
+        if v:
+            return v
+    return ""
+
+
+def _get_locked_months_set(cur, ledger):
+    cur.execute("SELECT ym_key FROM closed_months WHERE ledger_code = %s", (ledger,))
+    return {r["ym_key"] for r in cur.fetchall() if r.get("ym_key")}
+
+
+def _assert_not_locked(cur, ledger, bname, rows):
+    if bname not in PERIOD_LOCK_TABLES or not rows:
+        return
+    locked = _get_locked_months_set(cur, ledger)
+    if not locked:
+        return
+    hit = set()
+    for f in rows:
+        ym = _extract_ym_key(bname, f)
+        if ym and ym in locked:
+            hit.add(ym)
+    if hit:
+        raise MonthLockedError(hit, bname)
+
+
+def _short_val(v):
+    if v is None:
+        return "（空）"
+    if isinstance(v, (list, dict)):
+        txt = json.dumps(v, ensure_ascii=False)
+    else:
+        txt = str(v)
+    return txt if len(txt) <= 40 else txt[:37] + "..."
+
+
+def _record_audit_create(cur, ledger, bname, prepared, operator="系統使用者"):
+    if not prepared:
+        return
+    if len(prepared) > 10:
+        yms = sorted({_extract_ym_key(bname, f) for _, f in prepared if _extract_ym_key(bname, f)})
+        ym_key = yms[0] if len(yms) == 1 else (",".join(yms[:3]) if yms else "")
+        cur.execute(
+            """
+            INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+            VALUES (%s, %s, %s, 'CREATE', %s, %s, %s, %s)
+            """,
+            (
+                ledger, bname, f"batch:{len(prepared)}", ym_key, operator,
+                f"批次新增 {len(prepared)} 筆紀錄",
+                Jsonb({"count": len(prepared), "sample_ids": [rid for rid, _ in prepared[:5]], "yms": yms}),
+            ),
+        )
+        return
+    rows = []
+    for rid, f in prepared:
+        ym = _extract_ym_key(bname, f)
+        lbl = _record_label(bname, f)
+        summary = f"新增 {lbl}" if lbl else f"新增紀錄 {rid}"
+        rows.append((ledger, bname, rid, "CREATE", ym, operator, summary, None, Jsonb(f)))
+    cur.executemany(
+        """
+        INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        rows,
+    )
+
+
+def _record_audit_update(cur, ledger, bname, before_snap, merged, operator="系統使用者"):
+    diffs = []
+    for rid, new_f in merged:
+        old_f = before_snap.get(rid) or {}
+        b_diff = {}
+        a_diff = {}
+        all_keys = set(old_f.keys()) | set(new_f.keys())
+        for k in sorted(all_keys):
+            if old_f.get(k) != new_f.get(k):
+                b_diff[k] = old_f.get(k)
+                a_diff[k] = new_f.get(k)
+        if b_diff:
+            diffs.append((rid, old_f, new_f, b_diff, a_diff))
+    if not diffs:
+        return
+    if len(diffs) > 10:
+        yms = sorted({_extract_ym_key(bname, nf) for _, _, nf, _, _ in diffs if _extract_ym_key(bname, nf)})
+        ym_key = yms[0] if len(yms) == 1 else (",".join(yms[:3]) if yms else "")
+        cur.execute(
+            """
+            INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+            VALUES (%s, %s, %s, 'UPDATE', %s, %s, %s, %s)
+            """,
+            (
+                ledger, bname, f"batch:{len(diffs)}", ym_key, operator,
+                f"批次修改 {len(diffs)} 筆紀錄",
+                Jsonb({"count": len(diffs), "sample_ids": [rid for rid, *_ in diffs[:5]], "yms": yms}),
+            ),
+        )
+        return
+    rows = []
+    for rid, old_f, new_f, b_diff, a_diff in diffs:
+        ym = _extract_ym_key(bname, new_f) or _extract_ym_key(bname, old_f)
+        lbl = _record_label(bname, new_f) or _record_label(bname, old_f)
+        parts = [f"{k}: {_short_val(b_diff[k])} → {_short_val(a_diff[k])}" for k in list(b_diff.keys())[:3]]
+        if len(b_diff) > 3:
+            parts.append(f"…等 {len(b_diff)} 欄")
+        prefix = f"修改 {lbl}｜" if lbl else "修改｜"
+        rows.append((ledger, bname, rid, "UPDATE", ym, operator, prefix + "；".join(parts), Jsonb(b_diff), Jsonb(a_diff)))
+    cur.executemany(
+        """
+        INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        rows,
+    )
+
+
+def _record_audit_delete(cur, ledger, bname, old_pairs, operator="系統使用者"):
+    if not old_pairs:
+        return
+    if len(old_pairs) > 10:
+        yms = sorted({_extract_ym_key(bname, f) for _, f in old_pairs if _extract_ym_key(bname, f)})
+        ym_key = yms[0] if len(yms) == 1 else (",".join(yms[:3]) if yms else "")
+        cur.execute(
+            """
+            INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+            VALUES (%s, %s, %s, 'DELETE', %s, %s, %s, %s)
+            """,
+            (
+                ledger, bname, f"batch:{len(old_pairs)}", ym_key, operator,
+                f"批次刪除 {len(old_pairs)} 筆紀錄",
+                Jsonb({"count": len(old_pairs), "sample_ids": [rid for rid, _ in old_pairs[:5]], "yms": yms}),
+            ),
+        )
+        return
+    rows = []
+    for rid, old_f in old_pairs:
+        ym = _extract_ym_key(bname, old_f)
+        lbl = _record_label(bname, old_f)
+        summary = f"刪除 {lbl}" if lbl else f"刪除紀錄 {rid}"
+        rows.append((ledger, bname, rid, "DELETE", ym, operator, summary, Jsonb(old_f), None))
+    cur.executemany(
+        """
+        INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        rows,
+    )
+
+
+def log_system_audit(ledger, action, table_name, summary, ym_key="", operator="管理者",
+                     record_id="", before_data=None, after_data=None):
+    """記錄系統層級操作（關帳鎖定、解鎖、備份等）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    ledger, table_name, record_id or "", action, ym_key or "",
+                    operator or "管理者", summary or "",
+                    Jsonb(before_data) if before_data is not None else None,
+                    Jsonb(after_data) if after_data is not None else None,
+                ),
+            )
+        conn.commit()
+
+
+def list_closing_status(ledger):
+    """列出帳庫中所有出現過的年月、各類單據筆數與關帳鎖定狀態。"""
+    pool = get_pool()
+    month_stats = {}
+
+    def _ensure(ym):
+        m = _norm_ym_str(ym)
+        if not m:
+            return None
+        if m not in month_stats:
+            month_stats[m] = {
+                "ym": m,
+                "label": f"{m[:4]}-{m[4:]}",
+                "income_n": 0,
+                "wallet_n": 0,
+                "withdraw_n": 0,
+                "expense_n": 0,
+                "tax_n": 0,
+                "settlement_n": 0,
+                "locked": False,
+                "locked_by": "",
+                "note": "",
+                "locked_at": "",
+            }
+        return month_stats[m]
+
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            queries = [
+                ("income_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_income_summary WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
+                ("wallet_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_wallet_report WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
+                ("withdraw_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_16_withdraw WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
+                ("expense_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_17_expense WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
+                ("tax_n", "SELECT import_ym AS ym, COUNT(*) AS c FROM t_12_tax WHERE ledger_code = %s AND import_ym <> '' GROUP BY import_ym"),
+                ("settlement_n", "SELECT substring(COALESCE(fields->>'結算起日', fields->>'開立日期', fields->>'報表識別號', '') FROM '(20[0-9]{2}[-/]?[0-9]{2})') AS ym, COUNT(*) AS c FROM t_10_settlement WHERE ledger_code = %s GROUP BY 1"),
+            ]
+            for key, sql in queries:
+                cur.execute(sql, (ledger,))
+                for r in cur.fetchall():
+                    obj = _ensure(r.get("ym"))
+                    if obj:
+                        obj[key] += int(r.get("c") or 0)
+
+            cur.execute(
+                "SELECT ym_key, locked_by, note, locked_at FROM closed_months WHERE ledger_code = %s ORDER BY ym_key DESC",
+                (ledger,),
+            )
+            for r in cur.fetchall():
+                obj = _ensure(r.get("ym_key"))
+                if obj:
+                    obj["locked"] = True
+                    obj["locked_by"] = r.get("locked_by") or "管理者"
+                    obj["note"] = r.get("note") or ""
+                    la = r.get("locked_at")
+                    obj["locked_at"] = la.strftime("%Y-%m-%d %H:%M:%S") if hasattr(la, "strftime") else str(la or "")
+
+    items = sorted(month_stats.values(), key=lambda x: x["ym"], reverse=True)
+    locked_yms = [x["ym"] for x in items if x["locked"]]
+    return {
+        "ok": True,
+        "items": items,
+        "locked_yms": locked_yms,
+        "locked_count": len(locked_yms),
+        "protected_tables": sorted(PERIOD_LOCK_TABLES),
+    }
+
+
+def lock_month(ledger, ym_key, locked_by="管理者", note=""):
+    ym = _norm_ym_str(ym_key)
+    if len(ym) != 6:
+        raise ValueError("月份格式須為 YYYYMM（如 202611）")
+    who = (locked_by or "管理者").strip()
+    nt = (note or "").strip()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO closed_months (ledger_code, ym_key, locked_by, note, locked_at)
+                VALUES (%s, %s, %s, %s, now())
+                ON CONFLICT (ledger_code, ym_key) DO UPDATE
+                    SET locked_by = EXCLUDED.locked_by,
+                        note = EXCLUDED.note,
+                        locked_at = now()
+                """,
+                (ledger, ym, who, nt),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '月度關帳', %s, 'LOCK_MONTH', %s, %s, %s, %s)
+                """,
+                (ledger, ym, ym, who, f"鎖定月份 {ym[:4]}-{ym[4:]}" + (f"（{nt}）" if nt else ""), Jsonb({"ym": ym, "note": nt})),
+            )
+        conn.commit()
+    return {"ok": True, "ym": ym, "locked": True}
+
+
+def unlock_month(ledger, ym_key, operator="管理者", note=""):
+    ym = _norm_ym_str(ym_key)
+    if len(ym) != 6:
+        raise ValueError("月份格式須為 YYYYMM（如 202611）")
+    who = (operator or "管理者").strip()
+    nt = (note or "").strip()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM closed_months WHERE ledger_code = %s AND ym_key = %s",
+                (ledger, ym),
+            )
+            deleted = cur.rowcount
+            if deleted:
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                    VALUES (%s, '月度關帳', %s, 'UNLOCK_MONTH', %s, %s, %s, %s)
+                    """,
+                    (ledger, ym, ym, who, f"解鎖月份 {ym[:4]}-{ym[4:]}" + (f"（原因：{nt}）" if nt else ""), Jsonb({"ym": ym, "note": nt})),
+                )
+        conn.commit()
+    return {"ok": True, "ym": ym, "locked": False, "existed": bool(deleted)}
+
+
+def list_audit_logs(ledger, limit=100, offset=0, table_name="", action="", ym_key="", q=""):
+    limit = max(1, min(500, int(limit or 100)))
+    offset = max(0, int(offset or 0))
+    where = ["ledger_code = %s"]
+    params = [ledger]
+    if table_name:
+        where.append("table_name = %s")
+        params.append(table_name)
+    if action:
+        where.append("action = %s")
+        params.append(action)
+    if ym_key:
+        ym = _norm_ym_str(ym_key) or ym_key.strip()
+        where.append("ym_key LIKE %s")
+        params.append(f"%{ym}%")
+    if q:
+        where.append("(summary ILIKE %s OR record_id ILIKE %s OR table_name ILIKE %s OR operator ILIKE %s)")
+        like = f"%{q.strip()}%"
+        params.extend([like, like, like, like])
+    wsql = " AND ".join(where)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) AS c FROM audit_logs WHERE {wsql}", params)
+            total = int(cur.fetchone()["c"])
+            cur.execute(
+                f"""
+                SELECT id, table_name, record_id, action, ym_key, operator, summary,
+                       before_data, after_data, created_at
+                FROM audit_logs
+                WHERE {wsql}
+                ORDER BY id DESC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = []
+            for r in cur.fetchall():
+                ts = r.get("created_at")
+                items.append({
+                    "id": r["id"],
+                    "table_name": r["table_name"],
+                    "record_id": r["record_id"],
+                    "action": r["action"],
+                    "ym_key": r["ym_key"],
+                    "operator": r["operator"],
+                    "summary": r["summary"],
+                    "before_data": r["before_data"],
+                    "after_data": r["after_data"],
+                    "created_at": ts.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ts, "strftime") else str(ts or ""),
+                })
+            cur.execute("SELECT DISTINCT table_name FROM audit_logs WHERE ledger_code = %s ORDER BY 1", (ledger,))
+            tables = [r["table_name"] for r in cur.fetchall() if r.get("table_name")]
+    return {
+        "ok": True,
+        "total": total,
+        "items": items,
+        "tables": tables,
+        "limit": limit,
+        "offset": offset,
+    }

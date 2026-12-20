@@ -13,9 +13,11 @@ if HERE not in sys.path:
 from parse_utils import parse_num
 import pg_db as DB
 import v3_common as V
+import wb_backup as BKP
 import wb_core as C
 import wb_tax_review as TR
 import wb_update as UPD
+import wb_xlsx_view as XV
 
 APP_VERSION = UPD.current_version()
 _HTTP_SRV = None
@@ -43,6 +45,8 @@ from wb_reports import (
     _wallet_checks, _income_checks,
     fetch_wallet_list, fetch_wallet_detail, fetch_income_list, fetch_income_report,
     fetch_withdraw_detail, fetch_withdraw_avail, fetch_expenses, query_tax, _roc_to_iso,
+    fetch_wallet_withdraw_candidates, convert_wallet_to_withdraw, fetch_fund_alerts,
+    fetch_rates, fetch_taishin_cny_rate,
 )
 
 
@@ -159,6 +163,8 @@ def lark_write(table, payload, mode="create", record_id=None):
             mapping = {rid: payload}
         DB.batch_update(_B(), tname, mapping)
         return {"ok": True, "data": {"updated": len(mapping)}, "error": ""}
+    except DB.MonthLockedError as e:
+        return {"ok": False, "error": str(e), "code": "ERR_MONTH_LOCKED"}
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -174,6 +180,8 @@ def lark_delete(table_id, record_ids):
     try:
         n = DB.batch_delete(_B(), _T(table_id), ids)
         return {"ok": True, "data": {"deleted": n}, "error": ""}
+    except DB.MonthLockedError as e:
+        return api_err(str(e), "ERR_MONTH_LOCKED")
     except Exception as e:
         return api_err(str(e)[:300], "ERR_INTERNAL")
 
@@ -475,6 +483,113 @@ def expense_delete(record_id):
             return api_err(res.get("error") or "刪除失敗", "ERR_INTERNAL")
         _cache_clear("expenses")
         return {"ok": True, "record_id": record_id}
+
+
+# ---------- 匯率參數 CRUD（匯率參數表：t_rate） ----------
+_rate_lock = threading.Lock()
+
+
+def _norm_rate_date(s):
+    raw = str(s or "").strip()[:10].replace("/", "-")
+    try:
+        d = datetime.datetime.strptime(raw, "%Y-%m-%d")
+        return d.strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _build_rate_fields(rec, mode="create"):
+    if not isinstance(rec, dict):
+        return None, "格式錯誤，缺少 record 物件"
+    start = _norm_rate_date(rec.get("start"))
+    end = _norm_rate_date(rec.get("end"))
+    if not start:
+        return None, "起算日必填且格式須為 YYYY-MM-DD"
+    if not end:
+        return None, "結算日必填且格式須為 YYYY-MM-DD"
+    if end < start:
+        return None, "結算日不可早於起算日"
+    rate_val = parse_num(rec.get("rate"), default=None)
+    if rate_val is None or float(rate_val) <= 0:
+        return None, "實際結算匯率必填且須為大於 0 的數字（例如 4.9721）"
+    if float(rate_val) > 100:
+        return None, "實際結算匯率數值異常（請確認為 1 人民幣兌換台幣之匯率，如 4.97）"
+
+    raw_q = rec.get("quoted_rate")
+    quoted_str = ""
+    if raw_q not in (None, ""):
+        qv = parse_num(raw_q, default=None)
+        if qv is None or float(qv) < 0 or float(qv) > 100:
+            return None, "即期牌告匯率格式不正確"
+        if float(qv) > 0:
+            quoted_str = f"{float(qv):g}" if float(qv) == round(float(qv), 4) else f"{float(qv):.4f}".rstrip("0").rstrip(".")
+
+    ym = re.sub(r"[^0-9]", "", str(rec.get("ym") or ""))[:6]
+    if len(ym) != 6:
+        ym = start.replace("-", "")[:6]
+    start_key = start.replace("-", "")
+    rate_str = f"{float(rate_val):g}" if float(rate_val) == round(float(rate_val), 4) else f"{float(rate_val):.4f}".rstrip("0").rstrip(".")
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    note = str(rec.get("note") or "").strip()
+    operator = str(rec.get("operator") or "管理者").strip() or "管理者"
+
+    fields = {
+        "起算日": f"{start}T00:00:00.000+08:00",
+        "結算日": f"{end}T00:00:00.000+08:00",
+        "結算年月KEY": ym,
+        "開始日期KEY": start_key,
+        "即期牌告匯率": quoted_str,
+        "實際結算匯率": rate_str,
+        "備註": note,
+        "更新人": operator,
+        "更新時間": now_iso,
+    }
+    if mode == "update":
+        fields["定期報表匯率"] = None
+    if mode == "create":
+        fields["建立人"] = operator
+        fields["建立時間"] = now_iso
+    return fields, None
+
+
+def rate_create(rec):
+    with _rate_lock:
+        fields, err = _build_rate_fields(rec, "create")
+        if err:
+            return api_err(err, "ERR_BAD_REQUEST")
+        cur = fetch_rates(force=True)
+        max_no = int(cur.get("max_no") or 0) if cur.get("ok") else 0
+        fields["記錄號碼"] = str(max_no + 1)
+        res = lark_write(_T("T_RATE"), fields, mode="create")
+        if res.get("ok"):
+            _cache_clear("rates", "batch", "expenses")
+            rids = (res.get("data") or {}).get("record_id_list") or [""]
+            return {"ok": True, "record_id": rids[0] if rids else "", "no": fields["記錄號碼"], "fields": fields}
+        return api_err(res.get("error") or "寫入失敗", "ERR_INTERNAL")
+
+
+def rate_update(record_id, rec):
+    if not record_id:
+        return api_err("缺少 record_id", "ERR_BAD_REQUEST")
+    with _rate_lock:
+        fields, err = _build_rate_fields(rec, "update")
+        if err:
+            return api_err(err, "ERR_BAD_REQUEST")
+        res = lark_write(_T("T_RATE"), fields, mode="update", record_id=record_id)
+        if res.get("ok"):
+            _cache_clear("rates", "batch", "expenses")
+            return {"ok": True, "record_id": record_id, "fields": fields}
+        return api_err(res.get("error") or "更新失敗", "ERR_INTERNAL")
+
+
+def rate_delete(record_id):
+    if not record_id:
+        return api_err("缺少 record_id", "ERR_BAD_REQUEST")
+    res = lark_delete(_T("T_RATE"), [record_id])
+    if res.get("ok"):
+        _cache_clear("rates", "batch", "expenses")
+        return {"ok": True, "record_id": record_id}
+    return api_err(res.get("error") or "刪除失敗", "ERR_INTERNAL")
 
 
 def run_pdf_tool(profile_name, paths, dry_run=True):
@@ -1693,11 +1808,59 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/wallet-detail":
                 qs = parse_qs(u.query)
                 self._send(fetch_wallet_detail(qs.get("rid", [""])[0], force))
+            elif p == "/api/wallet-withdraw-candidates":
+                qs = parse_qs(u.query)
+                only_unlinked = qs.get("only_unlinked", ["1"])[0] not in ("0", "false", "False")
+                self._send(fetch_wallet_withdraw_candidates(
+                    ym=qs.get("ym", [""])[0],
+                    batch=qs.get("batch", [""])[0],
+                    acct=qs.get("acct", [""])[0],
+                    status=qs.get("status", [""])[0],
+                    only_unlinked=only_unlinked,
+                    force=force))
+            elif p == "/api/fund-alerts":
+                qs = parse_qs(u.query)
+                idle_days = _qint("idle_days", 15, 1, 365)
+                self._send(fetch_fund_alerts(idle_days=idle_days, force=force))
+            elif p == "/api/closing/status":
+                self._send(DB.list_closing_status(_B()))
+            elif p == "/api/audit-logs":
+                qs = parse_qs(u.query)
+                self._send(DB.list_audit_logs(
+                    _B(),
+                    limit=_qint("limit", 100, 1, 500),
+                    offset=_qint("offset", 0, 0, 1000000),
+                    table_name=qs.get("table", [""])[0],
+                    action=qs.get("action", [""])[0],
+                    ym_key=qs.get("ym", [""])[0],
+                    q=qs.get("q", [""])[0]))
+            elif p == "/api/backup/status":
+                self._send(BKP.get_backup_status(force=force))
+            elif p == "/api/backup/download":
+                qs = parse_qs(u.query)
+                fn = qs.get("file", [""])[0]
+                fp = BKP.get_backup_file_path(fn)
+                if not fp:
+                    self._send(api_err("找不到指定的備份檔案", "ERR_NOT_FOUND"), 404)
+                else:
+                    ctype = "application/gzip" if fp.name.endswith(".gz") else "application/sql; charset=utf-8"
+                    self._send_file(str(fp), ctype=ctype, download_name=fp.name)
             elif p == "/api/income-list":
                 self._send(fetch_income_list(force))
             elif p == "/api/income-report":
                 qs = parse_qs(u.query)
                 self._send(fetch_income_report(qs.get("rid", [""])[0], force))
+            elif p == "/api/xlsx-preview":
+                qs = parse_qs(u.query)
+                res = XV.render_xlsx_preview(
+                    _B(),
+                    table_name=qs.get("table", [""])[0],
+                    record_id=qs.get("rid", [""])[0],
+                    sheet_name=qs.get("sheet", [""])[0],
+                    offset=_qint("offset", 0, 0, 1000000),
+                    limit=_qint("limit", 250, 20, 1000),
+                )
+                self._send(res)
             elif p == "/api/batch-withdraw":
                 qs = parse_qs(u.query)
                 self._send(fetch_batch_withdraw(
@@ -1709,6 +1872,11 @@ class H(BaseHTTPRequestHandler):
                 self._send(fetch_withdraw_detail(force))
             elif p == "/api/expenses":
                 self._send(fetch_expenses(force))
+            elif p == "/api/rates":
+                self._send(fetch_rates(force))
+            elif p == "/api/rates/taishin-live":
+                res = fetch_taishin_cny_rate()
+                self._send(res, 200 if res.get("ok") else 502)
             elif p == "/api/withdraw-avail":
                 qs = parse_qs(u.query)
                 self._send(fetch_withdraw_avail(
@@ -2047,8 +2215,57 @@ class H(BaseHTTPRequestHandler):
                 _cache_clear("tax", "taxstat")
                 self._send(tax_create_record(orig_name, pdf_path))
 
+            elif p == "/api/wallet-withdraw-convert":
+                rids = (body or {}).get("record_ids") or []
+                res = convert_wallet_to_withdraw(rids)
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/closing/lock":
+                b = body or {}
+                try:
+                    res = DB.lock_month(_B(), b.get("ym"), locked_by=b.get("operator") or "管理者", note=b.get("note") or "")
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/closing/unlock":
+                b = body or {}
+                if not b.get("confirm"):
+                    self._send(api_err("解鎖關帳月份需明確確認", "ERR_BAD_REQUEST"), 400)
+                    return
+                try:
+                    res = DB.unlock_month(_B(), b.get("ym"), operator=b.get("operator") or "管理者", note=b.get("note") or "")
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/backup/run":
+                b = body or {}
+                res = BKP.run_backup(ledger=_B(), operator=b.get("operator") or "管理者")
+                self._send(res, 200 if res.get("ok") else 409)
+
+            elif p == "/api/backup/delete":
+                b = body or {}
+                res = BKP.delete_backup_file(b.get("file"), ledger=_B(), operator=b.get("operator") or "管理者")
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/rates/create":
+                res = rate_create((body or {}).get("record") or body or {})
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/rates/update":
+                b = body or {}
+                res = rate_update(b.get("record_id") or "", b.get("record") or b)
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/rates/delete":
+                res = rate_delete((body or {}).get("record_id") or "")
+                self._send(res, 200 if res.get("ok") else 400)
+
             else:
                 self._send(api_err("not found", "ERR_NOT_FOUND"), 404)
+        except DB.MonthLockedError as e:
+            self._send(api_err(str(e), "ERR_MONTH_LOCKED"), 423)
         except Exception as e:
             traceback.print_exc(file=sys.stderr)
             self._send(api_err(str(e), "ERR_INTERNAL"), 500)
