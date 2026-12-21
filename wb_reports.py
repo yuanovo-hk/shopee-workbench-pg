@@ -672,7 +672,7 @@ def _batch_rate(ym, rates):
 
 
 def _batch_raw(force=False):
-    """快取批次提領計算所需的 7 張原始底表，切換年月／營運商／結算篩選時於記憶體重算。"""
+    """快取批次提領計算所需的 8 張原始底表（含營運商匯差），切換年月／營運商／結算篩選時於記憶體重算。"""
     cached = _cache_get("batch:raw", force)
     if cached is not None:
         return cached
@@ -684,7 +684,7 @@ def _batch_raw(force=False):
     t_tr = _T("T_TR")
     t_rate = _T("T_RATE")
     t_wd = _T("T_WD")
-    with ThreadPoolExecutor(max_workers=7) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         f_pers = ex.submit(V.all_records, b, t_pers, 200, 100000, 1)
         f_shop = ex.submit(V.all_records, b, t_shop, 200, 100000, 1)
         f_sum = ex.submit(V.all_records, b, t_incsum, 200, 100000, 1)
@@ -692,6 +692,7 @@ def _batch_raw(force=False):
         f_tr = ex.submit(V.all_records, b, t_tr, 200, 100000, 1)
         f_rate = ex.submit(V.all_records, b, t_rate, 200, 100000, 1)
         f_wd = ex.submit(V.all_records, b, t_wd, 200, 100000, 1)
+        f_spr = ex.submit(DB.list_operator_spreads, b)
         raw = {
             "pers": f_pers.result(),
             "shops": f_shop.result(),
@@ -700,6 +701,7 @@ def _batch_raw(force=False):
             "trs": f_tr.result(),
             "rates": f_rate.result(),
             "wds": f_wd.result(),
+            "spreads": f_spr.result(),
         }
     return _cache_put("batch:raw", raw)
 
@@ -722,6 +724,7 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
     trs = raw["trs"]
     rates = raw["rates"]
     wds = raw["wds"]
+    spreads = raw.get("spreads") or []
 
     def _ym(r):
         return V.s(r.get("結算年月KEY"))
@@ -892,6 +895,7 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
             | {a for a, o in ob_map.items() if abs(o["opening"]) > 0.005}
         )
 
+    _rp_all, _rm_all = _build_rate_periods(rates) if ym else ([], {})
     rows = []
     for a in accts:
         bmap = batches_by_acct.get(a, {})
@@ -909,10 +913,22 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
                        key=_batch_sort_key)
         no_wlt = sorted([b for b in wmap if wmap.get(b) and not bmap.get(b)],
                         key=_batch_sort_key)
+        row_ops = shop_acct2op.get(a, [])
+        row_op_primary = row_ops[0] if row_ops else ""
+        row_base_r, row_spr_r, row_eff_r = None, 0.0, None
+        if ym:
+            _eff = resolve_effective_rate(row_op_primary, "", ym, _rp_all, spreads, _rm_all)
+            if _eff["base_rate"] > 0:
+                row_base_r = _eff["base_rate"]
+                row_spr_r = _eff["spread"]
+                row_eff_r = _eff["rate"]
         rows.append({
             "acct": a,
             "bank": bank,
-            "op": "、".join(shop_acct2op.get(a, [])),
+            "op": "、".join(row_ops),
+            "base_rate": row_base_r,
+            "spread": row_spr_r,
+            "effective_rate": row_eff_r,
             "turnover": turnover,
             "acct_type": info.get("type", "") or shop_type.get(a, ""),
             "turnover_field": info.get("field", ""),
@@ -955,6 +971,13 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
     }
     total["tax"] = total["turnover"] * BATCH_TAX_RATE
 
+    _base_str = _batch_rate(ym, rates) if ym else None
+    _rp_all, _rm_all = _build_rate_periods(rates) if ym else ([], {})
+    _eff_top = resolve_effective_rate(op, "", ym, _rp_all, spreads, _rm_all) if (ym and op) else None
+    _top_rate = (
+        f"{_eff_top['rate']:g}" if (_eff_top and _eff_top["base_rate"] > 0)
+        else _base_str
+    )
     out = {
         "ok": True,
         "ym": ym,
@@ -967,7 +990,10 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
         "batches": batches,
         "rows": rows,
         "total": total,
-        "rate": _batch_rate(ym, rates) if ym else None,
+        "rate": _top_rate,
+        "base_rate": _base_str,
+        "spread": (_eff_top["spread"] if _eff_top else 0.0),
+        "rate_op": op if _eff_top else "",
         "tax_rate": BATCH_TAX_RATE,
         "n_type_unknown": sum(1 for x in rows if x["type_unknown"]),
         "n_type_mixed": sum(1 for x in rows if x["mixed_type"]),
@@ -1750,41 +1776,17 @@ def fetch_expenses(force=False):
     t_rate = _T("T_RATE")
     t_pers = _T("person")
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f_exp = ex.submit(V.all_records, b, t_exp, 200, 50000, 1)
         f_rate = ex.submit(V.all_records, b, t_rate, 200, 2000, 1)
         f_pers = ex.submit(V.all_records, b, t_pers, 200, 2000, 1)
+        f_spr = ex.submit(DB.list_operator_spreads, b)
         recs = f_exp.result()
         rate_recs = f_rate.result()
         pers_recs = f_pers.result()
+        spreads = f_spr.result()
 
-    rate_periods = []
-    for r in rate_recs:
-        ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
-        val = _fnum(r.get("實際結算匯率") or r.get("定期報表匯率") or r.get("匯率"))
-        if val <= 0:
-            continue
-        st_d = _ymd(r.get("起算日")).replace("/", "-")
-        ed_d = _ymd(r.get("結算日")).replace("/", "-")
-        if not ym and st_d:
-            ym = st_d.replace("-", "")[:6]
-        try:
-            no_int = int(V.s(r.get("記錄號碼")) or 0)
-        except ValueError:
-            no_int = 0
-        rate_periods.append({
-            "no": no_int,
-            "ym": ym,
-            "start": st_d,
-            "end": ed_d,
-            "rate": round(val, 4),
-        })
-    # 依記錄號碼由新到舊排序（同日期區間有多筆時優先採用最新一筆）
-    rate_periods.sort(key=lambda x: (x["ym"] or "", x["start"] or "", x["no"]), reverse=True)
-    rates = {}
-    for rp in rate_periods:
-        if rp["ym"] and rp["ym"] not in rates:
-            rates[rp["ym"]] = rp["rate"]
+    rate_periods, rates = _build_rate_periods(rate_recs)
 
     op_set = set()
     for r in pers_recs:
@@ -1832,6 +1834,8 @@ def fetch_expenses(force=False):
             "cur": cur,
             "amt": amt,
             "rate": rate,
+            "base_rate": round(_fnum(r.get("基準匯率")), 4) if V.s(r.get("基準匯率")) else None,
+            "spread": round(_fnum(r.get("營運商匯差")), 4) if V.s(r.get("營運商匯差")) else None,
             "twd": twd,
             "eq_rmb": eq_rmb,
             "card": card,
@@ -1881,6 +1885,7 @@ def fetch_expenses(force=False):
         "cards": sorted(cards),
         "rates": rates,
         "rate_periods": rate_periods,
+        "spreads": spreads,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     return _cache_put("expenses", out)
@@ -2440,17 +2445,21 @@ def fetch_taishin_cny_rate():
         if "CNY" not in tr and "\\u4EBA\\u6C11\\u5E63" not in tr and "人民幣" not in tr:
             continue
         cells = [
-            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", td)).strip()
+            re.sub(
+                r"\s+",
+                " ",
+                re.sub(r"<[^>]+>", " ", re.sub(r"<label[^>]*>.*?</label>", " ", td, flags=re.S | re.I)),
+            ).strip()
             for td in re.findall(r"<t[dh][^>]*>.*?</t[dh]>", tr, flags=re.S | re.I)
         ]
         parsed = []
         for c in cells:
-            try:
-                v = float(c)
-                if 1.0 < v < 20.0:
-                    parsed.append(v)
-            except ValueError:
-                pass
+            m = re.search(r"(?<!\d)(\d+\.\d+)(?!\d)", c)
+            if not m:
+                continue
+            v = float(m.group(1))
+            if 1.0 < v < 20.0:
+                parsed.append(v)
         if len(parsed) >= 4:
             nums = parsed[:4]
             break
@@ -2471,5 +2480,336 @@ def fetch_taishin_cny_rate():
         "recommended": cash_sell,
         "recommended_label": "現金賣出價",
         "source_url": url,
+    }
+
+
+# ---------- 營運商匯差解析與歷史月份回溯重算 ----------
+
+def _month_end_iso(ym):
+    m = re.sub(r"[^0-9]", "", str(ym or ""))[:6]
+    if len(m) != 6:
+        return ""
+    y, mo = int(m[:4]), int(m[4:6])
+    if mo < 1 or mo > 12:
+        return ""
+    if mo == 12:
+        nxt = datetime.date(y + 1, 1, 1)
+    else:
+        nxt = datetime.date(y, mo + 1, 1)
+    return (nxt - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _build_rate_periods(rate_recs):
+    """將 t_rate 原始紀錄轉為排序後時段清單與 {ym: latest_rate}。"""
+    rate_periods = []
+    for r in (rate_recs or []):
+        ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月KEY")))[:6]
+        val = _fnum(r.get("實際結算匯率") or r.get("定期報表匯率") or r.get("匯率"))
+        if val <= 0:
+            continue
+        st_d = _ymd(r.get("起算日")).replace("/", "-")
+        ed_d = _ymd(r.get("結算日")).replace("/", "-")
+        if not ym and st_d:
+            ym = st_d.replace("-", "")[:6]
+        try:
+            no_int = int(V.s(r.get("記錄號碼")) or 0)
+        except ValueError:
+            no_int = 0
+        rate_periods.append({
+            "no": no_int,
+            "ym": ym,
+            "start": st_d,
+            "end": ed_d,
+            "rate": round(val, 4),
+        })
+    rate_periods.sort(key=lambda x: (x["ym"] or "", x["start"] or "", x["no"]), reverse=True)
+    rates = {}
+    for rp in rate_periods:
+        if rp["ym"] and rp["ym"] not in rates:
+            rates[rp["ym"]] = rp["rate"]
+    return rate_periods, rates
+
+
+def resolve_base_rate(dt_str, ym_str, rate_periods, rates_by_ym=None):
+    """依日期區間或年月解析 t_rate 實際結算匯率。"""
+    dt = str(dt_str or "").strip().replace("/", "-")[:10]
+    ym = re.sub(r"[^0-9]", "", str(ym_str or ""))[:6] or (dt.replace("-", "")[:6] if len(dt) >= 7 else "")
+    ps = rate_periods or []
+    if len(dt) == 10:
+        for p in ps:
+            if p.get("start") and p.get("end") and p["start"] <= dt <= p["end"] and p.get("rate", 0) > 0:
+                return float(p["rate"]), f"時段 {p['start']} ~ {p['end']}"
+    rm = rates_by_ym or {}
+    if ym and rm.get(ym, 0) > 0:
+        return float(rm[ym]), f"月份 {ym[:4]}-{ym[4:]} 最新"
+    if ps and ps[0].get("rate", 0) > 0:
+        return float(ps[0]["rate"]), f"最新有效實際結算匯率（{ps[0].get('start') or ps[0].get('ym')}）"
+    return 0.0, "無實際結算匯率"
+
+
+def resolve_operator_spread(op_name, dt_str, ym_str, spreads):
+    """依營運商與日期（或年月月底）查詢當下生效的固定加點匯差規則。"""
+    op = str(op_name or "").strip()
+    if not op or not spreads:
+        return 0.0, None
+    dt = str(dt_str or "").strip().replace("/", "-")[:10]
+    if len(dt) != 10:
+        dt = _month_end_iso(ym_str) or time.strftime("%Y-%m-%d")
+    matches = []
+    for sp in spreads:
+        if sp.get("op_name") != op:
+            continue
+        ef = str(sp.get("effective_from") or "")[:10]
+        et = str(sp.get("effective_to") or "")[:10]
+        if ef and ef <= dt and (not et or dt <= et):
+            matches.append(sp)
+    if not matches:
+        return 0.0, None
+    matches.sort(key=lambda x: (x.get("effective_from") or "", x.get("updated_at") or "", x.get("record_id") or ""), reverse=True)
+    best = matches[0]
+    return float(best.get("spread") or 0.0), best
+
+
+def resolve_effective_rate(op_name, dt_str, ym_str, rate_periods, spreads, rates_by_ym=None):
+    """統一計算真實結算匯率 = 實際結算匯率 + 營運商固定加點匯差。"""
+    base_rate, base_src = resolve_base_rate(dt_str, ym_str, rate_periods, rates_by_ym)
+    spread, rule = resolve_operator_spread(op_name, dt_str, ym_str, spreads)
+    eff = round(base_rate + spread, 4) if base_rate > 0 else 0.0
+    if rule:
+        sp_txt = f"{spread:+.4f}".rstrip("0").rstrip(".") if spread != 0 else "0"
+        src = f"{base_src} · 實際結算匯率 {base_rate:g} {sp_txt} 匯差"
+    else:
+        src = f"{base_src} · 匯差 0（未設定）"
+    return {
+        "base_rate": round(base_rate, 4) if base_rate > 0 else 0.0,
+        "spread": round(spread, 6),
+        "rate": eff,
+        "base_source": base_src,
+        "source": src,
+        "rule_id": rule["record_id"] if rule else "",
+        "effective_from": rule["effective_from"] if rule else "",
+        "effective_to": rule["effective_to"] if rule else "",
+        "rule_note": rule.get("note", "") if rule else "",
+    }
+
+
+def fetch_operator_spreads(force=False):
+    """回傳營運商匯差規則清單、全系統營運商即時試算總覽，以及當前基準匯率。"""
+    cached = _cache_get("op_spreads", force)
+    if cached is not None:
+        return cached
+    b = _B()
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_pers = ex.submit(V.all_records, b, _T("person"), 200, 5000, 1)
+        f_exp = ex.submit(V.all_records, b, _T("T_EXP"), 200, 50000, 1)
+        f_rate = ex.submit(V.all_records, b, _T("T_RATE"), 200, 10000, 1)
+        f_spr = ex.submit(DB.list_operator_spreads, b)
+        pers_recs = f_pers.result()
+        exp_recs = f_exp.result()
+        rate_recs = f_rate.result()
+        spreads = f_spr.result()
+
+    rate_periods, rates_by_ym = _build_rate_periods(rate_recs)
+    today_iso = time.strftime("%Y-%m-%d")
+    base_rate, base_src = resolve_base_rate(today_iso, today_iso.replace("-", "")[:6], rate_periods, rates_by_ym)
+
+    op_meta = {}
+    for r in pers_recs:
+        nm = V.s(r.get("名稱")).strip()
+        if not nm:
+            continue
+        if V.s(r.get("角色")).strip() == "營運商":
+            op_meta[nm] = {
+                "name": nm,
+                "source": "主檔",
+                "settle": V.s(r.get("錢包結算方式")).strip(),
+                "status": V.s(r.get("合作狀態")).strip(),
+            }
+    for r in exp_recs:
+        nm = V.s(r.get("營運商")).strip()
+        if nm and nm not in op_meta:
+            op_meta[nm] = {"name": nm, "source": "雜支帳本", "settle": "", "status": ""}
+    for sp in spreads:
+        nm = sp.get("op_name", "").strip()
+        if nm and nm not in op_meta:
+            op_meta[nm] = {"name": nm, "source": "匯差規則", "settle": "", "status": ""}
+
+    # 統計各營運商規則筆數
+    rule_cnt = {}
+    for sp in spreads:
+        nm = sp.get("op_name", "")
+        rule_cnt[nm] = rule_cnt.get(nm, 0) + 1
+
+    overview = []
+    for nm in sorted(op_meta.keys()):
+        meta = op_meta[nm]
+        eff = resolve_effective_rate(nm, today_iso, today_iso.replace("-", "")[:6], rate_periods, spreads, rates_by_ym)
+        overview.append({
+            "op_name": nm,
+            "source": meta["source"],
+            "settle": meta["settle"],
+            "status": meta["status"],
+            "base_rate": eff["base_rate"],
+            "spread": eff["spread"],
+            "spread_str": f"{eff['spread']:+.4f}".rstrip("0").rstrip(".") if eff["spread"] != 0 else "0",
+            "effective_rate": eff["rate"],
+            "effective_from": eff["effective_from"],
+            "effective_to": eff["effective_to"],
+            "rule_id": eff["rule_id"],
+            "rule_note": eff["rule_note"],
+            "rule_count": rule_cnt.get(nm, 0),
+        })
+
+    out = {
+        "ok": True,
+        "base_rate": base_rate,
+        "base_source": base_src,
+        "as_of": today_iso,
+        "overview": overview,
+        "rules": spreads,
+        "configured_count": sum(1 for x in overview if x["rule_id"]),
+        "operator_count": len(overview),
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    return _cache_put("op_spreads", out)
+
+
+def recalc_expense_rates(op="", ym_from="", ym_to="", apply=False, operator="管理者"):
+    """試算或執行「17 雜支帳本」歷史台幣（TW）紀錄之匯率與折合 RMB 回溯重算。"""
+    b = _B()
+    op_f = (op or "").strip()
+    yf = re.sub(r"[^0-9]", "", str(ym_from or ""))[:6]
+    yt = re.sub(r"[^0-9]", "", str(ym_to or ""))[:6]
+    if yf and yt and yt < yf:
+        return {"ok": False, "error": "結束年月不可早於起始年月"}
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_exp = ex.submit(V.all_records, b, _T("T_EXP"), 200, 50000, 1)
+        f_rate = ex.submit(V.all_records, b, _T("T_RATE"), 200, 10000, 1)
+        f_spr = ex.submit(DB.list_operator_spreads, b)
+        f_lock = ex.submit(DB.get_locked_months_set, b)
+        exp_recs = f_exp.result()
+        rate_recs = f_rate.result()
+        spreads = f_spr.result()
+        locked_yms = f_lock.result()
+
+    rate_periods, rates_by_ym = _build_rate_periods(rate_recs)
+
+    scanned = 0
+    updates = []
+    locked_skipped = 0
+    locked_hit_yms = set()
+    sum_map = {}
+    total_old_rmb = 0.0
+    total_new_rmb = 0.0
+
+    for r in exp_recs:
+        cur = V.s(r.get("幣別")).strip().upper() or "RMB"
+        if cur != "TW":
+            continue
+        r_op = V.s(r.get("營運商")).strip()
+        if op_f and r_op != op_f:
+            continue
+        dt = _ymd(r.get("日期")).replace("/", "-")
+        ym = re.sub(r"[^0-9]", "", V.s(r.get("結算年月")))[:6] or re.sub(r"[^0-9]", "", dt)[:6]
+        if yf and ym < yf:
+            continue
+        if yt and ym > yt:
+            continue
+        amt = round(_fnum(r.get("原幣金額")), 2)
+        if amt == 0:
+            continue
+        scanned += 1
+
+        eff = resolve_effective_rate(r_op, dt, ym, rate_periods, spreads, rates_by_ym)
+        if eff["rate"] <= 0:
+            continue
+
+        old_rate = round(_fnum(r.get("匯率")), 4)
+        old_rmb = round(_fnum(r.get("折合RMB")), 2)
+        if not old_rmb and old_rate > 0:
+            old_rmb = round(amt / old_rate, 2)
+        new_rate = round(eff["rate"], 4)
+        new_rmb = round(amt / new_rate, 2)
+
+        total_old_rmb += old_rmb
+        total_new_rmb += new_rmb
+
+        changed = (abs(new_rate - old_rate) >= 0.0001) or (abs(new_rmb - old_rmb) >= 0.01)
+        if not changed:
+            continue
+        if ym in locked_yms:
+            locked_skipped += 1
+            locked_hit_yms.add(ym)
+            continue
+
+        updates.append({
+            "record_id": r["record_id"],
+            "code": V.s(r.get("編號")).strip(),
+            "ym": ym,
+            "date": dt,
+            "op": r_op,
+            "amt": amt,
+            "old_rate": old_rate,
+            "new_rate": new_rate,
+            "base_rate": eff["base_rate"],
+            "spread": eff["spread"],
+            "old_eq_rmb": old_rmb,
+            "new_eq_rmb": new_rmb,
+            "diff_rmb": round(new_rmb - old_rmb, 2),
+        })
+        sk = (ym, r_op)
+        sm = sum_map.get(sk)
+        if not sm:
+            sm = {
+                "ym": ym,
+                "op": r_op,
+                "count": 0,
+                "old_rmb": 0.0,
+                "new_rmb": 0.0,
+                "diff_rmb": 0.0,
+                "sample_old_rate": old_rate,
+                "sample_new_rate": new_rate,
+                "sample_spread": eff["spread"],
+            }
+            sum_map[sk] = sm
+        sm["count"] += 1
+        sm["old_rmb"] = round(sm["old_rmb"] + old_rmb, 2)
+        sm["new_rmb"] = round(sm["new_rmb"] + new_rmb, 2)
+        sm["diff_rmb"] = round(sm["new_rmb"] - sm["old_rmb"], 2)
+
+    updates.sort(key=lambda x: (x["ym"], x["date"], x["op"], x["code"]), reverse=True)
+    summary_list = sorted(sum_map.values(), key=lambda x: (x["ym"], x["op"]), reverse=True)
+
+    updated_count = 0
+    if apply and updates:
+        scope_txt = f"營運商={op_f or '全部'}，區間={yf or '最早'}~{yt or '最新'}"
+        summary_msg = f"回溯修正雜支匯率（{scope_txt}）：更新 {len(updates)} 筆，折合RMB 差異 {round(total_new_rmb - total_old_rmb, 2):+,.2f}"
+        updated_count = DB.batch_update_expense_rates(
+            b, updates, operator=operator, summary=summary_msg,
+            audit_meta={
+                "op": op_f, "ym_from": yf, "ym_to": yt,
+                "updated": len(updates),
+                "locked_skipped": locked_skipped,
+                "old_rmb": round(total_old_rmb, 2),
+                "new_rmb": round(total_new_rmb, 2),
+                "diff_rmb": round(total_new_rmb - total_old_rmb, 2),
+            },
+        )
+        _cache_clear("expenses", "rates", "op_spreads", "batch")
+
+    return {
+        "ok": True,
+        "applied": bool(apply),
+        "scanned_count": scanned,
+        "changed_count": len(updates),
+        "updated_count": updated_count,
+        "locked_skipped_count": locked_skipped,
+        "locked_yms": sorted(locked_hit_yms),
+        "total_old_rmb": round(total_old_rmb, 2),
+        "total_new_rmb": round(total_new_rmb, 2),
+        "diff_rmb": round(total_new_rmb - total_old_rmb, 2),
+        "summary_by_ym_op": summary_list,
+        "sample_changes": updates[:60],
     }
 

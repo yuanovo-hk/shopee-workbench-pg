@@ -2056,3 +2056,301 @@ def list_audit_logs(ledger, limit=100, offset=0, table_name="", action="", ym_ke
         "limit": limit,
         "offset": offset,
     }
+
+
+# ==================== 營運商匯差歷史規則（固定加點） ====================
+
+def _parse_iso_date_strict(s):
+    raw = str(s or "").strip()[:10].replace("/", "-")
+    if not raw:
+        return None
+    import datetime as _dt
+    return _dt.datetime.strptime(raw, "%Y-%m-%d").date()
+
+
+def _fmt_spread_row(r):
+    ef = r.get("effective_from")
+    et = r.get("effective_to")
+    ua = r.get("updated_at")
+    ca = r.get("created_at")
+    sp = float(r.get("spread") or 0)
+    return {
+        "record_id": r["record_id"],
+        "op_name": r["op_name"],
+        "effective_from": ef.strftime("%Y-%m-%d") if hasattr(ef, "strftime") else str(ef or "")[:10],
+        "effective_to": (et.strftime("%Y-%m-%d") if hasattr(et, "strftime") else str(et or "")[:10]) if et else "",
+        "spread": round(sp, 6),
+        "spread_str": f"{sp:+.4f}".rstrip("0").rstrip(".") if sp != 0 else "0",
+        "note": r.get("note") or "",
+        "updated_by": r.get("updated_by") or "管理者",
+        "created_at": ca.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ca, "strftime") else str(ca or ""),
+        "updated_at": ua.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ua, "strftime") else str(ua or ""),
+    }
+
+
+def list_operator_spreads(ledger, op_name=""):
+    pool = get_pool()
+    op = (op_name or "").strip()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            if op:
+                cur.execute(
+                    """
+                    SELECT record_id, op_name, effective_from, effective_to, spread, note,
+                           updated_by, created_at, updated_at
+                    FROM t_operator_rate_spread
+                    WHERE ledger_code = %s AND op_name = %s
+                    ORDER BY effective_from DESC, updated_at DESC, record_id DESC
+                    """,
+                    (ledger, op),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT record_id, op_name, effective_from, effective_to, spread, note,
+                           updated_by, created_at, updated_at
+                    FROM t_operator_rate_spread
+                    WHERE ledger_code = %s
+                    ORDER BY op_name ASC, effective_from DESC, updated_at DESC, record_id DESC
+                    """,
+                    (ledger,),
+                )
+            return [_fmt_spread_row(r) for r in cur.fetchall()]
+
+
+def create_operator_spread(ledger, op_name, effective_from, effective_to="", spread=0,
+                           note="", operator="管理者", auto_close_prev=True):
+    import datetime as _dt
+    op = (op_name or "").strip()
+    if not op:
+        raise ValueError("營運商名稱必填")
+    try:
+        ef = _parse_iso_date_strict(effective_from)
+    except ValueError:
+        raise ValueError("生效起日格式須為 YYYY-MM-DD")
+    if ef is None:
+        raise ValueError("生效起日必填")
+    et = None
+    if str(effective_to or "").strip():
+        try:
+            et = _parse_iso_date_strict(effective_to)
+        except ValueError:
+            raise ValueError("生效迄日格式須為 YYYY-MM-DD")
+        if et < ef:
+            raise ValueError("生效迄日不可早於生效起日")
+    try:
+        sp = Decimal(str(spread).strip())
+    except Exception:
+        raise ValueError("匯差必須為數字（例如 0.03 或 -0.01）")
+    if sp < Decimal("-10") or sp > Decimal("10"):
+        raise ValueError("匯差數值異常（請確認為固定加點，介於 -10 與 +10 之間）")
+
+    who = (operator or "管理者").strip() or "管理者"
+    nt = (note or "").strip()
+    rid = "spr_" + secrets.token_hex(8)
+    closed_ids = []
+
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            if auto_close_prev and et is None:
+                prev_end = ef - _dt.timedelta(days=1)
+                cur.execute(
+                    """
+                    UPDATE t_operator_rate_spread
+                    SET effective_to = %s, updated_at = now()
+                    WHERE ledger_code = %s AND op_name = %s
+                      AND effective_to IS NULL AND effective_from < %s
+                    RETURNING record_id
+                    """,
+                    (prev_end, ledger, op, ef),
+                )
+                closed_ids = [r["record_id"] for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                INSERT INTO t_operator_rate_spread
+                    (record_id, ledger_code, op_name, effective_from, effective_to, spread, note, updated_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING record_id, op_name, effective_from, effective_to, spread, note,
+                          updated_by, created_at, updated_at
+                """,
+                (rid, ledger, op, ef, et, sp, nt, who),
+            )
+            row = _fmt_spread_row(cur.fetchone())
+            ym = ef.strftime("%Y%m")
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '營運商匯差', %s, 'CREATE', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, ym, who,
+                    f"新增營運商匯差：{op}（{row['effective_from']} 起 {row['spread_str']}）"
+                    + (f"，並自動結束 {len(closed_ids)} 筆舊規則" if closed_ids else ""),
+                    Jsonb({**row, "auto_closed_ids": closed_ids}),
+                ),
+            )
+        conn.commit()
+    return {"ok": True, "item": row, "auto_closed_ids": closed_ids}
+
+
+def update_operator_spread(ledger, record_id, op_name, effective_from, effective_to="",
+                           spread=0, note="", operator="管理者"):
+    rid = (record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    op = (op_name or "").strip()
+    if not op:
+        raise ValueError("營運商名稱必填")
+    try:
+        ef = _parse_iso_date_strict(effective_from)
+    except ValueError:
+        raise ValueError("生效起日格式須為 YYYY-MM-DD")
+    if ef is None:
+        raise ValueError("生效起日必填")
+    et = None
+    if str(effective_to or "").strip():
+        try:
+            et = _parse_iso_date_strict(effective_to)
+        except ValueError:
+            raise ValueError("生效迄日格式須為 YYYY-MM-DD")
+        if et < ef:
+            raise ValueError("生效迄日不可早於生效起日")
+    try:
+        sp = Decimal(str(spread).strip())
+    except Exception:
+        raise ValueError("匯差必須為數字（例如 0.03 或 -0.01）")
+    if sp < Decimal("-10") or sp > Decimal("10"):
+        raise ValueError("匯差數值異常（請確認為固定加點，介於 -10 與 +10 之間）")
+
+    who = (operator or "管理者").strip() or "管理者"
+    nt = (note or "").strip()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, op_name, effective_from, effective_to, spread, note,
+                       updated_by, created_at, updated_at
+                FROM t_operator_rate_spread
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (ledger, rid),
+            )
+            old_r = cur.fetchone()
+            if not old_r:
+                raise ValueError("找不到該筆營運商匯差規則")
+            before = _fmt_spread_row(old_r)
+            cur.execute(
+                """
+                UPDATE t_operator_rate_spread
+                SET op_name = %s, effective_from = %s, effective_to = %s,
+                    spread = %s, note = %s, updated_by = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, op_name, effective_from, effective_to, spread, note,
+                          updated_by, created_at, updated_at
+                """,
+                (op, ef, et, sp, nt, who, ledger, rid),
+            )
+            after = _fmt_spread_row(cur.fetchone())
+            ym = ef.strftime("%Y%m")
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, '營運商匯差', %s, 'UPDATE', %s, %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, ym, who,
+                    f"更新營運商匯差：{op}（{before['spread_str']} → {after['spread_str']}，{after['effective_from']}~{after['effective_to'] or '至今'}）",
+                    Jsonb(before), Jsonb(after),
+                ),
+            )
+        conn.commit()
+    return {"ok": True, "item": after}
+
+
+def delete_operator_spread(ledger, record_id, operator="管理者"):
+    rid = (record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM t_operator_rate_spread
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, op_name, effective_from, effective_to, spread, note,
+                          updated_by, created_at, updated_at
+                """,
+                (ledger, rid),
+            )
+            deleted = cur.fetchone()
+            if not deleted:
+                raise ValueError("找不到該筆營運商匯差規則")
+            before = _fmt_spread_row(deleted)
+            ym = before["effective_from"].replace("-", "")[:6]
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '營運商匯差', %s, 'DELETE', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, ym, who,
+                    f"刪除營運商匯差：{before['op_name']}（{before['effective_from']} 起 {before['spread_str']}）",
+                    Jsonb(before),
+                ),
+            )
+        conn.commit()
+    return {"ok": True, "record_id": rid, "deleted": before}
+
+
+def get_locked_months_set(ledger):
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT ym_key FROM closed_months WHERE ledger_code = %s", (ledger,))
+            return {r["ym_key"] for r in cur.fetchall() if r.get("ym_key")}
+
+
+def batch_update_expense_rates(ledger, updates, operator="管理者", summary="", audit_meta=None):
+    """單一交易批次更新 t_17_expense 的匯率／折合RMB／基準匯率／營運商匯差快照，並寫入稽核紀錄。"""
+    if not updates:
+        return 0
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    updated = 0
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for u in updates:
+                rid = u["record_id"]
+                patch = {
+                    "匯率": u["new_rate"],
+                    "折合RMB": u["new_eq_rmb"],
+                    "基準匯率": u["base_rate"],
+                    "營運商匯差": u["spread"],
+                }
+                cur.execute(
+                    """
+                    UPDATE t_17_expense
+                    SET fields = fields || %s::jsonb, updated_at = now()
+                    WHERE ledger_code = %s AND record_id = %s
+                    """,
+                    (json.dumps(patch, ensure_ascii=False), ledger, rid),
+                )
+                updated += cur.rowcount
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '17 雜支帳本', 'batch_rate_recalc', 'RECALC_RATE', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, "", who,
+                    summary or f"回溯重算雜支匯率：更新 {updated} 筆",
+                    Jsonb(audit_meta or {"updated": updated}),
+                ),
+            )
+        conn.commit()
+    return updated

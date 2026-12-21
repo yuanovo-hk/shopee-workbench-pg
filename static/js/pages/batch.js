@@ -324,7 +324,21 @@ function renderBatch(){
     +bs.map(()=>`<td></td>`).join("")+`<td></td><td></td></tr>`;
   document.getElementById("bwCount").textContent=d.count+" 個帳號 · "+bs.length+" 批";
   setBwPager(start,part.length,total);
-  document.getElementById("bwRate").textContent=d.rate?`　本期匯率 ${d.rate}（來自匯率參數）`:"";
+  const bwRateEl=document.getElementById("bwRate");
+  if(bwRateEl){
+    if(d.rate){
+      if(d.op&&d.spread){
+        const spTxt=d.spread>0?`+${d.spread}`:String(d.spread);
+        bwRateEl.textContent=`　真實結算匯率 ${d.rate}（${d.op}：實際結算匯率 ${d.base_rate} ${spTxt} 匯差）`;
+      }else if(d.op){
+        bwRateEl.textContent=`　真實結算匯率 ${d.rate}（${d.op}：無匯差）`;
+      }else{
+        bwRateEl.textContent=`　實際結算匯率 ${d.rate}（各營運商依專屬匯差計算真實結算匯率）`;
+      }
+    }else{
+      bwRateEl.textContent="";
+    }
+  }
   const tw=document.getElementById("bwTypeWarn");
   if(tw){
     const parts=[];

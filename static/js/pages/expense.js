@@ -3,7 +3,7 @@
    ================================================================ */
 const EXP={
   view:"mat", cat:"", items:[], matrix:[],
-  yms:[], ops:[], cats:["雜支","廣告充值","預支"], subs:[], cards:[], rates:{},
+  yms:[], ops:[], cats:["雜支","廣告充值","預支"], subs:[], cards:[], rates:{}, ratePeriods:[], spreads:[],
   loaded:false, matPage:0, matSize:20, listPage:0, listSize:20
 };
 
@@ -185,7 +185,7 @@ async function loadExpenses(force){
   const apply=(d)=>{
     EXP.items=d.items||[]; EXP.matrix=d.matrix||[];
     EXP.yms=d.yms||[]; EXP.ops=d.ops||[]; EXP.cats=d.cats||["雜支","廣告充值","預支"];
-    EXP.subs=d.subs||[]; EXP.cards=d.cards||[]; EXP.rates=d.rates||{}; EXP.ratePeriods=d.rate_periods||[];
+    EXP.subs=d.subs||[]; EXP.cards=d.cards||[]; EXP.rates=d.rates||{}; EXP.ratePeriods=d.rate_periods||[]; EXP.spreads=d.spreads||[];
     EXP.loaded=true;
     fillExpFilters();
     renderExpense();
@@ -271,18 +271,50 @@ function openExpenseMatrixDrawer(ym, op){
   renderRows();
 }
 
-function expLookupRate(dtStr, ymStr){
+function expMonthEndIso(ymStr){
+  const m=String(ymStr||"").replace(/[^0-9]/g,"").slice(0,6);
+  if(m.length!==6)return "";
+  const y=Number(m.slice(0,4)), mo=Number(m.slice(4,6));
+  if(!y||mo<1||mo>12)return "";
+  const ld=new Date(y,mo,0).getDate();
+  return `${y}-${String(mo).padStart(2,"0")}-${String(ld).padStart(2,"0")}`;
+}
+function expLookupSpread(opStr, dtStr, ymStr){
+  const op=String(opStr||"").trim();
+  const sps=EXP.spreads||[];
+  if(!op||!sps.length)return {spread:0, rule:null};
+  let dt=String(dtStr||"").trim().replace(/\//g,"-").slice(0,10);
+  if(dt.length!==10)dt=expMonthEndIso(ymStr)||_fmtIsoDate(new Date());
+  const hits=sps.filter(s=>{
+    if(s.op_name!==op)return false;
+    const ef=String(s.effective_from||"").slice(0,10);
+    const et=String(s.effective_to||"").slice(0,10);
+    return ef&&ef<=dt&&(!et||dt<=et);
+  });
+  if(!hits.length)return {spread:0, rule:null};
+  hits.sort((a,b)=>`${b.effective_from||""}|${b.updated_at||""}|${b.record_id||""}`.localeCompare(`${a.effective_from||""}|${a.updated_at||""}|${a.record_id||""}`));
+  return {spread:Number(hits[0].spread||0), rule:hits[0]};
+}
+function expLookupRate(dtStr, ymStr, opStr){
   const dt=String(dtStr||"").trim().replace(/\//g,"-").slice(0,10);
   const ym=String(ymStr||"").replace(/[^0-9]/g,"").slice(0,6)||(dt.length>=7?dt.slice(0,7).replace("-",""):"");
   const ps=EXP.ratePeriods||[];
+  let baseRate=0, baseSrc="預設匯率";
   if(dt.length===10){
     const hit=ps.find(p=>p.start&&p.end&&p.start<=dt&&dt<=p.end&&p.rate>0);
-    if(hit)return {rate:hit.rate, src:`時段 ${hit.start} ~ ${hit.end}`};
+    if(hit){baseRate=hit.rate; baseSrc=`時段 ${hit.start} ~ ${hit.end}`;}
   }
-  if(ym&&EXP.rates[ym]>0)return {rate:EXP.rates[ym], src:`月份 ${ymLabel(ym)} 最新`};
-  if(ps.length&&ps[0].rate>0)return {rate:ps[0].rate, src:`最新有效匯率（${ps[0].start||ymLabel(ps[0].ym)}）`};
-  const fb=Object.values(EXP.rates)[0]||4.65;
-  return {rate:fb, src:"預設匯率"};
+  if(!baseRate&&ym&&EXP.rates[ym]>0){baseRate=EXP.rates[ym]; baseSrc=`月份 ${ymLabel(ym)} 最新`;}
+  if(!baseRate&&ps.length&&ps[0].rate>0){baseRate=ps[0].rate; baseSrc=`最新有效匯率（${ps[0].start||ymLabel(ps[0].ym)}）`;}
+  if(!baseRate){baseRate=Object.values(EXP.rates)[0]||4.65;}
+  const spHit=expLookupSpread(opStr, dt, ym);
+  const sp=spHit.spread||0;
+  const effRate=Math.round((baseRate+sp)*10000)/10000;
+  const spTxt=sp===0?"0":(sp>0?`+${sp}`:String(sp));
+  const src=spHit.rule
+    ? `${baseSrc} · 真實結算匯率 ${baseRate} ${spTxt} = ${effRate}`
+    : `${baseSrc} · 匯差 0（未設定）`;
+  return {rate:effRate, baseRate, spread:sp, hasRule:!!spHit.rule, baseSrc, src};
 }
 
 function openExpenseEntryDrawer(item, prefill){
@@ -295,9 +327,15 @@ function openExpenseEntryDrawer(item, prefill){
   const initYm=isEdit?(item.ym||initDate.replace(/-/g,"").slice(0,6)):initDate.replace(/-/g,"").slice(0,6);
   const initSub=isEdit?(item.sub||""):(cat==="預支"?"預支":(cat==="廣告充值"?"信用卡廣告充值":"其他雜項"));
   const initCur=isEdit?(item.cur||"RMB"):(cat==="廣告充值"?"TW":"RMB");
-  const initMatch=expLookupRate(initDate,initYm);
-  const defRate=initMatch.rate;
-  const initRate=isEdit?(item.rate||(initCur==="RMB"?1:defRate)):(initCur==="RMB"?1:defRate);
+  const initMatch=expLookupRate(initDate,initYm,initOp);
+  const hasSavedBase=isEdit&&item.base_rate!=null&&Number(item.base_rate)>0;
+  const initBaseRate=isEdit
+    ? (initCur==="RMB"?1:(hasSavedBase?Number(item.base_rate):(item.rate||initMatch.baseRate)))
+    : (initCur==="RMB"?1:initMatch.baseRate);
+  const initSpread=isEdit
+    ? (initCur==="RMB"?0:(hasSavedBase?Number(item.spread||0):0))
+    : (initCur==="RMB"?0:initMatch.spread);
+  const initSpreadTxt=initSpread>0?`+${initSpread}`:String(initSpread);
   const initAmt=isEdit?String(item.amt??""):"";
   const initCard=isEdit?(item.card||""):"";
   const initNote=isEdit?(item.note||""):"";
@@ -334,8 +372,10 @@ function openExpenseEntryDrawer(item, prefill){
       </select>
       <label>原幣金額<span class="req">*</span></label>
       <input id="ef_amt" type="number" step="0.01" value="${esc(initAmt)}" placeholder="輸入金額">
-      <label id="ef_rate_lb">匯率</label>
-      <input id="ef_rate" class="ro" readonly type="number" step="0.0001" value="${esc(initRate)}" tabindex="-1">
+      <label id="ef_rate_lb">實際結算匯率</label>
+      <input id="ef_rate" class="ro" readonly type="number" step="0.0001" value="${esc(initBaseRate)}" tabindex="-1">
+      <label id="ef_spread_lb">匯差</label>
+      <input id="ef_spread" class="ro" readonly type="text" value="${esc(initSpreadTxt)}" tabindex="-1">
       <label id="ef_prev_lb">即時折算</label>
       <div class="eq" id="ef_preview" style="margin:0">—</div>
       <label id="ef_card_lb">信用卡</label>
@@ -354,6 +394,9 @@ function openExpenseEntryDrawer(item, prefill){
     "統一寫入 PostgreSQL「17 雜支帳本」，即時重算營運商月帳",
     html,
     async ()=>{
+      const efBase=cat==="預支"?1:Number(document.getElementById("ef_rate").value||0);
+      const efSp=cat==="預支"?0:Number(document.getElementById("ef_spread")?.value||0);
+      const efEff=(cat==="預支"||document.getElementById("ef_cur").value==="RMB")?1:Math.round((efBase+efSp)*10000)/10000;
       const rec={
         cat,
         op:document.getElementById("ef_op").value.trim(),
@@ -362,7 +405,9 @@ function openExpenseEntryDrawer(item, prefill){
         sub:document.getElementById("ef_sub").value.trim(),
         cur:cat==="預支"?"RMB":document.getElementById("ef_cur").value,
         amt:document.getElementById("ef_amt").value.trim(),
-        rate:cat==="預支"?"1":document.getElementById("ef_rate").value.trim(),
+        rate:String(efEff),
+        base_rate:cat==="預支"?"":(document.getElementById("ef_cur").value==="TW"?String(efBase):""),
+        spread:cat==="預支"?"":(document.getElementById("ef_cur").value==="TW"?String(efSp):""),
         card:cat==="預支"?"":document.getElementById("ef_card").value,
         note:document.getElementById("ef_note").value.trim(),
         code:isEdit?(item.code||""):""
@@ -388,43 +433,65 @@ function openExpenseEntryDrawer(item, prefill){
   );
 
   const curEl=document.getElementById("ef_cur"), amtEl=document.getElementById("ef_amt"),
-        rateEl=document.getElementById("ef_rate"), ymEl=document.getElementById("ef_ym"),
-        dateEl=document.getElementById("ef_date"),
+        rateEl=document.getElementById("ef_rate"), spEl=document.getElementById("ef_spread"),
+        ymEl=document.getElementById("ef_ym"),
+        dateEl=document.getElementById("ef_date"), opEl=document.getElementById("ef_op"),
         subEl=document.getElementById("ef_sub"), cardEl=document.getElementById("ef_card"),
         prevEl=document.getElementById("ef_preview");
-  let lastRateSrc=initCur==="TW"?initMatch.src:"";
+  let lastRateSrc=initCur==="TW"?(isEdit?(hasSavedBase?`實際結算匯率 ${initBaseRate} ${initSpreadTxt} 匯差`:"已存匯率快照"):initMatch.baseSrc):"";
+  let lastHasRule=isEdit?hasSavedBase:initMatch.hasRule;
+
+  const fmtSpTxt=(v)=>{
+    const n=Number(v||0);
+    return n>0?`+${n}`:String(n);
+  };
 
   const applyPeriodRate=(forceReplace=true)=>{
     if(curEl.value!=="TW")return;
-    const m=expLookupRate(dateEl.value,ymEl.value);
+    const m=expLookupRate(dateEl.value,ymEl.value,opEl.value);
     if(forceReplace||!Number(rateEl.value)||Number(rateEl.value)===1){
-      rateEl.value=String(m.rate);
-      lastRateSrc=m.src;
+      rateEl.value=String(m.baseRate);
+      if(spEl)spEl.value=fmtSpTxt(m.spread);
+      lastRateSrc=m.baseSrc;
+      lastHasRule=m.hasRule;
     }
     updatePrev();
   };
 
   const updatePrev=()=>{
-    const c=curEl.value, a=Number(amtEl.value||0), rt=Number(rateEl.value||0);
-    const srcTag=(c==="TW"&&lastRateSrc)?` <span style="font-size:11.5px;color:var(--ink3)">（${esc(lastRateSrc)}）</span>`:"";
-    if(!a){prevEl.innerHTML=`<span style="color:var(--ink3)">輸入金額後自動試算</span>${srcTag}`;return;}
+    const c=curEl.value, a=Number(amtEl.value||0);
+    const baseRt=Number(rateEl.value||0);
+    const sp=Number(spEl?.value||0);
+    const effRt=Math.round((baseRt+sp)*10000)/10000;
+    const spNote=lastHasRule?`匯差 ${fmtSpTxt(sp)}`:"匯差 0（未設定）";
+    const srcTag=(c==="TW"&&lastRateSrc)?` <span style="font-size:11.5px;color:var(--ink3)">（${esc(lastRateSrc)} · ${esc(spNote)}）</span>`:"";
+    if(!a){
+      if(c==="TW"&&baseRt>0){
+        const formula=sp!==0?`${baseRt} ${fmtSpTxt(sp)} = ${effRt}`:String(effRt);
+        prevEl.innerHTML=`<span style="color:var(--ink3)">真實結算匯率 <b>${formula}</b> · 輸入金額後自動試算</span>${srcTag}`;
+      }else{
+        prevEl.innerHTML=`<span style="color:var(--ink3)">輸入金額後自動試算</span>${srcTag}`;
+      }
+      return;
+    }
     if(c==="RMB"){
       prevEl.innerHTML=`<span>RMB <b>${expFmt(a)}</b></span><span class="op">→</span><span class="res ok">折合 RMB ${expFmt(a)}</span>`;
-    }else if(rt>0){
-      const eq=Math.round((a/rt)*100)/100;
-      prevEl.innerHTML=`<span>TWD <b>${expFmt(a)}</b></span><span class="op">÷</span><span>${rt}</span><span class="op">=</span><span class="res ok">折合 RMB ${expFmt(eq)}</span>${srcTag}`;
+    }else if(effRt>0){
+      const eq=Math.round((a/effRt)*100)/100;
+      const rtTxt=sp!==0?`(${baseRt} ${fmtSpTxt(sp)} = <b>${effRt}</b>)`:`<b>${effRt}</b>`;
+      prevEl.innerHTML=`<span>TWD <b>${expFmt(a)}</b></span><span class="op">÷</span><span>${rtTxt}</span><span class="op">=</span><span class="res ok">折合 RMB ${expFmt(eq)}</span>${srcTag}`;
     }else{
-      prevEl.innerHTML='<span class="res bad">請輸入大於 0 的匯率</span>';
+      prevEl.innerHTML='<span class="res bad">真實結算匯率須大於 0</span>';
     }
   };
   const syncCatUI=(autoDefaults)=>{
     document.querySelectorAll("#ef_cats [data-ef-cat]").forEach(b=>b.classList.toggle("on",b.dataset.efCat===cat));
     const isAdv=cat==="預支";
-    ["ef_cur_lb","ef_cur","ef_rate_lb","ef_rate","ef_card_lb","ef_card"].forEach(id=>{
+    ["ef_cur_lb","ef_cur","ef_rate_lb","ef_rate","ef_spread_lb","ef_spread","ef_card_lb","ef_card"].forEach(id=>{
       const el=document.getElementById(id); if(el)el.style.display=isAdv?"none":"";
     });
     if(isAdv){
-      curEl.value="RMB"; rateEl.value="1"; cardEl.value=""; lastRateSrc="";
+      curEl.value="RMB"; rateEl.value="1"; if(spEl)spEl.value="0"; cardEl.value=""; lastRateSrc="";
       if(autoDefaults)subEl.value="預支";
     }else if(autoDefaults){
       if(cat==="廣告充值"){
@@ -433,7 +500,7 @@ function openExpenseEntryDrawer(item, prefill){
         applyPeriodRate(true);
       }else{
         subEl.value="其他雜項"; curEl.value="RMB"; lastRateSrc="";
-        rateEl.value="1"; rateEl.readOnly=true; rateEl.classList.add("ro");
+        rateEl.value="1"; if(spEl)spEl.value="0"; rateEl.readOnly=true; rateEl.classList.add("ro");
       }
     }else{
       rateEl.readOnly=true; rateEl.classList.add("ro");
@@ -443,7 +510,7 @@ function openExpenseEntryDrawer(item, prefill){
   document.querySelectorAll("#ef_cats [data-ef-cat]").forEach(b=>b.onclick=()=>{cat=b.dataset.efCat;syncCatUI(true);});
   curEl.onchange=()=>{
     rateEl.readOnly=true;rateEl.classList.add("ro");
-    if(curEl.value==="RMB"){rateEl.value="1";lastRateSrc="";updatePrev();}
+    if(curEl.value==="RMB"){rateEl.value="1";if(spEl)spEl.value="0";lastRateSrc="";updatePrev();}
     else{
       applyPeriodRate(true);
     }
@@ -454,6 +521,7 @@ function openExpenseEntryDrawer(item, prefill){
     }
     applyPeriodRate(true);
   };
+  opEl.onchange=()=>applyPeriodRate(true);
   amtEl.oninput=updatePrev;
   syncCatUI(false);
   const delBtn=document.getElementById("ef_del");

@@ -373,3 +373,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_ledger_time ON audit_logs (ledger_code, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_ledger_tbl_ym ON audit_logs (ledger_code, table_name, ym_key);
 CREATE INDEX IF NOT EXISTS idx_audit_ledger_action ON audit_logs (ledger_code, action);
+
+-- ==================== 營運商匯差歷史規則 ====================
+
+CREATE TABLE IF NOT EXISTS t_operator_rate_spread (
+    record_id      TEXT PRIMARY KEY,
+    ledger_code    TEXT NOT NULL,
+    op_name        TEXT NOT NULL,
+    effective_from DATE NOT NULL,
+    effective_to   DATE,
+    spread         NUMERIC(12,6) NOT NULL DEFAULT 0,
+    note           TEXT NOT NULL DEFAULT '',
+    updated_by     TEXT NOT NULL DEFAULT '管理者',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_op_spread_ledger_op ON t_operator_rate_spread (ledger_code, op_name, effective_from DESC);

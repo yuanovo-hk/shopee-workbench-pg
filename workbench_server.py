@@ -47,6 +47,7 @@ from wb_reports import (
     fetch_withdraw_detail, fetch_withdraw_avail, fetch_expenses, query_tax, _roc_to_iso,
     fetch_wallet_withdraw_candidates, convert_wallet_to_withdraw, fetch_fund_alerts,
     fetch_rates, fetch_taishin_cny_rate,
+    fetch_operator_spreads, recalc_expense_rates,
 )
 
 
@@ -427,6 +428,15 @@ def _build_exp_fields(rec, mode="create"):
     }
     if code:
         fields["編號"] = code
+    if cur == "TW":
+        if rec.get("base_rate") not in (None, ""):
+            bv = parse_num(rec.get("base_rate"), default=None)
+            if bv is not None and float(bv) > 0:
+                fields["基準匯率"] = round(float(bv), 4)
+        if rec.get("spread") not in (None, ""):
+            sv = parse_num(rec.get("spread"), default=None)
+            if sv is not None:
+                fields["營運商匯差"] = round(float(sv), 6)
     if card:
         fields["信用卡"] = card
     elif mode == "update":
@@ -562,7 +572,7 @@ def rate_create(rec):
         fields["記錄號碼"] = str(max_no + 1)
         res = lark_write(_T("T_RATE"), fields, mode="create")
         if res.get("ok"):
-            _cache_clear("rates", "batch", "expenses")
+            _cache_clear("rates", "op_spreads", "batch", "expenses")
             rids = (res.get("data") or {}).get("record_id_list") or [""]
             return {"ok": True, "record_id": rids[0] if rids else "", "no": fields["記錄號碼"], "fields": fields}
         return api_err(res.get("error") or "寫入失敗", "ERR_INTERNAL")
@@ -577,7 +587,7 @@ def rate_update(record_id, rec):
             return api_err(err, "ERR_BAD_REQUEST")
         res = lark_write(_T("T_RATE"), fields, mode="update", record_id=record_id)
         if res.get("ok"):
-            _cache_clear("rates", "batch", "expenses")
+            _cache_clear("rates", "op_spreads", "batch", "expenses")
             return {"ok": True, "record_id": record_id, "fields": fields}
         return api_err(res.get("error") or "更新失敗", "ERR_INTERNAL")
 
@@ -587,7 +597,7 @@ def rate_delete(record_id):
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
     res = lark_delete(_T("T_RATE"), [record_id])
     if res.get("ok"):
-        _cache_clear("rates", "batch", "expenses")
+        _cache_clear("rates", "op_spreads", "batch", "expenses")
         return {"ok": True, "record_id": record_id}
     return api_err(res.get("error") or "刪除失敗", "ERR_INTERNAL")
 
@@ -1915,6 +1925,8 @@ class H(BaseHTTPRequestHandler):
                 self._send(fetch_expenses(force))
             elif p == "/api/rates":
                 self._send(fetch_rates(force))
+            elif p == "/api/rates/spreads":
+                self._send(fetch_operator_spreads(force))
             elif p == "/api/rates/taishin-live":
                 res = fetch_taishin_cny_rate()
                 self._send(res, 200 if res.get("ok") else 502)
@@ -2301,6 +2313,82 @@ class H(BaseHTTPRequestHandler):
 
             elif p == "/api/rates/delete":
                 res = rate_delete((body or {}).get("record_id") or "")
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/rates/spreads/create":
+                b = body or {}
+                rec = b.get("record") or b
+                try:
+                    res = DB.create_operator_spread(
+                        _B(),
+                        op_name=rec.get("op_name") or rec.get("op") or "",
+                        effective_from=rec.get("effective_from") or "",
+                        effective_to=rec.get("effective_to") or "",
+                        spread=rec.get("spread", 0),
+                        note=rec.get("note") or "",
+                        operator=rec.get("operator") or "管理者",
+                        auto_close_prev=bool(rec.get("auto_close_prev", True)),
+                    )
+                    _cache_clear("op_spreads", "rates", "batch", "expenses")
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/rates/spreads/update":
+                b = body or {}
+                rec = b.get("record") or b
+                try:
+                    res = DB.update_operator_spread(
+                        _B(),
+                        record_id=b.get("record_id") or rec.get("record_id") or "",
+                        op_name=rec.get("op_name") or rec.get("op") or "",
+                        effective_from=rec.get("effective_from") or "",
+                        effective_to=rec.get("effective_to") or "",
+                        spread=rec.get("spread", 0),
+                        note=rec.get("note") or "",
+                        operator=rec.get("operator") or "管理者",
+                    )
+                    _cache_clear("op_spreads", "rates", "batch", "expenses")
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/rates/spreads/delete":
+                b = body or {}
+                try:
+                    res = DB.delete_operator_spread(
+                        _B(),
+                        record_id=b.get("record_id") or "",
+                        operator=b.get("operator") or "管理者",
+                    )
+                    _cache_clear("op_spreads", "rates", "batch", "expenses")
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/rates/spreads/recalc-preview":
+                b = body or {}
+                res = recalc_expense_rates(
+                    op=b.get("op") or "",
+                    ym_from=b.get("ym_from") or "",
+                    ym_to=b.get("ym_to") or "",
+                    apply=False,
+                    operator=b.get("operator") or "管理者",
+                )
+                self._send(res, 200 if res.get("ok") else 400)
+
+            elif p == "/api/rates/spreads/recalc-apply":
+                b = body or {}
+                if not b.get("confirm"):
+                    self._send(api_err("執行回溯修正需明確確認（confirm=true）", "ERR_BAD_REQUEST"), 400)
+                    return
+                res = recalc_expense_rates(
+                    op=b.get("op") or "",
+                    ym_from=b.get("ym_from") or "",
+                    ym_to=b.get("ym_to") or "",
+                    apply=True,
+                    operator=b.get("operator") or "管理者",
+                )
                 self._send(res, 200 if res.get("ok") else 400)
 
             else:

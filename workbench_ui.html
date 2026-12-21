@@ -1249,7 +1249,7 @@
     <div class="top">
       <div>
         <h1>匯率參數</h1>
-        <p>管理各結算時段的台幣／人民幣匯率（採用台新銀行現金賣出價）；新增或修改後即時連動「批次提領」與「雜支帳本」結算換算。</p>
+        <p>管理各結算時段的實際結算匯率（台新銀行現金賣出價）與各營運商專屬固定加點匯差；真實結算匯率即時連動「批次提領」與「雜支帳本」換算。</p>
       </div>
       <div class="sp">
         <span class="chip" id="rateCount">—</span>
@@ -1258,35 +1258,66 @@
       </div>
     </div>
 
-    <div class="kpis kbx" id="rateKpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
-
-    <div class="card">
-      <div class="filters">
-        <select id="rateYm"><option value="">全部結算年月</option></select>
-        <input id="rateQ" placeholder="搜尋日期／備註／記錄號碼" style="width:220px">
-        <button type="button" class="reset" id="rateReset">清除篩選</button>
-        <span class="found" id="rateFound"></span>
-      </div>
-      <div class="tw"><table>
-        <thead><tr>
-          <th>記錄號碼</th><th>結算年月</th><th>起算日</th><th>結算日</th>
-          <th class="num">即期牌告匯率</th><th class="num">實際結算匯率</th><th>備註</th><th>更新時間</th><th>操作</th>
-        </tr></thead>
-        <tbody id="tbRate"></tbody>
-      </table></div>
-      <div class="empty" id="emRate" style="display:none">沒有符合條件的匯率紀錄</div>
-      <div class="filters" id="ratePager" style="border-top:1px solid var(--line2)">
-        <button type="button" class="btn" id="ratePrev">← 上一頁</button>
-        <span class="found" id="ratePage" style="margin-left:0">第 1 頁</span>
-        <button type="button" class="btn" id="rateNext">下一頁 →</button>
-        <span class="fl">每頁</span>
-        <select id="rateSize">
-          <option value="20" selected>20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
-        </select>
-        <span class="found" id="rateRange"></span>
-      </div>
+    <div class="gov-tabs" id="rateTabs">
+      <button type="button" class="gov-tab on" data-rtab="base">📊 實際結算匯率（公用）</button>
+      <button type="button" class="gov-tab" data-rtab="spread">⚖ 營運商匯差（固定加點）</button>
     </div>
-    <div class="hint">資料來自 PostgreSQL「匯率參數」。可點右上角「⚡ 抓取台新銀行即時匯率」自動帶入台新銀行人民幣（CNY）現金賣出價；「批次提領」與「雜支帳本」預設會自動採用該月份最新一筆非 0 的「實際結算匯率」。</div>
+
+    <div id="ratePaneBase">
+      <div class="kpis kbx" id="rateKpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
+
+      <div class="card">
+        <div class="filters">
+          <select id="rateYm"><option value="">全部結算年月</option></select>
+          <input id="rateQ" placeholder="搜尋日期／備註／記錄號碼" style="width:220px">
+          <button type="button" class="reset" id="rateReset">清除篩選</button>
+          <span class="found" id="rateFound"></span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>記錄號碼</th><th>結算年月</th><th>起算日</th><th>結算日</th>
+            <th class="num">即期牌告匯率</th><th class="num">實際結算匯率</th><th>備註</th><th>更新時間</th><th>操作</th>
+          </tr></thead>
+          <tbody id="tbRate"></tbody>
+        </table></div>
+        <div class="empty" id="emRate" style="display:none">沒有符合條件的匯率紀錄</div>
+        <div class="filters" id="ratePager" style="border-top:1px solid var(--line2)">
+          <button type="button" class="btn" id="ratePrev">← 上一頁</button>
+          <span class="found" id="ratePage" style="margin-left:0">第 1 頁</span>
+          <button type="button" class="btn" id="rateNext">下一頁 →</button>
+          <span class="fl">每頁</span>
+          <select id="rateSize">
+            <option value="20" selected>20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
+          </select>
+          <span class="found" id="rateRange"></span>
+        </div>
+      </div>
+      <div class="hint">資料來自 PostgreSQL「匯率參數」。可點右上角「⚡ 抓取台新銀行即時匯率」自動帶入台新銀行人民幣（CNY）現金賣出價；真實結算匯率 = 實際結算匯率 + 該營運商於對應日期生效的固定加點匯差。</div>
+    </div>
+
+    <div id="ratePaneSpread" style="display:none">
+      <div class="kpis kbx" id="spreadKpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
+
+      <div class="card">
+        <div class="filters">
+          <input id="spreadQ" placeholder="搜尋營運商名稱／備註" style="width:220px">
+          <button type="button" class="btn" id="spreadAllHistBtn">📋 全部歷史紀錄</button>
+          <button type="button" class="btn" id="spreadRecalcBtn">🔄 試算並回溯修正歷史雜支</button>
+          <button type="button" class="btn pri" id="spreadAddBtn">＋ 新增匯差規則</button>
+          <span class="found" id="spreadFound"></span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>營運商</th><th>來源</th><th class="num">實際結算匯率</th>
+            <th class="num">匯差（加點）</th><th class="num">真實結算匯率</th>
+            <th>生效區間</th><th>備註</th><th>操作</th>
+          </tr></thead>
+          <tbody id="tbSpreadOv"></tbody>
+        </table></div>
+        <div class="empty" id="emSpreadOv" style="display:none">目前沒有符合條件的營運商</div>
+      </div>
+      <div class="hint">真實結算匯率 = 實際結算匯率 + 營運商固定加點匯差（支援正負數，如 +0.03 或 -0.01）。新增規則且未填迄日時，系統會自動把該營運商原先「至今有效」的舊規則迄日補成新起日的前一天，確保歷史月份不受調價影響。點各營運商的「歷史」或上方「📋 全部歷史紀錄」可在抽屜中檢視／編輯／刪除歷史異動；雜支帳本歷史台幣（TW）紀錄可點「🔄 試算並回溯修正歷史雜支」批次更新（已關帳月份會自動跳過保護）。</div>
+    </div>
   </section>
 
   <!-- ============ 系統設定（月度關帳鎖定・操作稽核紀錄・資料庫一鍵備份・檢查更新） ============ -->
