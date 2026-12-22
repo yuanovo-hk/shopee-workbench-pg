@@ -31,7 +31,7 @@ from wb_core import (
 from wb_cache import (
     _cache, _cache_lock, _upload_lock,
     CACHE_TTL, CACHE_MAX_ENTRIES,
-    _cache_boot, _cache_get, _cache_put, _cache_clear, switch_cache_base,
+    _cache_boot, _cache_get, _cache_put, _cache_clear,
 )
 from wb_reports import (
     _page_records, _shop_map, fetch_settlements, fetch_tables, fetch_dimensions,
@@ -44,7 +44,7 @@ from wb_reports import (
     _list_rows, _detail_rows, _income_rows,
     _wallet_checks, _income_checks,
     fetch_wallet_list, fetch_wallet_detail, fetch_income_list, fetch_income_report,
-    fetch_withdraw_detail, fetch_withdraw_avail, fetch_expenses, query_tax, _roc_to_iso,
+    fetch_withdraw_detail, fetch_withdraw_avail, fetch_expenses, fetch_expense_subitems, query_tax, _roc_to_iso,
     fetch_wallet_withdraw_candidates, convert_wallet_to_withdraw, fetch_fund_alerts,
     fetch_rates, fetch_taishin_cny_rate,
     fetch_operator_spreads, recalc_expense_rates,
@@ -59,8 +59,8 @@ def _T(key):
     return C.tbl(key)
 
 
-# ---------- 寫入 Lark ----------
-# 前端用語 → Lark 實際欄位名
+# ---------- 寫入 PostgreSQL ----------
+# 前端用語 → 資料表實際欄位名
 FIELD_MAP = {
     "company": {"id": "公司編號", "name": "名稱：公司／自然人",
                 "type": "公司類別", "tax": "統一編號／身分證字號",
@@ -146,8 +146,8 @@ def map_fields(key, payload, mode="create"):
     return conv(payload)
 
 
-def lark_write(table, payload, mode="create", record_id=None):
-    """直接寫入 PostgreSQL（沿用原函式名以最小化改動）。"""
+def pg_write(table, payload, mode="create", record_id=None):
+    """直接寫入本地 PostgreSQL 業務資料表。"""
     try:
         tname = _T(table)
         if mode == "create":
@@ -164,14 +164,16 @@ def lark_write(table, payload, mode="create", record_id=None):
             mapping = {rid: payload}
         DB.batch_update(_B(), tname, mapping)
         return {"ok": True, "data": {"updated": len(mapping)}, "error": ""}
+    except DB.MultipleLedgersError:
+        raise
     except DB.MonthLockedError as e:
         return {"ok": False, "error": str(e), "code": "ERR_MONTH_LOCKED"}
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
 
-def lark_delete(table_id, record_ids):
-    """從 PostgreSQL 刪除指定 record_id。"""
+def pg_delete(table_id, record_ids):
+    """從本地 PostgreSQL 刪除指定 record_id。"""
     if isinstance(record_ids, str):
         ids = [record_ids] if record_ids else []
     else:
@@ -181,6 +183,8 @@ def lark_delete(table_id, record_ids):
     try:
         n = DB.batch_delete(_B(), _T(table_id), ids)
         return {"ok": True, "data": {"deleted": n}, "error": ""}
+    except DB.MultipleLedgersError:
+        raise
     except DB.MonthLockedError as e:
         return api_err(str(e), "ERR_MONTH_LOCKED")
     except Exception as e:
@@ -202,12 +206,13 @@ def _norm_wd_date(s):
 
 def _next_wd_id():
     """取得下一個 WD-{N} 識別碼（優先讀 withdraw 快取，未命中時掃表）。"""
+    b = _B()
     max_no = 0
     cached = _cache_get("withdraw")
     if isinstance(cached, dict) and cached.get("ok"):
         max_no = int(cached.get("max_no") or 0)
     else:
-        for r in V.all_records(_B(), _T("T_WD"), 200, 100000, 1):
+        for r in V.all_records(b, _T("T_WD"), 200, 100000, 1):
             wid = V.s(r.get("提領識別碼"))
             m = re.match(r"^WD-(\d+)$", wid)
             if m:
@@ -216,7 +221,7 @@ def _next_wd_id():
 
 
 def _build_wd_fields(rec, mode="create"):
-    """驗證並組裝「提領明細」Lark 寫入欄位。"""
+    """驗證並組裝「提領明細」PostgreSQL 寫入欄位。"""
     if not isinstance(rec, dict):
         return None, "格式錯誤，缺少 record 物件"
     acct = str(rec.get("acct") or "").strip()
@@ -278,6 +283,8 @@ def _build_wd_fields(rec, mode="create"):
         srid = _shop_map().get(acct)
         if srid:
             fields["關聯：賣場"] = [srid]
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         pass
     return fields, None
@@ -310,7 +317,7 @@ def _check_wd_limit(fields, force_over=False, exclude_rid=""):
 
 
 def withdraw_create(rec, force_over=False):
-    """新增一筆「提領明細」並寫回 Lark Base。"""
+    """新增一筆「提領明細」並寫回 PostgreSQL。"""
     with _wd_lock:
         fields, err = _build_wd_fields(rec, "create")
         if err:
@@ -321,9 +328,11 @@ def withdraw_create(rec, force_over=False):
         if not fields.get("提領識別碼"):
             try:
                 fields["提領識別碼"] = _next_wd_id()
+            except DB.MultipleLedgersError:
+                raise
             except Exception as e:
                 return api_err(f"產生提領識別碼失敗：{e}", "ERR_INTERNAL")
-        res = lark_write(_T("T_WD"), fields, mode="create")
+        res = pg_write(_T("T_WD"), fields, mode="create")
         if res.get("ok"):
             _cache_clear("withdraw", "batch")
             rids = (res.get("data") or {}).get("record_id_list") or [""]
@@ -333,7 +342,7 @@ def withdraw_create(rec, force_over=False):
 
 
 def withdraw_update(record_id, rec, force_over=False):
-    """修改一筆「提領明細」並寫回 Lark Base。"""
+    """修改一筆「提領明細」並寫回 PostgreSQL。"""
     if not record_id:
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
     with _wd_lock:
@@ -343,7 +352,7 @@ def withdraw_update(record_id, rec, force_over=False):
         lim_err = _check_wd_limit(fields, force_over=bool(force_over), exclude_rid=record_id)
         if lim_err:
             return api_err(lim_err, "ERR_OVER_LIMIT")
-        res = lark_write(_T("T_WD"), fields, mode="update", record_id=record_id)
+        res = pg_write(_T("T_WD"), fields, mode="update", record_id=record_id)
         if res.get("ok"):
             _cache_clear("withdraw", "batch")
             return {"ok": True, "record_id": record_id, "fields": fields}
@@ -354,7 +363,7 @@ def withdraw_delete(record_id):
     """刪除一筆「提領明細」。"""
     if not record_id:
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
-    res = lark_delete(_T("T_WD"), [record_id])
+    res = pg_delete(_T("T_WD"), [record_id])
     if res.get("ok"):
         _cache_clear("withdraw", "batch")
         return {"ok": True, "record_id": record_id}
@@ -365,10 +374,11 @@ def withdraw_delete(record_id):
 _exp_lock = threading.Lock()
 
 
-def _build_exp_fields(rec, mode="create"):
-    """驗證並組裝單一統一表「17 雜支帳本」寫入欄位。"""
+def _build_exp_fields(rec, mode="create", ledger=""):
+    """驗證並組裝單一統一表「17 雜支帳本」寫入欄位（細項分類由原子交易方法加鎖驗證）。"""
     if not isinstance(rec, dict):
         return None, "格式錯誤"
+    ledger = (ledger or "").strip() or _B()
     op = str(rec.get("op") or "").strip()
     if not op:
         return None, "營運商必填"
@@ -382,9 +392,10 @@ def _build_exp_fields(rec, mode="create"):
     cat = str(rec.get("cat") or "雜支").strip()
     if cat not in ("雜支", "廣告充值", "預支"):
         cat = "雜支"
-    sub = str(rec.get("sub") or "").strip() or (
-        "預支" if cat == "預支" else ("信用卡廣告充值" if cat == "廣告充值" else "其他雜項")
-    )
+
+    if "sub" in rec and rec.get("sub") is not None and not isinstance(rec.get("sub"), str):
+        return None, "細項分類格式錯誤"
+
     try:
         amt = round(float(str(rec.get("amt") or "").replace(",", "").strip()), 2)
     except ValueError:
@@ -418,7 +429,6 @@ def _build_exp_fields(rec, mode="create"):
         "營運商": op,
         "費用類別": cat,
         "日期": dt,
-        "細項分類": sub,
         "幣別": cur,
         "原幣金額": amt,
         "匯率": rate,
@@ -444,55 +454,83 @@ def _build_exp_fields(rec, mode="create"):
 
     if mode == "create":
         try:
-            pers = V.all_records(_B(), _T("person"), 200, 2000, 1)
+            # 顯式使用不可變的 ledger，絕不再次讀取全域 _B()
+            pers = V.all_records(ledger, _T("person"), 200, 2000, 1)
             prid = next((p["record_id"] for p in pers if V.s(p.get("名稱")).strip() == op), "")
             if prid:
                 fields["關聯：營運商"] = [prid]
+        except DB.MultipleLedgersError:
+            raise
         except Exception:
             pass
     return fields, None
 
 
 def expense_create(rec):
-    """新增一筆「17 雜支帳本」紀錄（雜支／廣告充值／預支統一寫入）。"""
-    with _exp_lock:
-        fields, err = _build_exp_fields(rec, mode="create")
-        if err:
-            return api_err(err, "ERR_BAD_REQUEST")
-        res = lark_write(_T("T_EXP"), fields, mode="create")
-        if not res.get("ok"):
-            return api_err(res.get("error") or "寫入失敗", "ERR_INTERNAL")
-        _cache_clear("expenses")
-        rids = (res.get("data") or {}).get("record_id_list") or [""]
-        return {"ok": True, "code": fields.get("編號", ""),
-                "record_id": rids[0] if rids else "", "fields": fields}
+    """新增一筆「17 雜支帳本」紀錄（單帳套＋同交易列鎖驗證細項分類）。"""
+    target_ledger = _B()
+    fields, err = _build_exp_fields(rec, mode="create", ledger=target_ledger)
+    if err:
+        return api_err(err, "ERR_BAD_REQUEST")
+    raw_sub = rec.get("sub") if isinstance(rec, dict) else None
+    try:
+        rid, saved_fields = DB.create_expense_record_validated(target_ledger, fields, raw_sub=raw_sub)
+    except ValueError as e:
+        return api_err(str(e), "ERR_BAD_REQUEST")
+    except DB.MonthLockedError as e:
+        return api_err(str(e), "ERR_MONTH_LOCKED")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _cache_clear("expenses", "expense_subitems")
+    return {"ok": True, "code": saved_fields.get("編號", ""),
+            "record_id": rid, "fields": saved_fields}
 
 
 def expense_update(record_id, rec):
-    """更新一筆「17 雜支帳本」紀錄。"""
+    """更新一筆「17 雜支帳本」紀錄（單帳套＋同交易列鎖保留原歷史分類或驗證新啟用分類）。"""
     if not record_id:
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
-    with _exp_lock:
-        fields, err = _build_exp_fields(rec, mode="update")
-        if err:
-            return api_err(err, "ERR_BAD_REQUEST")
-        res = lark_write(_T("T_EXP"), fields, mode="update", record_id=record_id)
-        if not res.get("ok"):
-            return api_err(res.get("error") or "更新失敗", "ERR_INTERNAL")
-        _cache_clear("expenses")
-        return {"ok": True, "record_id": record_id, "fields": fields}
+    target_ledger = _B()
+    fields, err = _build_exp_fields(rec, mode="update", ledger=target_ledger)
+    if err:
+        return api_err(err, "ERR_BAD_REQUEST")
+    sub_provided = isinstance(rec, dict) and ("sub" in rec)
+    raw_sub = rec.get("sub") if sub_provided else None
+    try:
+        saved_fields = DB.update_expense_record_validated(
+            target_ledger, record_id, fields, raw_sub=raw_sub, sub_provided=sub_provided
+        )
+    except LookupError as e:
+        return api_err(str(e), "ERR_NOT_FOUND")
+    except ValueError as e:
+        return api_err(str(e), "ERR_BAD_REQUEST")
+    except DB.MonthLockedError as e:
+        return api_err(str(e), "ERR_MONTH_LOCKED")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _cache_clear("expenses", "expense_subitems")
+    return {"ok": True, "record_id": record_id, "fields": saved_fields}
 
 
 def expense_delete(record_id):
-    """刪除一筆「17 雜支帳本」紀錄。"""
+    """刪除一筆「17 雜支帳本」紀錄（單帳套）。"""
     if not record_id:
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
-    with _exp_lock:
-        res = lark_delete(_T("T_EXP"), [record_id])
-        if not res.get("ok"):
-            return api_err(res.get("error") or "刪除失敗", "ERR_INTERNAL")
-        _cache_clear("expenses")
-        return {"ok": True, "record_id": record_id}
+    target_ledger = _B()
+    try:
+        DB.batch_delete(target_ledger, _T("T_EXP"), [record_id])
+    except DB.MonthLockedError as e:
+        return api_err(str(e), "ERR_MONTH_LOCKED")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _cache_clear("expenses", "expense_subitems")
+    return {"ok": True, "record_id": record_id}
 
 
 # ---------- 匯率參數 CRUD（匯率參數表：t_rate） ----------
@@ -570,7 +608,7 @@ def rate_create(rec):
         cur = fetch_rates(force=True)
         max_no = int(cur.get("max_no") or 0) if cur.get("ok") else 0
         fields["記錄號碼"] = str(max_no + 1)
-        res = lark_write(_T("T_RATE"), fields, mode="create")
+        res = pg_write(_T("T_RATE"), fields, mode="create")
         if res.get("ok"):
             _cache_clear("rates", "op_spreads", "batch", "expenses")
             rids = (res.get("data") or {}).get("record_id_list") or [""]
@@ -585,7 +623,7 @@ def rate_update(record_id, rec):
         fields, err = _build_rate_fields(rec, "update")
         if err:
             return api_err(err, "ERR_BAD_REQUEST")
-        res = lark_write(_T("T_RATE"), fields, mode="update", record_id=record_id)
+        res = pg_write(_T("T_RATE"), fields, mode="update", record_id=record_id)
         if res.get("ok"):
             _cache_clear("rates", "op_spreads", "batch", "expenses")
             return {"ok": True, "record_id": record_id, "fields": fields}
@@ -595,7 +633,7 @@ def rate_update(record_id, rec):
 def rate_delete(record_id):
     if not record_id:
         return api_err("缺少 record_id", "ERR_BAD_REQUEST")
-    res = lark_delete(_T("T_RATE"), [record_id])
+    res = pg_delete(_T("T_RATE"), [record_id])
     if res.get("ok"):
         _cache_clear("rates", "op_spreads", "batch", "expenses")
         return {"ok": True, "record_id": record_id}
@@ -617,7 +655,7 @@ def run_pdf_tool(profile_name, paths, dry_run=True):
 # ---------- 對帳單：通用座標引擎解析 + 自行寫入 ----------
 # 2026-12-08 改版：不再走 pdf2base 子行程。
 #   舊流程：settlement_precheck（pdfcore 全頁掃描約 2.6 秒/份）→ pdf2base 兩個 profile
-#          （各自再解析一次 + 讀 Lark 去重 + 寫入）→ 補主字段 → 檢核 → 附件
+#          （各自再解析一次 + 讀資料庫去重 + 寫入）→ 補主字段 → 檢核 → 附件
 #          ＝ 解析兩次、至少 4 次全表重讀。
 #   新流程：pdf_coord 座標式解析一次（約 0.006 秒/份）→ 寫入前驗證 → 一次讀既有資料
 #          → 寫彙總 + 明細（明細直接帶 link）→ 讀回取公式檢核 → 附件。
@@ -651,6 +689,8 @@ def writable_fields(table_id):
             nm = f.get("field_name") or f.get("name")
             if nm and f.get("type") != "formula":
                 names.add(nm)
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         pass
     if names:
@@ -748,6 +788,8 @@ def settlement_ingest(paths):
             V.batch_update(b, t_stl, ups)
             primary_fill = {"ok": True, "fixed": len(ups),
                             "items": sorted(ups.values(), key=str)[:50]}
+        except DB.MultipleLedgersError:
+            raise
         except Exception as e:
             primary_fill = {"ok": False, "fixed": 0,
                             "error": str(e)[:200]}
@@ -782,6 +824,8 @@ def settlement_ingest(paths):
             new_sum_ids = V.batch_create(b, t_stl, sum_payload)
             for key, rid in zip(sum_keys, new_sum_ids):
                 key_rid[key] = rid
+        except DB.MultipleLedgersError:
+            raise
         except Exception as e:
             sum_err = str(e)[:250]
 
@@ -813,6 +857,8 @@ def settlement_ingest(paths):
     if det_payload:
         try:
             V.batch_create(b, t_std, det_payload)
+        except DB.MultipleLedgersError:
+            raise
         except Exception as e:
             det_err = str(e)[:250]
 
@@ -827,9 +873,11 @@ def settlement_ingest(paths):
 
     # ⑥ 讀回本批彙總（一次讀取同時供給複驗與附件歸檔）
     # 2026-12-10 處置定案：一律不刪。格式不合格的檔案已在寫入前擋掉，
-    # 這裡只做複驗與標記（Lark 端 檢核結果 = 待確認），保留可追溯性。
+    # 這裡只做複驗與標記（資料庫端 檢核結果 = 待確認），保留可追溯性。
     try:
         after_recs = V.all_records(b, t_stl)
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         after_recs = None
     checks = _settlement_check_summary(before_ids, purge_bad=False, recs=after_recs)
@@ -858,7 +906,7 @@ def _settlement_check_summary(before_ids, purge_bad=False, recs=None):
 
     兩層防線：
       1) field_validate.SETTLEMENT_RULES — 逐欄位格式，能指出哪一欄錯
-      2) 檢核1~4（Lark 公式欄位）— 金額勾稽，只能發現對不起來
+      2) 檢核1~4（資料庫公式欄位）— 金額勾稽，只能發現對不起來
     """
     import field_validate as FV
     b = _B()
@@ -866,6 +914,8 @@ def _settlement_check_summary(before_ids, purge_bad=False, recs=None):
     try:
         if recs is None:
             recs = V.all_records(b, t_stl)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:200]}
 
@@ -892,6 +942,8 @@ def _settlement_check_summary(before_ids, purge_bad=False, recs=None):
                 DB.batch_delete(b, t_stl, [r["record_id"]])
                 item["purged"] = True
                 purged.append(label)
+            except DB.MultipleLedgersError:
+                raise
             except Exception as e:
                 item["purge_error"] = str(e)[:120]
         items.append(item)
@@ -906,7 +958,7 @@ def _settlement_check_summary(before_ids, purge_bad=False, recs=None):
 
 # ---------- 附件上傳與寫入 ----------
 def open_with_excel(table_id, record_id, file_token, name):
-    """把 Lark 附件抓回本機，用系統預設程式（Excel）打開。
+    """從本機附件檔案庫取出原件，用系統預設程式（Excel）打開。
 
     複製到 open_cache/<token>/<原檔名>：同名不同版本不互相覆蓋，
     也不會在使用者正在編輯時被覆寫。僅允許安全文件／圖片副檔名。
@@ -947,6 +999,8 @@ def attach_file(table_id, record_id, field_name, path):
         return False, f"找不到檔案：{os.path.basename(path or '')}"
     try:
         return DB.save_attachment(_B(), _T(table_id), record_id, field_name, path, filename=_disp_name(path))
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return False, str(e)[:200]
 
@@ -964,6 +1018,8 @@ def attach_settlements(before_ids, recs=None):
     try:
         if recs is None:
             recs = V.all_records(b, t_stl)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:200],
                 "attached": 0, "skipped": 0, "failed": []}
@@ -990,10 +1046,11 @@ def attach_settlements(before_ids, recs=None):
 
 
 def fetch_attachment(table_id, record_id, file_token, name):
-    """從本地 storage/attachments 取得附件本體路徑。"""
+    """從本地 storage/attachments 取得當前單帳套之附件本體路徑（強制單帳套檢核與 ledger_code 限定）。"""
+    b = _B()
     if not file_token:
         return None
-    return DB.get_attachment_path(file_token)
+    return DB.get_attachment_path(file_token, ledger=b)
 
 
 
@@ -1004,7 +1061,7 @@ def xlsx_ingest(paths, commit=False):
       - 類型辨識：inbox_scan.scan_xlsx（已能認 Transaction Report / Summary）
       - 錢包解析：v3_build_wallet_report.parse / collect（照蝦皮原始 9 欄）
       - 進帳解析：v3_import_income.parse / collect（Summary 明細欄位）
-      - 來源檔案：commit 後 attach_file 存成 Lark 附件（給「開啟」用）
+      - 來源檔案：commit 後 attach_file 存成本機資料庫附件（給「開啟」用）
 
     preview 與 commit 走同一套 collect，保證「看到的」等於「寫入的」。
     commit 後清空全部快取（清單與明細都要失效）。
@@ -1121,11 +1178,11 @@ def xlsx_ingest(paths, commit=False):
     if not commit:
         return out
 
-    # 來源檔案存成 Lark 附件（給「預覽」用）；已附則跳過
+    # 來源檔案存成本機附件（給「預覽」用）；已附則跳過
     # 2026-12-11 修：原本這段有四個問題 —
     #   ① 比對不到表頭時靜默 continue，使用者只看到「新增 0」不知道原因
     #   ② attach_file 失敗的訊息被丟掉
-    #   ③ 落地檔名帶 __N 尾碼，Lark 附件名變成「錢包報表__1.xlsx」而不是原檔名
+    #   ③ 落地檔名帶 __N 尾碼，附件名變成「錢包報表__1.xlsx」而不是原檔名
     #   ④ 附件失敗仍無條件清掉 uploads，使用者無法重試
     att = out.setdefault("att", {"ok": 0, "skip": 0, "fail": []})
     att_root = os.path.join(HERE, "_v3")
@@ -1202,6 +1259,8 @@ def xlsx_ingest(paths, commit=False):
                     att["skip"] += 1
                     continue
                 _attach(t_tr, r, p, "錢包")
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         out.setdefault("att_err", []).append(str(e)[:160])
 
@@ -1249,6 +1308,8 @@ def _resolve_taxpayer(parsed):
         base = _B()
         try:
             names = _tax_company_index(base).get(code, set())
+        except DB.MultipleLedgersError:
+            raise
         except Exception:
             if original and base == _B():
                 return original
@@ -1277,9 +1338,10 @@ def _tax_valid_fields():
 
 def _tax_existing_nos():
     # 沿用只存在記憶體的快取，保留兩欄舊值與附件識別資訊供重傳比對。
+    b = _B()
     rows = _cache_get("tax_nos")
     if rows is None:
-        rows = _cache_put("tax_nos", TR.by_number(TR.read_rows(_B())))
+        rows = _cache_put("tax_nos", TR.by_number(TR.read_rows(b)))
     return rows
 
 
@@ -1305,6 +1367,8 @@ def _tax_review(body):
             with _tax_lock:
                 return TR.apply(body)
         return {"ok": False, "error": "無效的稅單操作"}
+    except DB.MultipleLedgersError:
+        raise
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception:
@@ -1313,10 +1377,10 @@ def _tax_review(body):
 
 
 def tax_create_record(filename, pdf_path=None):
-    """解析稅單 PDF 並建立記錄；解析由 tax_parse.py／座標引擎負責，四條檢核公式在 Lark 端自動判斷。
+    """解析稅單 PDF 並建立記錄；解析由 tax_parse.py／座標引擎負責，四條檢核公式在資料庫端自動判斷。
 
     稅單須有 PDF，並在建立記錄前確認中文納稅義務人。
-    用 _tax_lock 序列化：lark-cli 呼叫不可並行，否則 record-list 會回 null。
+    用 _tax_lock 序列化寫入，確保重複稅單號判斷與快取更新一致。
     """
     with _tax_lock:
         return _tax_create_locked(filename, pdf_path)
@@ -1372,7 +1436,7 @@ def _tax_create_locked(filename, pdf_path=None):
         fields["報表識別號"] = (f"TAX-{parsed['稅單號碼']}-{_ym}" if _ym
                                 else f"TAX-{parsed['稅單號碼']}")
     # 白名單：只送表上真的存在的欄位。解析端的欄位名若與表不同（改過 schema、
-    # 舊欄位名殘留），Lark 會整筆拒絕，而不是忽略該欄位。
+    # 舊欄位名殘留），先過濾未知欄位以免污染資料。
     _valid = _tax_valid_fields()
     _dropped = sorted(k for k in fields if k not in _valid)
     if _dropped:
@@ -1394,6 +1458,9 @@ def _tax_create_locked(filename, pdf_path=None):
     t_tax = _T("T_TAX")
     try:
         rids = DB.batch_create(_B(), t_tax, [fields])
+    except DB.MultipleLedgersError:
+        _cleanup_uploads([pdf_path])
+        raise
     except Exception as e:
         _cleanup_uploads([pdf_path])
         return {"ok": False, "file": filename, "error": f"寫入失敗：{str(e)[:200]}"}
@@ -1804,8 +1871,9 @@ class H(BaseHTTPRequestHandler):
                 if fp and os.path.isfile(fp):
                     self._send_file(fp)
                     return
-            # 附件預覽：即時向 Lark 取件（以 file_token 快取）
+            # 附件預覽：強制先執行即時單帳套檢核，再依當前單帳套 ledger_code + file_token 取件
             if p == "/att":
+                _B()
                 qs = parse_qs(u.query)
                 tid = qs.get("t", [""])[0]
                 rid = qs.get("r", [""])[0]
@@ -1923,6 +1991,8 @@ class H(BaseHTTPRequestHandler):
                 self._send(fetch_withdraw_detail(force))
             elif p == "/api/expenses":
                 self._send(fetch_expenses(force))
+            elif p == "/api/expense-subitems":
+                self._send(fetch_expense_subitems(force))
             elif p == "/api/rates":
                 self._send(fetch_rates(force))
             elif p == "/api/rates/spreads":
@@ -1943,15 +2013,16 @@ class H(BaseHTTPRequestHandler):
                     tax_id=qs.get("tax_id", [""])[0],
                     date_from=qs.get("from", [""])[0],
                     date_to=qs.get("to", [""])[0]))
-            elif p == "/api/bases":
-                self._send(C.get_base_info())
             elif p == "/health":
+                _B()
                 self._send({"ok": True, "service": "workbench-pg-v1", "engine": "postgresql",
                             "version": APP_VERSION, "port": PORT,
-                            "local_desktop": _has_local_desktop(),
-                            "active_year": C.get_year(), "base_token": _B()})
+                            "local_desktop": _has_local_desktop()})
             else:
                 self._send(api_err("not found", "ERR_NOT_FOUND"), 404)
+        except DB.MultipleLedgersError as e:
+            self._send(api_err(str(e), "ERR_MULTIPLE_LEDGERS",
+                               ledger_codes=e.ledger_codes, sources=e.codes_by_table), 409)
         except Exception as e:
             traceback.print_exc(file=sys.stderr)
             self._send(api_err(str(e), "ERR_INTERNAL"), 500)
@@ -2001,6 +2072,7 @@ class H(BaseHTTPRequestHandler):
                 return paths
 
             if p == "/open-excel":
+                _B()
                 if not (self._is_local_client() and _has_local_desktop()):
                     msg = ("目前服務運行於無桌面環境（如 NAS / Docker），請透過瀏覽器下載後於本機開啟 Excel"
                            if not _has_local_desktop()
@@ -2045,46 +2117,81 @@ class H(BaseHTTPRequestHandler):
             elif p in ("/api/expenses/create", "/api/expenses/detail/create"):
                 if not body:
                     self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
-                res = expense_create(body.get("record") or body)
-                self._send(res, 400 if res.get("code") == "ERR_BAD_REQUEST" else 200)
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = expense_create(rec)
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200))
+                self._send(res, status)
 
             elif p in ("/api/expenses/update", "/api/expenses/detail/update"):
                 if not body:
                     self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
-                res = expense_update(body.get("record_id"), body.get("record") or body)
-                self._send(res, 400 if res.get("code") in ("ERR_BAD_REQUEST", "ERR_NOT_FOUND") else 200)
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = expense_update(body.get("record_id"), rec)
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (404 if code == "ERR_NOT_FOUND" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200)))
+                self._send(res, status)
 
             elif p in ("/api/expenses/delete", "/api/expenses/detail/delete"):
                 if not body:
                     self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
                 res = expense_delete(body.get("record_id"))
-                self._send(res, 400 if res.get("code") == "ERR_BAD_REQUEST" else 200)
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200))
+                self._send(res, status)
 
-            elif p == "/api/bases/switch":
-                if not body or not body.get("year"):
-                    self._send(api_err("缺少 year 參數", "ERR_BAD_REQUEST"), 400); return
-                with _tax_lock:
-                    res = C.switch_base(body.get("year"), save=True)
-                    if res.get("ok"):
-                        switch_cache_base(C.get_base())
-                        _schema_cache.clear()
-                        _tax_fields_cache.clear()
-                self._send(res, 200 if res.get("ok") else 400)
-
-            elif p == "/api/bases/add":
-                if not body or not body.get("year"):
-                    self._send(api_err("缺少 year 參數", "ERR_BAD_REQUEST"), 400); return
-                with _tax_lock:
-                    res = C.register_base(
-                        body.get("year"), body.get("base_token") or body.get("year"),
-                        label=body.get("label") or "",
-                        activate=bool(body.get("activate")),
+            elif p == "/api/expense-subitems/create":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                try:
+                    res = DB.create_expense_subitem(
+                        _B(),
+                        name=rec.get("name"),
+                        sort_order=rec.get("sort_order"),
+                        operator=rec.get("operator") or "管理者",
                     )
-                    if res.get("ok") and body.get("activate"):
-                        switch_cache_base(C.get_base())
-                        _schema_cache.clear()
-                        _tax_fields_cache.clear()
-                self._send(res, 200 if res.get("ok") else 400)
+                    _cache_clear("expenses", "expense_subitems")
+                    self._send(res)
+                except ValueError as e:
+                    code = "ERR_DUPLICATE" if "已存在" in str(e) else "ERR_BAD_REQUEST"
+                    self._send(api_err(str(e), code), 400)
+
+            elif p == "/api/expense-subitems/update":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                try:
+                    res = DB.update_expense_subitem(
+                        _B(),
+                        record_id=body.get("record_id") or rec.get("record_id") or "",
+                        name=rec.get("name"),
+                        sort_order=rec.get("sort_order"),
+                        operator=rec.get("operator") or "管理者",
+                    )
+                    _cache_clear("expenses", "expense_subitems")
+                    self._send(res)
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    code = "ERR_DUPLICATE" if "已存在" in str(e) else "ERR_BAD_REQUEST"
+                    self._send(api_err(str(e), code), 400)
+
+            elif p == "/api/expense-subitems/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    res = DB.delete_expense_subitem(
+                        _B(),
+                        record_id=body.get("record_id") or "",
+                        operator=body.get("operator") or "管理者",
+                    )
+                    _cache_clear("expenses", "expense_subitems")
+                    self._send(res)
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
 
             elif p == "/api/income-report/ack":
                 if not body:
@@ -2130,7 +2237,7 @@ class H(BaseHTTPRequestHandler):
                 if not payload:
                     self._send(api_err("缺少 record", "ERR_BAD_REQUEST"), 400); return
                 payload = map_fields(key, payload, mode)
-                res = lark_write(_T(TABLES[key]), payload, mode, body.get("record_id"))
+                res = pg_write(_T(TABLES[key]), payload, mode, body.get("record_id"))
                 if res.get("ok"):
                     _cache_clear("dimensions", "shop_map", "batch")
                     if key == "company":
@@ -2246,7 +2353,7 @@ class H(BaseHTTPRequestHandler):
                 self._send(_tax_review(body or {}))
 
             elif p == "/api/tax-upload":
-                # 稅單上傳：落地獨立暫存子目錄 → tax_parse 解析 → 寫入 Lark → 公式自動檢核
+                # 稅單上傳：落地獨立暫存子目錄 → tax_parse 解析 → 寫入 PostgreSQL → 公式自動檢核
                 if not body or not body.get("name"):
                     self._send(api_err("缺少 name", "ERR_BAD_REQUEST"), 400); return
                 orig_name = body["name"]
@@ -2393,6 +2500,9 @@ class H(BaseHTTPRequestHandler):
 
             else:
                 self._send(api_err("not found", "ERR_NOT_FOUND"), 404)
+        except DB.MultipleLedgersError as e:
+            self._send(api_err(str(e), "ERR_MULTIPLE_LEDGERS",
+                               ledger_codes=e.ledger_codes, sources=e.codes_by_table), 409)
         except DB.MonthLockedError as e:
             self._send(api_err(str(e), "ERR_MONTH_LOCKED"), 423)
         except Exception as e:
@@ -2405,8 +2515,13 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     DB.get_pool()
+    try:
+        single_ledger = _B()
+    except DB.MultipleLedgersError as e:
+        print(f"[啟動中止] {e}", file=sys.stderr)
+        sys.exit(2)
     lan_list = _lan_ips()
-    print(f"蝦皮帳務工作台（PostgreSQL 版 {APP_VERSION}）啟動")
+    print(f"蝦皮帳務工作台（PostgreSQL 單帳套版 {APP_VERSION}）啟動")
     print(f"  本機網址: http://127.0.0.1:{PORT}")
     if BIND_HOST in ("0.0.0.0", "::"):
         for ip in lan_list:
@@ -2414,7 +2529,7 @@ if __name__ == "__main__":
     else:
         print(f"  監聽位址: http://{BIND_HOST}:{PORT}")
     print(f"  資料庫: PostgreSQL ({DB.pg_dsn().split('password=')[0].strip()})")
-    print(f"  年度帳套: {C.get_year()} ({_B()})")
+    print(f"  單一帳套識別: {single_ledger}")
     print(f"  檔案庫目錄: {DB.storage_root()}")
     srv = ThreadingHTTPServer((BIND_HOST, PORT), H)
     _HTTP_SRV = srv

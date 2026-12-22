@@ -48,7 +48,11 @@ def _fmt_cell_val(val):
 
 
 def _find_xlsx_attachment(ledger, table_name, record_id):
-    """依 (ledger, table_name, record_id) 從 attachments 表找到本機 .xlsx 原件路徑。"""
+    """依 (ledger, table_name, record_id) 從 attachments 表找到本機 .xlsx 原件路徑（強制單帳套檢核）。"""
+    resolved = DB.resolve_single_ledger()
+    req_ledger = str(ledger or "").strip()
+    if req_ledger and req_ledger != resolved:
+        return None, None
     bname = DB.biz_table(table_name)
     pool = DB.get_pool()
     with pool.connection() as conn:
@@ -62,7 +66,7 @@ def _find_xlsx_attachment(ledger, table_name, record_id):
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
-                (ledger, bname, record_id),
+                (resolved, bname, record_id),
             )
             row = cur.fetchone()
     if not row:

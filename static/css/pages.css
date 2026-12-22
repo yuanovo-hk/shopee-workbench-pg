@@ -664,3 +664,24 @@ table.tight td{padding:7px 8px;font-size:13.5px}
 .xlsx-tab:hover{background:#EEF1F6}
 .xlsx-tab.on{background:#fff;color:#EA580C;font-weight:700;border-color:#CBD5E1;box-shadow:0 -2px 0 #FF6600 inset}
 .xlsx-pager{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2)}
+
+/* 雜支帳本 · 新增細項（窄螢幕 320/360/375px 換行與防水平溢出） */
+#v-expense-sub .top{flex-wrap:wrap;min-width:0}
+#v-expense-sub .top > div{min-width:0;max-width:100%}
+#v-expense-sub .top .sp{flex-wrap:wrap;max-width:100%}
+#v-expense-sub .card{min-width:0;max-width:100%}
+#v-expense-sub .card-h{flex-wrap:wrap;min-width:0}
+#v-expense-sub .filters{flex-wrap:wrap;min-width:0;max-width:100%}
+#v-expense-sub .exp-sub-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;max-width:100%}
+#v-expense-sub .exp-sub-bar input,
+#v-expense-sub .exp-sub-bar select{min-width:0;max-width:100%;box-sizing:border-box}
+#expSubQuickName{flex:1 1 220px;width:280px;max-width:100%;min-width:0}
+#expSubQ{flex:1 1 180px;width:220px;max-width:100%;min-width:0}
+#expSubUsageFilter{flex:0 1 auto;max-width:100%;min-width:0}
+#v-expense-sub .exp-sub-tip{min-width:0;max-width:100%;white-space:normal}
+#v-expense-sub .filters .found{max-width:100%}
+@media (max-width:540px){
+  #v-expense-sub .top .sp{margin-left:0;width:100%}
+  #expSubQuickName,#expSubQ,#expSubUsageFilter{width:100%;flex:1 1 100%}
+  #v-expense-sub .filters .found{margin-left:0}
+}

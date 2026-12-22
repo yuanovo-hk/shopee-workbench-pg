@@ -286,12 +286,13 @@ def get_backup_status(force=False):
     }
 
 
-def run_backup(ledger="2026", operator="管理者"):
+def run_backup(ledger=None, operator="管理者"):
     """立即執行資料庫備份，產出壓縮 SQL 檔至 backups/ 並寫入稽核紀錄。"""
     if not _BACKUP_LOCK.acquire(blocking=False):
         return {"ok": False, "error": "目前已有備份任務進行中，請稍候片刻再試"}
     t0 = time.time()
     try:
+        ledger = (ledger or "").strip() or DB.resolve_single_ledger()
         bdir = _ensure_backup_dir()
         ts = time.strftime("%Y%m%d_%H%M%S")
         fname = f"shopee_finance_{ts}.sql.gz"
@@ -313,6 +314,8 @@ def run_backup(ledger="2026", operator="管理者"):
                 operator=operator,
                 after_data={"file": fname, "size_bytes": size_bytes, "elapsed_sec": elapsed, **info},
             )
+        except DB.MultipleLedgersError:
+            raise
         except Exception:
             pass
         return {
@@ -323,6 +326,8 @@ def run_backup(ledger="2026", operator="管理者"):
             "elapsed_sec": elapsed,
             **info,
         }
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": f"備份失敗：{e}"}
     finally:
@@ -339,10 +344,11 @@ def get_backup_file_path(filename):
     return p
 
 
-def delete_backup_file(filename, ledger="2026", operator="管理者"):
+def delete_backup_file(filename, ledger=None, operator="管理者"):
     p = get_backup_file_path(filename)
     if not p:
         return {"ok": False, "error": "找不到指定的備份檔案或檔名不合法"}
+    ledger = (ledger or "").strip() or DB.resolve_single_ledger()
     sz = p.stat().st_size
     p.unlink()
     try:
@@ -354,6 +360,8 @@ def delete_backup_file(filename, ledger="2026", operator="管理者"):
             summary=f"刪除備份檔 {p.name}（{_human_size(sz)}）",
             operator=operator,
         )
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         pass
     return {"ok": True, "deleted": p.name}

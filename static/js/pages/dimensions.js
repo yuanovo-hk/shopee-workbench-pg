@@ -789,7 +789,7 @@ function refreshDimFilters(){
   _fillSel("phTel","全部電信",[...new Set(PHONE.map(p=>p.tel).filter(Boolean))].sort());
 }
 refreshDimFilters();
-/* 從 Lark Base 載入四個維度（取代原硬編碼樣本） */
+/* 從 PostgreSQL 載入維度主檔 */
 async function loadDimensions(force){
   const bar=document.getElementById("syncBar");
   const apply=(d)=>{
@@ -824,9 +824,9 @@ async function loadDimensions(force){
 }
 
 /* 重新同步：載入對帳單＋維度，並更新狀態列 */
-/* 狀態列文字固定為兩態（＋失敗提示），使用者要求不加其他內容，勿改：
-     同步中 = 正在同步Lark Base...
-     成功   = 已連上 Lark Base
+/* 狀態列文字固定為兩態（＋失敗提示）：
+     同步中 = 正在同步 PostgreSQL...
+     成功   = 已連上 PostgreSQL
    最後同步時間獨立顯示在按鈕左側，成功時才更新（失敗保留上次成功時間）。 */
 async function syncAll(force){
   const txt=document.getElementById("syncTxt");
@@ -838,7 +838,7 @@ async function syncAll(force){
   if(btn) btn.disabled=true;
   try{
     // force=false（開頁）：先用本機快取立即出畫面，再由網路覆蓋
-    // force=true（按鈕）：不使用快取，直接向 Lark 取最新，同時重整當前頁面資料
+    // force=true（按鈕）：不使用快取，直接向 PostgreSQL 取最新，同時重整當前頁面資料
     const tasks=[loadSettlements(force===true), loadDimensions(force===true)];
     if(force===true){
       const cur=document.querySelector(".view.on")?.id||"";
@@ -851,6 +851,7 @@ async function syncAll(force){
       else if(cur==="v-batch")tasks.push(loadBatchWithdraw(true));
       else if(cur==="v-withdraw")tasks.push(loadWithdrawList(true));
       else if(cur==="v-expense")tasks.push(loadExpenses(true));
+      else if(cur==="v-expense-sub")tasks.push(loadExpenseSubitems(true));
     }
     const [st,dim]=await Promise.all(tasks);
     const ok=st&&dim;

@@ -1,5 +1,7 @@
--- 蝦皮帳務工作台 PostgreSQL v1 資料庫結構
--- 適用 PostgreSQL 16+，支援多年度帳套、百萬筆級明細索引與本地原件附件管理。
+-- 蝦皮帳務工作台 PostgreSQL v1 資料庫結構（單帳套架構）
+-- 適用 PostgreSQL 16+，支援百萬筆級明細索引與本地原件附件管理。
+-- 註：保留 ledgers 表與既有資料表之 ledger_code 欄位／主鍵／索引以維持既有單庫零破壞升級相容，
+--     不再預置硬編碼年度列，單一帳套識別由應用層動態解析與保護。
 
 CREATE TABLE IF NOT EXISTS ledgers (
     code        TEXT PRIMARY KEY,
@@ -8,10 +10,6 @@ CREATE TABLE IF NOT EXISTS ledgers (
     is_active   BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-INSERT INTO ledgers (code, year, label, is_active)
-VALUES ('2026', '2026', 'PostgreSQL 總帳庫', TRUE)
-ON CONFLICT (code) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS attachments (
     token        TEXT PRIMARY KEY,
@@ -103,7 +101,7 @@ CREATE TABLE IF NOT EXISTS t_rate (
 );
 CREATE INDEX IF NOT EXISTS idx_trate_ledger_ym ON t_rate (ledger_code, ym_key);
 
--- 輔助主檔表（保留原 Lark 結構相容性）
+-- 輔助主檔表（保留既有單庫結構相容性）
 CREATE TABLE IF NOT EXISTS t_06_company_history (
     record_id   TEXT PRIMARY KEY,
     ledger_code TEXT NOT NULL,
@@ -389,3 +387,22 @@ CREATE TABLE IF NOT EXISTS t_operator_rate_spread (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_op_spread_ledger_op ON t_operator_rate_spread (ledger_code, op_name, effective_from DESC);
+
+-- ==================== 雜支帳本細項分類主檔 ====================
+
+CREATE TABLE IF NOT EXISTS t_expense_subitem (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    norm_name   TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 100,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted_at  TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_exp_subitem_ledger_active
+    ON t_expense_subitem (ledger_code, is_active, sort_order, name);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_exp_subitem_ledger_norm_active
+    ON t_expense_subitem (ledger_code, norm_name)
+    WHERE is_active = TRUE;

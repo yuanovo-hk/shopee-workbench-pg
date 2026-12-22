@@ -18,14 +18,20 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import openpyxl
+import pg_db as DB
 import v3_common as V
-from v3_common import run, field_list, table_list
 import wb_core
 from parse_utils import is_full_month as _pu_is_full_month
 
-B = wb_core.get_base()
 SHOP = "05 賣場"
 SRC_DIR = os.path.join(_HERE, "EXCEL VBA開發", "提款明細測試文件")
+
+# 本機 PostgreSQL 實體表與必要欄位核對規格（涵蓋 seq、ledger_code 與全部查詢索引欄）
+_PG_REQUIRED_COLS = {
+    "t_wallet_report": ("record_id", "ledger_code", "seq", "fields", "report_key", "acct", "ym_key", "batch"),
+    "t_wallet_detail": ("record_id", "ledger_code", "seq", "fields", "report_rid", "acct", "ym_key", "tx_id"),
+    "t_05_shop": ("record_id", "ledger_code", "seq", "fields", "acct", "shop_no", "acct_type"),
+}
 
 DT = {"type": "datetime", "style": {"format": "yyyy/MM/dd"}}
 DTS = {"type": "datetime", "style": {"format": "yyyy/MM/dd HH:mm"}}
@@ -71,54 +77,83 @@ DETAIL_FIELDS = [
 ]
 
 
-def ensure_table(name, fields):
-    cur = {t["name"]: (t.get("table_id") or t.get("id")) for t in table_list(B)}
-    if name in cur:
-        print(f"  已存在 {name} -> {cur[name]}")
-        return cur[name]
-    d = run(["base", "+table-create", "--base-token", B, "--name", name,
-             "--fields", json.dumps(fields, ensure_ascii=False)])
-    tid = (d.get("table") or {}).get("id") or d.get("table_id")
-    print(f"  建立 {name} -> {tid}")
-    return tid
+def _verify_pg_table_schema(pgt, biz_name, required_cols):
+    """直接向本機 PostgreSQL information_schema 核對實體資料表與必要欄位是否存在。"""
+    pool = DB.get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM information_schema.tables
+                WHERE table_schema = current_schema() AND table_name = %s
+                LIMIT 1
+                """,
+                (pgt,),
+            )
+            if not cur.fetchone():
+                raise RuntimeError(
+                    f"本機 PostgreSQL 缺少資料表 {pgt}（對應業務表「{biz_name}」），請先執行 schema.sql 初始化資料庫"
+                )
+            cur.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = %s
+                """,
+                (pgt,),
+            )
+            existing_cols = {r["column_name"] for r in cur.fetchall() if r.get("column_name")}
+    missing = [c for c in required_cols if c not in existing_cols]
+    if missing:
+        raise RuntimeError(
+            f"本機 PostgreSQL 資料表 {pgt}（業務表「{biz_name}」）缺少必要欄位：{', '.join(missing)}，請先套用最新 schema.sql"
+        )
 
 
-def ensure_link(src_tid, fname, dst_tid, rev_name):
-    exist = {f["name"]: f for f in field_list(B, src_tid)}
-    if fname in exist:
-        print(f"  link 已存在 {fname}")
-        return
-    payload = [{"name": fname, "type": "link", "link_table": dst_tid,
-                "bidirectional": True, "bidirectional_link_field_name": rev_name}]
-    run(["base", "+field-create", "--base-token", B, "--table-id", src_tid,
-         "--json", json.dumps(payload, ensure_ascii=False)], retries=1)
-    print(f"  + link {fname} ↔ {rev_name}")
+def ensure_table(name, fields=None, check_ledger=True):
+    try:
+        pgt = DB.pg_table(name)
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError(f"本機 PostgreSQL 未定義業務表「{name}」之資料表對應") from exc
+    req_cols = _PG_REQUIRED_COLS.get(pgt, ("record_id", "ledger_code", "seq", "fields"))
+    # 先核對本機 PostgreSQL 表與欄位完整性（含 seq、ledger_code），再執行單帳套衝突檢核，
+    # 避免缺表或缺 ledger_code 時提前在單帳套掃描拋出原始 SQL UndefinedTable/UndefinedColumn 錯誤。
+    _verify_pg_table_schema(pgt, name, req_cols)
+    if check_ledger:
+        wb_core.get_base()
+    print(f"  已核對本機 PostgreSQL 資料表 {name} -> {pgt}")
+    return name
+
+
+def ensure_link(src_tid, fname, dst_tid, rev_name, check_ledger=True):
+    ensure_table(src_tid, check_ledger=False)
+    ensure_table(dst_tid, check_ledger=False)
+    src_pgt = DB.pg_table(src_tid)
+    if src_pgt == "t_wallet_detail" and fname == "關聯：Transaction Report":
+        _verify_pg_table_schema(src_pgt, src_tid, ("report_rid",))
+    if check_ledger:
+        wb_core.get_base()
+    print(f"  已核對本機 PostgreSQL 關聯 {src_tid}.{fname} ↔ {dst_tid}.{rev_name}")
 
 
 def build():
-    print("=== 建表 ===")
-    rep = ensure_table("Transaction Report", REPORT_FIELDS)
-    det = ensure_table("Transaction Detail", DETAIL_FIELDS)
+    print("=== 核對本機 PostgreSQL 錢包報表結構 ===")
+    rep = ensure_table("Transaction Report", REPORT_FIELDS, check_ledger=False)
+    det = ensure_table("Transaction Detail", DETAIL_FIELDS, check_ledger=False)
 
-    # 補缺少的純儲存欄位（可重跑）
-    for tid, fields, nm in ((rep, REPORT_FIELDS, "Transaction Report"),
-                            (det, DETAIL_FIELDS, "Transaction Detail")):
-        have = {f["name"] for f in field_list(B, tid)}
-        rest = [f for f in fields if f["name"] not in have]
-        if rest:
-            run(["base", "+field-create", "--base-token", B, "--table-id", tid,
-                 "--json", json.dumps(rest, ensure_ascii=False)], retries=1)
-            print(f"  {nm} 補欄位 {[f['name'] for f in rest]}")
+    print("=== 核對本機 PostgreSQL 關聯結構 ===")
+    ensure_link(rep, "關聯：賣場", SHOP, "錢包報表", check_ledger=False)
+    ensure_link(det, "關聯：Transaction Report", rep, "交易明細", check_ledger=False)
 
-    print("=== 建關聯 ===")
-    ensure_link(rep, "關聯：賣場", SHOP, "錢包報表")
-    ensure_link(det, "關聯：Transaction Report", rep, "交易明細")
+    # 確認三張表與必要欄位皆齊全後，再執行單帳套完整性檢核（保留 MultipleLedgersError 保護）
+    wb_core.get_base()
     return rep, det
 
 
 # ---------------------------------------------------------------- 解析
 def dstr(v, with_time=False):
-    """Excel 日期 → Lark 字串（不以 0 開頭，Lark datetime 可解析）"""
+    """Excel 日期 → 標準日期字串（yyyy/MM/dd，不補不合法前導格式）"""
     if isinstance(v, (datetime, date)):
         d = v if isinstance(v, datetime) else datetime(v.year, v.month, v.day)
     elif isinstance(v, str):
@@ -158,7 +193,7 @@ def batch_label(n):
 
 
 def _day(v):
-    """任何日期表示 → YYYY-MM-DD（比對用；Lark 回傳與解析結果格式不同）"""
+    """任何日期表示 → YYYY-MM-DD（比對用；資料庫回傳與解析結果格式可能不同）"""
     s = str(v or "").strip()
     m = re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
     if not m:

@@ -13,7 +13,7 @@ import urllib.request
 from parse_utils import parse_num, roc_to_iso as _pu_roc_to_iso
 import pg_db as DB
 import v3_common as V
-from wb_cache import _cache, _cache_clear, _cache_get, _cache_put
+from wb_cache import _cache, _cache_clear, _cache_get, _cache_put, _cache_version
 import wb_core as C
 from wb_core import (
     PORT, TABLES, UPLOAD_DIR, WD_BANK_OPTS, _att_info, _att_url, _ymd,
@@ -30,22 +30,24 @@ def _T(key):
 
 # ---------- 對帳單與維度讀取 ----------
 def _page_records(table, limit, offset):
-    """取一頁記錄（Lark 的 --limit 上限就是 200）。"""
+    """取一頁記錄（單頁上限 200）。"""
     recs, ended, more = V.record_list(_B(), _T(table), limit, offset)
     return recs, bool(more)
 
 
 def _shop_map():
     """賣場帳號 → record_id。用快取，免得每翻一頁都重讀賣場表。"""
+    b = _B()
     c = _cache_get("shop_map")
     if c is not None:
         return c
-    m = {V.s(r.get("賣場帳號")): r["record_id"] for r in V.all_records(_B(), _T("T_SHOP"))}
+    m = {V.s(r.get("賣場帳號")): r["record_id"] for r in V.all_records(b, _T("T_SHOP"))}
     return _cache_put("shop_map", m)
 
 
 def fetch_settlements(force=False, limit=200, offset=0, dlimit=200, doffset=0):
     """對帳單彙總＋明細，兩張表各自分頁。"""
+    b = _B()
     key = f"settlements:{limit}:{offset}:{dlimit}:{doffset}"
     cached = _cache_get(key, force,
                         loader=lambda: fetch_settlements(True, limit, offset, dlimit, doffset))
@@ -56,17 +58,23 @@ def fetch_settlements(force=False, limit=200, offset=0, dlimit=200, doffset=0):
     t_std = _T("T_STD")
     shop_map = _shop_map()
     with ThreadPoolExecutor(4) as ex:
-        f_sum = ex.submit(_page_records, t_stl, limit, offset)
-        f_det = ex.submit(_page_records, t_std, dlimit, doffset)
-        f_cnt = ex.submit(DB.settlement_detail_counts, _B())
-        f_stat = ex.submit(DB.settlement_stats, _B())
-        sum_recs, sum_more = f_sum.result()
-        det_recs, det_more = f_det.result()
+        f_sum = ex.submit(DB.record_list, b, t_stl, limit, offset)
+        f_det = ex.submit(DB.record_list, b, t_std, dlimit, doffset)
+        f_cnt = ex.submit(DB.settlement_detail_counts, b)
+        f_stat = ex.submit(DB.settlement_stats, b)
+        sum_recs, _, sum_more = f_sum.result()
+        det_recs, _, det_more = f_det.result()
+        sum_more = bool(sum_more)
+        det_more = bool(det_more)
         det_counts = f_cnt.result()
         stats = f_stat.result()
 
+    stl_atts = [_att_info(r.get("對帳單PDF")) for r in sum_recs]
+    att_tokens = [a["token"] for a in stl_atts if a and a.get("token")]
+    att_paths = DB.get_attachment_paths_batch(att_tokens, b) if att_tokens else {}
+
     summary = []
-    for r in sum_recs:
+    for r, a in zip(sum_recs, stl_atts):
         d = {k: V.s(r.get(k)) for k in [
             "報表識別號", "賣場帳號", "會員編號", "銷帳序號", "對帳區間", "發票收件截止日",
             "來源檔案", "買家支付商品金額A", "買家支付運費金額B", "買家退款金額C",
@@ -74,11 +82,10 @@ def fetch_settlements(force=False, limit=200, offset=0, dlimit=200, doffset=0):
             "銷售金額未稅", "營業稅", "應開立發票金額", "發票筆數",
             "檢核1_合計", "檢核2_應開", "檢核3_未稅營業稅", "檢核4_營業稅率", "檢核結果"]}
         d["_rid"] = r["record_id"]
-        a = _att_info(r.get("對帳單PDF"))
         d["_att"] = a["name"] if a else ""
         d["_att_url"] = _att_url(t_stl, r["record_id"], a["token"] if a else "",
                                  a["name"] if a else "")
-        d["_att_local"] = bool(a and DB.get_attachment_path(a["token"]))
+        d["_att_local"] = bool(a and a["token"] in att_paths)
         if not d.get("報表識別號"):
             d["報表識別號"] = (f"STL-{d.get('賣場帳號','')}-{d.get('銷帳序號','')}"
                               .replace("--", "-"))
@@ -119,11 +126,10 @@ def fetch_tables():
 
 def fetch_dimensions(force=False):
     """四張維度表的資料，組裝成前端需要的結構（含關聯解析）。"""
+    b = _B()
     cached = _cache_get("dimensions", force, loader=lambda: fetch_dimensions(True))
     if cached is not None and "shop" in cached:
         return cached
-
-    b = _B()
     t_shop = _T("T_SHOP")
     t_comp = _T("company")
     t_pers = _T("person")
@@ -425,12 +431,15 @@ def compute_opening_balances(shops, tds, wds, target_ym="", exclude_wd_rid=""):
 
 
 def fetch_withdraw_detail(force=False):
-    """提領明細清單（對應 Lark「提領明細」表，供新增提領頁檢視與增刪改）。"""
+    """提領明細清單（對應「16 提領明細」表，供新增提領頁檢視與增刪改）。"""
+    b = _B()
     cached = _cache_get("withdraw", force, loader=lambda: fetch_withdraw_detail(True))
     if cached is not None:
         return cached
     try:
-        recs = V.all_records(_B(), _T("T_WD"), 200, 100000, 1)
+        recs = V.all_records(b, _T("T_WD"), 200, 100000, 1)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -673,10 +682,10 @@ def _batch_rate(ym, rates):
 
 def _batch_raw(force=False):
     """快取批次提領計算所需的 8 張原始底表（含營運商匯差），切換年月／營運商／結算篩選時於記憶體重算。"""
+    b = _B()
     cached = _cache_get("batch:raw", force)
     if cached is not None:
         return cached
-    b = _B()
     t_pers = _T("person")
     t_shop = _T("T_SHOP")
     t_incsum = _T("T_INCSUM")
@@ -708,6 +717,7 @@ def _batch_raw(force=False):
 
 def fetch_batch_withdraw(ym="", op="", settle="", force=False):
     """批次提領彙總（對應 Excel「匯總表」上半部主表）。"""
+    _B()
     key = "batch:%s|%s|%s" % (ym or "all", op, settle)
     cached = _cache_get(key, force)
     # 舊版混合戶別快取沒有分項金額，須從進帳報表重算。
@@ -1009,7 +1019,7 @@ def fetch_batch_withdraw(ym="", op="", settle="", force=False):
 
 
 def commit_batch_withdraw(ym, rows):
-    """把批次提領結果寫入 Lark「批次提領」表（帳號 × 批次 一筆，識別號 upsert）。"""
+    """把批次提領結果寫入「15 批次提領」表（帳號 × 批次 一筆，識別號 upsert）。"""
     if not ym:
         return {"ok": False, "error": "缺少年月"}
     if not rows:
@@ -1065,10 +1075,14 @@ def commit_batch_withdraw(ym, rows):
 
 
 # ---------- 稅單讀取、統計與查詢 ----------
-def _tax_flat(r):
+def _tax_flat(r, ledger=None, att_paths=None):
     g = lambda k: V.s(r.get(k))
     g2 = lambda *ks: next((V.s(r.get(k)) for k in ks if V.s(r.get(k))), "")
     a = _att_info(r.get("稅單PDF"))
+    if att_paths is not None:
+        att_local = bool(a and a["token"] in att_paths)
+    else:
+        att_local = bool(a and DB.get_attachment_path(a["token"], ledger=ledger))
     return {
         "no": g("稅單號碼"), "key": g("報表識別號"), "tax_id": g("統一編號"), "name": g("納稅義務人"),
         "date": g("進口貨物日期"), "ym": g("進口年月"),
@@ -1091,12 +1105,13 @@ def _tax_flat(r):
         "att": a["name"] if a else "",
         "att_url": _att_url(_T("T_TAX"), r["record_id"], a["token"] if a else "",
                             a["name"] if a else ""),
-        "att_local": bool(a and DB.get_attachment_path(a["token"])),
+        "att_local": att_local,
     }
 
 
 def fetch_tax(force=False, limit=200, offset=0, q="", stat="", ym="", tax_id=""):
     """分頁讀取稅單明細（PostgreSQL 索引查詢，支援關鍵字／狀態／進口年月／統編篩選）。"""
+    b = _B()
     simple = (limit == 200 and offset == 0 and not q and not stat and not ym and not tax_id)
     if simple:
         cached = _cache_get("tax", force, loader=lambda: fetch_tax(force=True))
@@ -1104,12 +1119,16 @@ def fetch_tax(force=False, limit=200, offset=0, q="", stat="", ym="", tax_id="")
             return cached
     try:
         recs, has_more, summary = DB.tax_page(
-            _B(), limit=min(limit, 500), offset=offset, q=q, stat=stat, ym=ym, tax_id=tax_id
+            b, limit=min(limit, 500), offset=offset, q=q, stat=stat, ym=ym, tax_id=tax_id
         )
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
-    items = [_tax_flat(r) for r in recs]
+    tax_tokens = [a["token"] for r in recs for a in (_att_info(r.get("稅單PDF")),) if a and a.get("token")]
+    att_paths = DB.get_attachment_paths_batch(tax_tokens, b) if tax_tokens else {}
+    items = [_tax_flat(r, ledger=b, att_paths=att_paths) for r in recs]
     out = {"ok": True, "items": items, "count": len(items),
            "total": summary["total_all"], "filtered_total": summary["count"],
            "summary": summary,
@@ -1126,17 +1145,22 @@ def fetch_tax_count():
     """PostgreSQL 原生 COUNT(*)。"""
     try:
         return DB.tax_count(_B())
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         return None
 
 
 def fetch_tax_stat(force=False):
     """稅費統計：PostgreSQL 原生 SQL GROUP BY（「公司×月」交叉表）。"""
+    b = _B()
     cached = _cache_get("taxstat", force, loader=lambda: fetch_tax_stat(force=True))
     if cached is not None:
         return cached
     try:
-        rows, total = DB.tax_stat(_B())
+        rows, total = DB.tax_stat(b)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -1155,14 +1179,19 @@ def _roc_to_iso(s):
 
 def query_tax(tax_id="", date_from="", date_to=""):
     """條件查詢：走 PostgreSQL (ledger_code, tax_id) 索引。"""
+    b = _B()
     try:
-        recs = DB.tax_query(_B(), tax_id=tax_id)
+        recs = DB.tax_query(b, tax_id=tax_id)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
+    tax_tokens = [a["token"] for r in recs for a in (_att_info(r.get("稅單PDF")),) if a and a.get("token")]
+    att_paths = DB.get_attachment_paths_batch(tax_tokens, b) if tax_tokens else {}
     items = []
     for r in recs:
-        f = _tax_flat(r)
+        f = _tax_flat(r, ledger=b, att_paths=att_paths)
         iso = _roc_to_iso(f["date"])
         if date_from and (not iso or iso < date_from):
             continue
@@ -1231,10 +1260,10 @@ def _adj_checks():
 
 def fetch_wallet_list(force=False):
     """錢包報表清單（Transaction Report）。"""
+    b = _B()
     cached = _cache_get("wltlist", force, loader=lambda: fetch_wallet_list(True))
     if cached is not None:
         return cached
-    b = _B()
     t_tr = _T("T_TR")
     try:
         with ThreadPoolExecutor(2) as ex:
@@ -1242,6 +1271,8 @@ def fetch_wallet_list(force=False):
             f_ck = ex.submit(_wallet_checks)
             reps = f_reps.result()
             ck = f_ck.result()
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -1268,10 +1299,10 @@ def fetch_wallet_list(force=False):
             "n_inc": int(num(r.get("進帳筆數"))),
             "n_exp": int(num(r.get("支出筆數"))),
             "ym": ym,
-            "lark_check": V.s(r.get("彙總檢核")),
-            "lark_d_amt": num(r.get("合計差異")),
-            "lark_d_cnt": num(r.get("筆數差異")),
-            "lark_note": V.s(r.get("檢核摘要")),
+            "stored_check": V.s(r.get("彙總檢核")),
+            "stored_d_amt": num(r.get("合計差異")),
+            "stored_d_cnt": num(r.get("筆數差異")),
+            "stored_note": V.s(r.get("檢核摘要")),
             "_att": "", "_att_url": "",
         }
         a = _att_info(r.get("來源檔案"))
@@ -1295,8 +1326,8 @@ def fetch_wallet_list(force=False):
                 bad.append("支出筆數")
         it["ck_ok"] = not bad
         it["ck_bad"] = bad
-        if it["lark_check"]:
-            agree = it["ck_ok"] == (it["lark_check"] == "PASS")
+        if it["stored_check"]:
+            agree = it["ck_ok"] == (it["stored_check"] == "PASS")
             it["ck_agree"] = agree
             if not agree:
                 it["ck_ok"] = False
@@ -1306,6 +1337,8 @@ def fetch_wallet_list(force=False):
     months = sorted({x["ym"] for x in items if x["ym"]}, reverse=True)
     try:
         total_shops = len(V.all_records(b, _T("T_SHOP")))
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         total_shops = 0
     res = {"ok": True, "items": items, "months": months, "total_shops": total_shops,
@@ -1315,16 +1348,18 @@ def fetch_wallet_list(force=False):
 
 def fetch_wallet_detail(rid="", force=False):
     """單一錢包報表的交易明細（Transaction Detail）。"""
+    b = _B()
     if not rid:
         return {"ok": False, "error": "缺少 rid"}
     key = "wallet:" + rid
     cached = _cache_get(key, force)
     if cached is not None:
         return cached
-    b = _B()
     t_tr = _T("T_TR")
     try:
         reps = [r for r in V.all_records(b, t_tr) if r["record_id"] == rid]
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
     if not reps:
@@ -1364,13 +1399,13 @@ def fetch_wallet_detail(rid="", force=False):
     exp = num(r.get("支出總計"))
     inc = num(r.get("進帳總計"))
     checks = [
-        {"label": "明細加總", "lark": round(exp + inc, 2), "calc": round(sum_amt, 2),
+        {"label": "明細加總", "reported": round(exp + inc, 2), "calc": round(sum_amt, 2),
          "expr": "Σ Transaction Detail.金額", "parts": [{"n": "交易金額合計", "v": round(sum_amt, 2)}]},
-        {"label": "支出筆數", "lark": int(num(r.get("支出筆數"))), "calc": len(rows),
+        {"label": "支出筆數", "reported": int(num(r.get("支出筆數"))), "calc": len(rows),
          "expr": "Transaction Detail 列數", "parts": []},
     ]
     for c in checks:
-        c["diff"] = round(c["lark"] - c["calc"], 2)
+        c["diff"] = round(c["reported"] - c["calc"], 2)
         c["ok"] = abs(c["diff"]) < 0.01
 
     a = _att_info(r.get("來源檔案"))
@@ -1404,10 +1439,10 @@ def fetch_wallet_detail(rid="", force=False):
 
 def fetch_income_list(force=False):
     """報表清單（只讀 Summary，不含科目）。"""
+    b = _B()
     cached = _cache_get("inclist", force, loader=lambda: fetch_income_list(True))
     if cached is not None:
         return cached
-    b = _B()
     t_incsum = _T("T_INCSUM")
     try:
         with ThreadPoolExecutor(4) as ex:
@@ -1419,6 +1454,8 @@ def fetch_income_list(force=False):
             ck = f_ck.result()
             fee_ck = f_fee.result()
             adj_ck = f_adj.result()
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -1455,10 +1492,10 @@ def fetch_income_list(force=False):
             "ym": V.s(r.get("結算年月KEY")),
             "apply": net,
             "check": "PASS" if abs(rev + cost - net) <= 0.01 else "",
-            "lark_check": V.s(r.get("彙總檢核")),
-            "lark_d_rev": num(r.get("營業額差異")),
-            "lark_d_net": num(r.get("入帳差異")),
-            "lark_note": V.s(r.get("檢核摘要")),
+            "stored_check": V.s(r.get("彙總檢核")),
+            "stored_d_rev": num(r.get("營業額差異")),
+            "stored_d_net": num(r.get("入帳差異")),
+            "stored_note": V.s(r.get("檢核摘要")),
             "ack_ok": bool(r.get("原檔差異核可")),
             "ack_note": V.s(r.get("差異核可備註")),
             "ack_at": V.s(r.get("差異核可時間")),
@@ -1502,8 +1539,8 @@ def fetch_income_list(force=False):
         it["ck_ok"] = not bad
         it["ck_bad"] = bad
         it["ck_ack"] = False
-        if it["lark_check"]:
-            agree = core_ok == (it["lark_check"] == "PASS")
+        if it["stored_check"]:
+            agree = core_ok == (it["stored_check"] == "PASS")
             it["ck_agree"] = agree
             if not agree:
                 it["ck_ok"] = False
@@ -1517,6 +1554,8 @@ def fetch_income_list(force=False):
     months = sorted({x["ym"] for x in items if x["ym"]}, reverse=True)
     try:
         total_shops = len(V.all_records(b, _T("T_SHOP")))
+    except DB.MultipleLedgersError:
+        raise
     except Exception:
         total_shops = 0
     res = {"ok": True, "items": items, "months": months,
@@ -1527,6 +1566,7 @@ def fetch_income_list(force=False):
 
 def fetch_income_report(rid="", force=False):
     """單一報表的科目樹：Summary 取表頭，Income 依科目結構即時聚合。"""
+    b = _B()
     if not rid:
         return {"ok": False, "error": "缺少 rid"}
     key = "income:" + rid
@@ -1534,10 +1574,11 @@ def fetch_income_report(rid="", force=False):
     if cached is not None:
         return cached
 
-    b = _B()
     t_incsum = _T("T_INCSUM")
     try:
         r = DB.get_record(b, t_incsum, rid)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
     if not r:
@@ -1613,9 +1654,9 @@ def fetch_income_report(rid="", force=False):
                 add(it, 4, "拆項", by_item[it], "Service Fee 加總")
             fee_leaf_sum = sum(by_item.values())
             s_fee_check = {"label": "服務費拆項 vs 其他服務費",
-                           "lark": round(colsum("其他服務費"), 2),
+                           "reported": round(colsum("其他服務費"), 2),
                            "calc": round(fee_leaf_sum, 2)}
-            s_fee_check["diff"] = round(s_fee_check["lark"] - s_fee_check["calc"], 2)
+            s_fee_check["diff"] = round(s_fee_check["reported"] - s_fee_check["calc"], 2)
             s_fee_check["ok"] = abs(s_fee_check["diff"]) < 0.01
 
     add("3.全部入帳金額", 1, "大計", s_net, "Summary 彙總", s_net - c_net)
@@ -1635,20 +1676,20 @@ def fetch_income_report(rid="", force=False):
         add(k, 3, "明細", by_kind[k], "Adjustment 加總")
     if adj_rows:
         s_adj_check = {"label": "調整明細 vs 累計帳款調整",
-                       "lark": round(s_adj, 2), "calc": round(adj_sum, 2)}
+                       "reported": round(s_adj, 2), "calc": round(adj_sum, 2)}
         s_adj_check["diff"] = round(s_adj - adj_sum, 2)
         s_adj_check["ok"] = abs(s_adj_check["diff"]) < 0.01
 
     checks = [
-        {"label": "營業額總計", "lark": s_rev, "calc": c_rev,
+        {"label": "營業額總計", "reported": s_rev, "calc": c_rev,
          "expr": "購買總金額 ＋ 優惠碼＆回饋金",
          "parts": [{"n": "購買總金額", "v": s_buy},
                    {"n": "優惠碼＆回饋金", "v": s_disc}]},
-        {"label": "總花費", "lark": s_cost, "calc": c_cost,
+        {"label": "總花費", "reported": s_cost, "calc": c_cost,
          "expr": "賣家運費總支付 ＋ 成交＆金流手續費",
          "parts": [{"n": "賣家運費總支付", "v": gsum["賣家運費總支付"]},
                    {"n": "成交＆金流手續費", "v": gsum["成交 ＆ 金流手續費"]}]},
-        {"label": "全部入帳金額", "lark": s_net, "calc": c_net,
+        {"label": "全部入帳金額", "reported": s_net, "calc": c_net,
          "expr": "Σ Income.錢包入帳金額",
          "parts": [{"n": "錢包入帳金額", "v": c_net}]},
     ]
@@ -1659,7 +1700,7 @@ def fetch_income_report(rid="", force=False):
         s_adj_check["expr"] = "Σ Adjustment 明細金額"
         checks.append(s_adj_check)
     for c in checks:
-        c["diff"] = round(c["lark"] - c["calc"], 2)
+        c["diff"] = round(c["reported"] - c["calc"], 2)
         c["ok"] = abs(c["diff"]) < 0.01
 
     # 若「服務費拆項 vs 其他服務費」不符，逐筆訂單比對定位出實際差異訂單與拆項明細
@@ -1744,7 +1785,23 @@ def fetch_income_report(rid="", force=False):
 # 雜支管理（單一統一表「17 雜支帳本」，整合雜支／廣告充值／預支）
 # ============================================================
 EXP_CAT_OPTS = ["雜支", "廣告充值", "預支"]
-EXP_SUB_OPTS = ["其他雜項", "信用卡廣告充值", "當月交店帳號費用", "預支"]
+EXP_SUB_OPTS = list(DB.DEFAULT_EXPENSE_SUBITEMS)
+
+
+def fetch_expense_subitems(force=False):
+    """讀取雜支帳本啟用中的細項分類清單與各分類歷史帳目引用數（含失效版本防遲到回填）。"""
+    b = _B()
+    ck = "expense_subitems"
+    if not force:
+        hit = _cache_get(ck)
+        if hit:
+            return hit
+    epoch = _cache_version()
+    res = DB.list_expense_subitems(b)
+    res["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    return _cache_put(ck, res, expected_epoch=epoch)
+
+
 def _expense_card_options():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_data", "expense_cards.json")
     if not os.path.isfile(path):
@@ -1766,25 +1823,29 @@ def _fnum(v):
 
 def fetch_expenses(force=False):
     """讀取單一統一表「17 雜支帳本」與「匯率參數」，即時計算營運商×月份總帳矩陣與明細清單。"""
+    b = _B()
+    ck = "expenses"
     if not force:
-        hit = _cache_get("expenses")
+        hit = _cache_get(ck)
         if hit:
             return hit
+    epoch = _cache_version()
 
-    b = _B()
     t_exp = _T("T_EXP")
     t_rate = _T("T_RATE")
     t_pers = _T("person")
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         f_exp = ex.submit(V.all_records, b, t_exp, 200, 50000, 1)
         f_rate = ex.submit(V.all_records, b, t_rate, 200, 2000, 1)
         f_pers = ex.submit(V.all_records, b, t_pers, 200, 2000, 1)
         f_spr = ex.submit(DB.list_operator_spreads, b)
+        f_sub = ex.submit(DB.list_expense_subitems, b)
         recs = f_exp.result()
         rate_recs = f_rate.result()
         pers_recs = f_pers.result()
         spreads = f_spr.result()
+        sub_res = f_sub.result()
 
     rate_periods, rates = _build_rate_periods(rate_recs)
 
@@ -1795,7 +1856,8 @@ def fetch_expenses(force=False):
             op_set.add(nm)
 
     cards = set(_expense_card_options())
-    subs = set(EXP_SUB_OPTS)
+    active_subitems = sub_res.get("items") or []
+    active_subs = [x["name"] for x in active_subitems]
     items = []
     matrix_map = {}
 
@@ -1806,9 +1868,7 @@ def fetch_expenses(force=False):
         if op:
             op_set.add(op)
         cat = V.s(r.get("費用類別")).strip() or "雜支"
-        sub = V.s(r.get("細項分類")).strip()
-        if sub:
-            subs.add(sub)
+        sub = V.s(r.get("細項分類"))
         cur = V.s(r.get("幣別")).strip().upper() or "RMB"
         amt = round(_fnum(r.get("原幣金額")), 2)
         rate = round(_fnum(r.get("匯率")), 4)
@@ -1881,14 +1941,15 @@ def fetch_expenses(force=False):
         "yms": yms,
         "ops": sorted(op_set),
         "cats": EXP_CAT_OPTS,
-        "subs": [x for x in EXP_SUB_OPTS] + sorted(subs - set(EXP_SUB_OPTS)),
+        "subs": active_subs,
+        "subitems": active_subitems,
         "cards": sorted(cards),
         "rates": rates,
         "rate_periods": rate_periods,
         "spreads": spreads,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    return _cache_put("expenses", out)
+    return _cache_put(ck, out, expected_epoch=epoch)
 
 
 # ---------- 錢包自動提款一鍵轉提領 & 資金滯留警報 ----------
@@ -1942,6 +2003,8 @@ def fetch_wallet_withdraw_candidates(ym="", batch="", acct="", status="",
     try:
         raw = _batch_raw(force)
         banks = V.all_records(_B(), _T("bank"), 200, 100000, 1)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -2188,6 +2251,7 @@ def convert_wallet_to_withdraw(td_rids):
 
 def fetch_fund_alerts(idle_days=15, force=False):
     """資金滯留與高風險賣場警報（凍結／異常／終止仍有餘額 ＋ 正常賣場超期未提領）。"""
+    b = _B()
     try:
         idle_days = max(1, min(365, int(idle_days or 15)))
     except Exception:
@@ -2198,9 +2262,12 @@ def fetch_fund_alerts(idle_days=15, force=False):
     if cached is not None:
         return cached
 
+    epoch = _cache_version()
     try:
         raw = _batch_raw(force)
-        banks = V.all_records(_B(), _T("bank"), 200, 100000, 1)
+        banks = V.all_records(b, _T("bank"), 200, 100000, 1)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -2338,16 +2405,19 @@ def fetch_fund_alerts(idle_days=15, force=False):
         "items": items,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    return _cache_put(ck, out)
+    return _cache_put(ck, out, expected_epoch=epoch)
 
 
 def fetch_rates(force=False):
     """讀取「匯率參數」表（t_rate），供前端檢視、篩選與增刪改。"""
+    b = _B()
     cached = _cache_get("rates", force)
     if cached is not None:
         return cached
     try:
-        recs = V.all_records(_B(), _T("T_RATE"), 200, 100000, 1)
+        recs = V.all_records(b, _T("T_RATE"), 200, 100000, 1)
+    except DB.MultipleLedgersError:
+        raise
     except Exception as e:
         return {"ok": False, "error": str(e)[:300]}
 
@@ -2595,10 +2665,10 @@ def resolve_effective_rate(op_name, dt_str, ym_str, rate_periods, spreads, rates
 
 def fetch_operator_spreads(force=False):
     """回傳營運商匯差規則清單、全系統營運商即時試算總覽，以及當前基準匯率。"""
+    b = _B()
     cached = _cache_get("op_spreads", force)
     if cached is not None:
         return cached
-    b = _B()
     with ThreadPoolExecutor(max_workers=4) as ex:
         f_pers = ex.submit(V.all_records, b, _T("person"), 200, 5000, 1)
         f_exp = ex.submit(V.all_records, b, _T("T_EXP"), 200, 50000, 1)

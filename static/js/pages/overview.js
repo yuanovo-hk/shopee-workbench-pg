@@ -702,14 +702,13 @@ document.getElementById("faFilterPills")?.addEventListener("click",e=>{
   renderFundAlerts();
 });
 document.getElementById("ovFundConvertBtn")?.addEventListener("click",()=>openWltConvertModal(""));
-/* 初始化：先讀取作用中年度 Base（隔離快取鍵），再載入全部真實資料 */
+/* 初始化：單帳套架構直接載入全部資料，不依賴多帳套切換 */
 async function boot(){
   renderShop();               // 資料未到時先渲染空表
   _ovRefresh();
   fetch(API_BASE+"/health",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(d=>{
     if(d&&typeof d.local_desktop==="boolean") SERVER_LOCAL_DESKTOP=IS_LOCAL_HOST&&Boolean(d.local_desktop);
   }).catch(()=>{});
-  await loadBases();
   await syncAll();
   _ovRefresh();
   // 同步預載總覽需要的四類資料（皆優先讀取本機快取，極速呈圖再由網路刷新）

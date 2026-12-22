@@ -1,15 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""PostgreSQL 相容層（取代舊版 lark-cli 包裝，提供相同介面供所有報表與匯入模組使用）。"""
+"""PostgreSQL 讀寫相容層，提供統一介面供所有報表與匯入模組使用。"""
 import pg_db as DB
-
-
-def use_http():
-    return False
-
-
-def run(*args, **kwargs):
-    raise RuntimeError("PostgreSQL 版不呼叫 lark-cli")
 
 
 def table_list(base):

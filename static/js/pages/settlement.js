@@ -39,20 +39,20 @@ function stlChecks(s){
         D=n("賣場優惠券D"),E=n("非當月個案調整E");
   const tot=n("合計總金額"),inv=n("應開立發票金額"),net=n("銷售金額未稅"),vat=n("營業稅");
   const c=[
-    {label:"合計總金額",expr:"A ＋ B ＋ C ＋ D",lark:tot,calc:A+B+C+D,
+    {label:"合計總金額",expr:"A ＋ B ＋ C ＋ D",reported:tot,calc:A+B+C+D,
      parts:[{n:"A 商品金額",v:A},{n:"B 運費",v:B},{n:"C 退款",v:C},{n:"D 優惠券",v:D}],
      ok:s.檢核1_合計==="PASS"},
-    {label:"應開立發票金額",expr:"合計總金額 ＋ E",lark:inv,calc:tot+E,
+    {label:"應開立發票金額",expr:"合計總金額 ＋ E",reported:inv,calc:tot+E,
      parts:[{n:"合計總金額",v:tot},{n:"E 非當月調整",v:E}],
      ok:s.檢核2_應開==="PASS"},
-    {label:"應開立發票金額",expr:"銷售金額未稅 ＋ 營業稅",lark:inv,calc:net+vat,
+    {label:"應開立發票金額",expr:"銷售金額未稅 ＋ 營業稅",reported:inv,calc:net+vat,
      parts:[{n:"銷售金額未稅",v:net},{n:"營業稅",v:vat}],
      ok:s.檢核3_未稅營業稅==="PASS"},
-    {label:"營業稅",expr:"應開立發票金額 − ROUND(應開立發票金額 ÷ 1.05)",lark:vat,calc:inv-Math.round(inv/1.05),
+    {label:"營業稅",expr:"應開立發票金額 − ROUND(應開立發票金額 ÷ 1.05)",reported:vat,calc:inv-Math.round(inv/1.05),
      parts:[{n:"含稅 ÷ 1.05 → ROUND",v:Math.round(inv/1.05)},{n:"含稅 − 未稅",v:inv-Math.round(inv/1.05)}],
      ok:s.檢核4_營業稅率==="PASS"},
   ];
-  c.forEach(x=>{x.diff=Math.round((x.lark-x.calc)*100)/100;});
+  c.forEach(x=>{x.diff=Math.round((x.reported-x.calc)*100)/100;});
   return c;
 }
 const STL_CK=["檢核1_合計","檢核2_應開","檢核3_未稅營業稅","檢核4_營業稅率"];
@@ -295,7 +295,7 @@ async function loadSettlements(force,opt){
           "dlimit="+STD_PG.limit,"doffset="+STD_PG.offset);
   const url=API_BASE+"/api/settlements?"+qs.join("&");
   const useCache=!force&&STL_PG.offset===0&&STD_PG.offset===0;
-  // 先渲染本機快取：開頁立即可見，不必等 Lark 的 4 秒
+  // 先渲染本機快取：開頁立即可見，隨後由 PostgreSQL 最新查詢結果覆蓋
   if(useCache){
     const c=cacheLoad("settlements");
     if(c){

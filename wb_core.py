@@ -90,82 +90,10 @@ _ALLOWED_ORIGINS = {
     f"http://[::1]:{PORT}",
 }
 
-_base_lock = threading.Lock()
-_active_cache = {"code": str(_cfg.get("active_year") or "2026"), "year": str(_cfg.get("active_year") or "2026")}
-_base_loaded = False
-
-
-def _ensure_ledger_loaded():
-    global _base_loaded
-    if _base_loaded:
-        return
-    with _base_lock:
-        if _base_loaded:
-            return
-        try:
-            row = DB.active_ledger()
-            _active_cache["code"] = row["code"]
-            _active_cache["year"] = row["year"]
-            _base_loaded = True
-        except Exception:
-            pass
-
 
 def get_base():
-    _ensure_ledger_loaded()
-    with _base_lock:
-        return _active_cache["code"]
-
-
-def get_year():
-    _ensure_ledger_loaded()
-    with _base_lock:
-        return _active_cache["year"]
-
-
-def get_base_info():
-    rows = DB.list_ledgers()
-    act = DB.active_ledger()
-    with _base_lock:
-        _active_cache["code"] = act["code"]
-        _active_cache["year"] = act["year"]
-    return {
-        "ok": True,
-        "engine": "postgresql",
-        "active_year": act["year"],
-        "active_base": act["code"],
-        "bases": [
-            {
-                "year": r["year"],
-                "base_token": r["code"],
-                "label": r["label"],
-                "active": bool(r["is_active"]),
-            }
-            for r in rows
-        ],
-    }
-
-
-def switch_base(year, save=True):
-    row = DB.switch_ledger(year)
-    if not row:
-        return {"ok": False, "error": f"尚未建立 {year} 年度帳套"}
-    with _base_lock:
-        _active_cache["code"] = row["code"]
-        _active_cache["year"] = row["year"]
-    return get_base_info()
-
-
-def register_base(year, base_token="", label="", activate=False):
-    try:
-        row = DB.add_ledger(year, label=label, activate=activate)
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
-    if activate:
-        with _base_lock:
-            _active_cache["code"] = row["code"]
-            _active_cache["year"] = row["year"]
-    return get_base_info()
+    """取得單帳套架構下解析出的唯一 ledger_code（若偵測到多帳套則拋出 MultipleLedgersError）。"""
+    return DB.resolve_single_ledger()
 
 
 def tbl(key_or_name, base_tok=None):

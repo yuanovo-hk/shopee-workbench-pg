@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """進帳報表四個 sheet 的解析與寫入（供上傳流程與 CLI 共用）
 
-Excel 進帳報表的 4 個 sheet → Lark 4 張表：
+Excel 進帳報表的 4 個 sheet → PostgreSQL 4 張業務表：
     Summary            → Summary（由 v3_import_income 負責）
     Income             → Income（訂單級明細）
     Service Fee Details→ Service Fee Details（一行一訂單，四方案欄＋費用合計）
@@ -33,7 +33,7 @@ ALIAS = {
     "蝦皮補貼": "蝦皮補貼金額",
 }
 
-# Service Fee 方案欄（Excel 標題關鍵字 → Lark 欄位；蝦幣回饋須在免運及進階賣家專案之前，避免減免0.5%括號字樣誤命中）
+# Service Fee 方案欄（Excel 標題關鍵字 → 資料庫欄位；蝦幣回饋須在免運及進階賣家專案之前，避免減免0.5%括號字樣誤命中）
 FEEMAP = {
     "免運補貼": "免運補貼方案(長期版) 7% 服務費",
     "蝦幣回饋": "蝦幣回饋專案(長期版5倍) 1.5%",

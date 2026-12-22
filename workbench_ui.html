@@ -76,6 +76,10 @@
     <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
     <span class="nav-t">雜支帳本</span>
   </button>
+  <button class="nav" data-view="expense-sub" data-group="雜支管理" title="新增細項">
+    <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
+    <span class="nav-t">新增細項</span>
+  </button>
 
   <div class="nav-label">基礎資訊</div>
   <button class="nav" data-view="company" data-group="基礎資訊" title="公司">
@@ -125,7 +129,7 @@
 
 <main class="main" id="mainPane">
 
-  <!-- 頂部工具列：左側收合側欄與頁面路徑，右側固定為 Lark Base 狀態膠囊（文字藍色 #3370FF，固定兩態，勿改用語） -->
+  <!-- 頂部工具列：左側收合側欄與頁面路徑，右側固定為 PostgreSQL 連線狀態膠囊 -->
   <header class="topbar">
     <button type="button" class="side-toggle" id="btnSideToggle" aria-label="收合或展開側邊欄" aria-expanded="true" title="收合／展開側邊欄（寬表時更方便檢視）">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -910,6 +914,67 @@
       </div>
     </div>
     <div class="hint">所有資料統一寫入 PostgreSQL「17 雜支帳本」單表管理；點任一「營運商 × 月份」列可展開當月全部分類明細並直接新增、編輯或刪除。</div>
+  </section>
+
+  <!-- ============ 新增細項（雜支帳本細項分類管理） ============ -->
+  <section class="view" id="v-expense-sub">
+    <div class="top">
+      <div><h1>新增細項</h1>
+        <p>管理「17 雜支帳本」的細項分類選項，支援新增、修改與停用刪除；異動後即時同步至新增雜支表單，刪除不影響歷史雜支帳目。</p></div>
+      <div class="sp">
+        <span class="chip" id="expSubCount">—</span>
+        <button type="button" class="btn" id="expSubGoExpense">← 返回雜支帳本</button>
+        <button type="button" class="btn pri" id="expSubAddBtn">＋ 新增細項分類</button>
+      </div>
+    </div>
+
+    <div class="kpis kbx" id="expSubKpis"></div>
+
+    <div class="card">
+      <div class="card-h">
+        <h2>細項分類清單</h2>
+        <span class="sub" id="expSubMeta">即時持久化至 PostgreSQL，與雜支帳本新增表單同步</span>
+      </div>
+      <div class="filters exp-sub-bar exp-sub-quick" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
+        <span class="fl" style="font-weight:500;color:var(--ink2)">快速新增</span>
+        <input id="expSubQuickName" placeholder="輸入細項分類名稱（例：包材費、快遞運費）" maxlength="50">
+        <button type="button" class="btn pri sm" id="expSubQuickAdd">＋ 新增分類</button>
+        <span class="sub exp-sub-tip" style="font-size:12px;color:var(--ink3)">自動去除前後空白，拒絕空白與重名</span>
+      </div>
+      <div class="filters exp-sub-bar">
+        <input id="expSubQ" placeholder="搜尋細項分類名稱">
+        <select id="expSubUsageFilter">
+          <option value="">全部引用狀態</option>
+          <option value="used">已有歷史帳目引用</option>
+          <option value="unused">尚未引用（0 筆）</option>
+        </select>
+        <button type="button" class="reset" id="expSubReset">清除篩選</button>
+        <span class="found" id="expSubFound"></span>
+      </div>
+      <div class="tw"><table>
+        <thead><tr>
+          <th style="width:86px">排序</th>
+          <th>細項分類名稱</th>
+          <th>歷史帳目引用</th>
+          <th>建立時間</th>
+          <th>更新時間</th>
+          <th style="width:150px">操作</th>
+        </tr></thead>
+        <tbody id="tbExpSub"></tbody>
+      </table></div>
+      <div class="empty" id="emExpSub" style="display:none">沒有符合條件的細項分類</div>
+      <div class="filters" id="expSubPager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="expSubPrev">← 上一頁</button>
+        <span class="found" id="expSubPage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="expSubNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="expSubSize">
+          <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
+        </select>
+        <span class="found" id="expSubRange"></span>
+      </div>
+    </div>
+    <div class="hint">說明：刪除細項分類採用「停用（軟刪除）」機制，僅會從「新增雜支表單」的細項分類選項中移除，絕對不會刪除或修改任何歷史雜支帳目；歷史帳目仍可完整查詢、統計、顯示與編輯原分類，日後亦可重新新增同名分類。</div>
   </section>
 
   <!-- ============ 公司 ============ -->

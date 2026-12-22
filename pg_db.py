@@ -74,6 +74,22 @@ class MonthLockedError(RuntimeError):
             f"如需異動請先至「關帳與備份」解鎖該月份。"
         )
 
+
+class MultipleLedgersError(RuntimeError):
+    """資料庫偵測到多個不同 ledger_code（舊多帳套殘留），為防止誤讀寫而安全阻擋操作。"""
+
+    def __init__(self, codes_by_table):
+        self.codes_by_table = {k: sorted(v) for k, v in (codes_by_table or {}).items() if v}
+        self.ledger_codes = sorted({c for vals in self.codes_by_table.values() for c in vals})
+        details = "；".join(
+            f"{tbl}: {', '.join(codes)}" for tbl, codes in sorted(self.codes_by_table.items())
+        )
+        super().__init__(
+            f"偵測到資料庫存在多個不同帳套識別碼（{', '.join(self.ledger_codes)}），"
+            f"歸屬不明，已安全阻止讀寫操作以免誤讀或污染資料；請人工確認並清理後再重新啟動。"
+            f"（來源明細：{details}）"
+        )
+
 # 各表公式／查詢欄位集合（供 field_list 與 writable_fields 識別）
 FORMULA_FIELDS = {
     "03 銀行帳戶": {"銀行全稱"},
@@ -193,7 +209,7 @@ def storage_root():
 
 
 def close_pool():
-    global _POOL
+    global _POOL, _SCHEMA_READY
     with _POOL_LOCK:
         if _POOL is not None:
             try:
@@ -201,6 +217,7 @@ def close_pool():
             except Exception:
                 pass
             _POOL = None
+        _SCHEMA_READY = False
 
 
 atexit.register(close_pool)
@@ -211,9 +228,13 @@ def get_pool():
     if _POOL is not None and _SCHEMA_READY:
         return _POOL
     with _POOL_LOCK:
-        if _POOL is None:
+        if _POOL is not None and _SCHEMA_READY:
+            return _POOL
+        created_now = False
+        pool = _POOL
+        if pool is None:
             pg = load_config().get("pg") or {}
-            _POOL = ConnectionPool(
+            pool = ConnectionPool(
                 conninfo=pg_dsn(),
                 min_size=int(pg.get("min_size", 2)),
                 max_size=int(pg.get("max_size", 20)),
@@ -221,16 +242,68 @@ def get_pool():
                 open=True,
                 timeout=15.0,
             )
-        if not _SCHEMA_READY:
-            _apply_schema(_POOL)
-            _SCHEMA_READY = True
+            created_now = True
+        try:
+            if not _SCHEMA_READY:
+                _apply_schema(pool)
+                _SCHEMA_READY = True
+            _POOL = pool
+        except Exception:
+            _SCHEMA_READY = False
+            if created_now:
+                try:
+                    pool.close()
+                except Exception:
+                    pass
+                _POOL = None
+            raise
     return _POOL
+
+
+def _assert_existing_tables_have_ledger_code(cur):
+    """冷啟套用 schema.sql 前先核對既有業務／系統表是否缺少 ledger_code 欄位。
+
+    - 全新空庫（表尚不存在）：直接放行，由 schema.sql 正常建表與建索引；
+    - 既有表已存在但缺少 ledger_code：立即拋出明確指出表名與 ledger_code 的 RuntimeError，
+      絕不自動猜補代碼、不改動既有資料，亦不外洩未指明表名的原始 UndefinedColumn 錯誤。
+    """
+    cur.execute(
+        """
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = current_schema()
+          AND table_name = ANY(%s)
+        """,
+        (list(_LEDGER_DATA_TABLES),),
+    )
+    existing_tables = sorted(r["table_name"] for r in cur.fetchall() if r.get("table_name"))
+    if not existing_tables:
+        return
+    cur.execute(
+        """
+        SELECT table_name
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = ANY(%s)
+          AND column_name = 'ledger_code'
+        """,
+        (existing_tables,),
+    )
+    have_col = {r["table_name"] for r in cur.fetchall() if r.get("table_name")}
+    missing_tables = [t for t in existing_tables if t not in have_col]
+    if missing_tables:
+        detail = "、".join(missing_tables)
+        raise RuntimeError(
+            f"本機 PostgreSQL 既有資料表缺少必要欄位 ledger_code：{detail}。"
+            "請人工核對並補齊 schema.sql 結構後重試（系統不會自動猜補帳套代碼或改動既有資料）。"
+        )
 
 
 def _apply_schema(pool):
     sql = (HERE / "schema.sql").read_text(encoding="utf-8-sig")
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_existing_tables_have_ledger_code(cur)
             cur.execute(sql)
             cur.execute(
                 """
@@ -320,7 +393,7 @@ def _rids(v):
 
 
 def _clean_field_values(f):
-    """正規化關聯欄位為純 record_id 字串陣列，清除 Lark 空關聯字典，確保生成索引欄穩定命中。"""
+    """正規化關聯欄位為純 record_id 字串陣列，清除空關聯字典，確保生成索引欄穩定命中。"""
     for k, v in list(f.items()):
         if isinstance(v, list) and v and isinstance(v[0], dict):
             if "file_token" in v[0] or "token" in v[0]:
@@ -506,10 +579,10 @@ def _refresh_tax_company_checks(cur, ledger):
             or f.get("檢核4_統編") != old_c4
             or f.get("檢核結果") != old_res
         ):
-            updates.append((Jsonb(f), row["record_id"]))
+            updates.append((Jsonb(f), ledger, row["record_id"]))
     if updates:
         cur.executemany(
-            "UPDATE t_12_tax SET fields = %s, updated_at = now() WHERE record_id = %s",
+            "UPDATE t_12_tax SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
             updates,
         )
 
@@ -547,10 +620,10 @@ def _refresh_shop_lookups(cur, ledger, shop_rids=None):
         f["銀行戶名"] = _lookup("關聯：銀行帳戶", bank, "銀行戶名")
         f["銀行帳號"] = _lookup("關聯：銀行帳戶", bank, "銀行帳號")
         f["門號者"] = _lookup("關聯：門號", phon, "門號者")
-        updates.append((Jsonb(f), row["record_id"]))
+        updates.append((Jsonb(f), ledger, row["record_id"]))
     if updates:
         cur.executemany(
-            "UPDATE t_05_shop SET fields = %s, updated_at = now() WHERE record_id = %s",
+            "UPDATE t_05_shop SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
             updates,
         )
 
@@ -630,10 +703,10 @@ def _refresh_summary_rollups(cur, ledger, summary_rids=None):
         passed = abs(rev_diff) < 0.01 and abs(net_diff) < 0.01
         f["彙總檢核"] = "PASS" if passed else "FAIL"
         f["檢核摘要"] = "營業額與入帳皆相符" if passed else f"營業額差 {rev_diff} ／入帳差 {net_diff}"
-        updates.append((Jsonb(f), row["record_id"]))
+        updates.append((Jsonb(f), ledger, row["record_id"]))
     if updates:
         cur.executemany(
-            "UPDATE t_income_summary SET fields = %s, updated_at = now() WHERE record_id = %s",
+            "UPDATE t_income_summary SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
             updates,
         )
 
@@ -669,10 +742,10 @@ def _refresh_adjustment_rollups(cur, ledger, adj_rids=None):
     for row in cur.fetchall():
         f = dict(row["fields"])
         f["累計帳款調整"] = round(float(row["adj_sum"]), 2)
-        updates.append((Jsonb(f), row["record_id"]))
+        updates.append((Jsonb(f), ledger, row["record_id"]))
     if updates:
         cur.executemany(
-            "UPDATE t_adjustment SET fields = %s, updated_at = now() WHERE record_id = %s",
+            "UPDATE t_adjustment SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
             updates,
         )
 
@@ -720,10 +793,10 @@ def _refresh_wallet_rollups(cur, ledger, report_rids=None):
         f["筆數差異"] = cnt_diff
         f["彙總檢核"] = "PASS" if passed else "FAIL"
         f["檢核摘要"] = "金額與筆數皆相符" if passed else f"金額差 {amt_diff} ／筆數差 {cnt_diff}"
-        updates.append((Jsonb(f), row["record_id"]))
+        updates.append((Jsonb(f), ledger, row["record_id"]))
     if updates:
         cur.executemany(
-            "UPDATE t_wallet_report SET fields = %s, updated_at = now() WHERE record_id = %s",
+            "UPDATE t_wallet_report SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
             updates,
         )
 
@@ -931,30 +1004,36 @@ def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True, aud
 
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             if run_hooks:
                 _assert_not_locked(cur, ledger, bname, [f for _, f in prepared])
                 _enrich_before_write(cur, ledger, bname, [f for _, f in prepared])
-            cur.executemany(
-                f"""
-                INSERT INTO {pgt} (record_id, ledger_code, fields)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (record_id) DO UPDATE
-                    SET ledger_code = EXCLUDED.ledger_code,
-                        fields = EXCLUDED.fields,
-                        updated_at = now()
-                """,
-                [(rid, ledger, Jsonb(f)) for rid, f in prepared],
-            )
+            for rid, f in prepared:
+                cur.execute(
+                    f"""
+                    INSERT INTO {pgt} (record_id, ledger_code, fields)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (record_id) DO UPDATE
+                        SET fields = EXCLUDED.fields,
+                            updated_at = now()
+                        WHERE {pgt}.ledger_code = EXCLUDED.ledger_code
+                    """,
+                    (rid, ledger, Jsonb(f)),
+                )
+                if cur.rowcount != 1:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise ValueError(f"寫入衝突：紀錄 {rid!r} 已屬於其他帳套，拒絕覆寫或轉移歸屬")
             if run_hooks:
                 _after_write_hooks(cur, ledger, bname, [f for _, f in prepared], created_rids=rids)
             if audit and run_hooks:
                 _record_audit_create(cur, ledger, bname, prepared)
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return rids
 
 
 def batch_update(ledger, table, mapping, run_hooks=True, audit=True):
-    """批次部分更新紀錄（合併原 fields，與 Lark 行為一致）。"""
+    """批次部分更新紀錄（合併原 fields，全同交易鎖定與驗證單帳套歸屬）。"""
     if not mapping:
         return
     bname = biz_table(table)
@@ -963,11 +1042,14 @@ def batch_update(ledger, table, mapping, run_hooks=True, audit=True):
     rids = list(mapping.keys())
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
-                f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s)",
+                f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s) FOR UPDATE",
                 (ledger, rids),
             )
             existing = {r["record_id"]: dict(r["fields"]) for r in cur.fetchall()}
+            if len(existing) < len(set(rids)):
+                _assert_single_ledger_write(cur, ledger)
             before_snap = {rid: dict(f) for rid, f in existing.items()}
             merged = []
             for rid, patch in mapping.items():
@@ -990,14 +1072,19 @@ def batch_update(ledger, table, mapping, run_hooks=True, audit=True):
                 check_rows = [before_snap[rid] for rid, _ in merged] + [f for _, f in merged]
                 _assert_not_locked(cur, ledger, bname, check_rows)
                 _enrich_before_write(cur, ledger, bname, [f for _, f in merged])
-            cur.executemany(
-                f"UPDATE {pgt} SET fields = %s, updated_at = now() WHERE record_id = %s",
-                [(Jsonb(f), rid) for rid, f in merged],
-            )
+            for rid, f in merged:
+                cur.execute(
+                    f"UPDATE {pgt} SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
+                    (Jsonb(f), ledger, rid),
+                )
+                if cur.rowcount != 1:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise LookupError(f"找不到目標帳套 {ledger!r} 之紀錄 {rid!r}，更新已中止")
             if run_hooks:
                 _after_write_hooks(cur, ledger, bname, [f for _, f in merged], created_rids=[rid for rid, _ in merged])
             if audit and run_hooks:
                 _record_audit_update(cur, ledger, bname, before_snap, merged)
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
 
 
@@ -1009,11 +1096,14 @@ def batch_delete(ledger, table, record_ids, audit=True):
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
-                f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s)",
+                f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s) FOR UPDATE",
                 (ledger, list(record_ids)),
             )
             old_pairs = [(r["record_id"], dict(r["fields"])) for r in cur.fetchall()]
+            if len(old_pairs) < len(set(record_ids)):
+                _assert_single_ledger_write(cur, ledger)
             old_rows = [f for _, f in old_pairs]
             if old_rows:
                 _assert_not_locked(cur, ledger, bname, old_rows)
@@ -1022,10 +1112,14 @@ def batch_delete(ledger, table, record_ids, audit=True):
                 (ledger, list(record_ids)),
             )
             deleted = cur.rowcount
+            if deleted != len(old_pairs):
+                _assert_single_ledger_write(cur, ledger)
+                raise LookupError(f"刪除筆數不一致（預期 {len(old_pairs)}、實際 {deleted}），交易已回滾")
             if deleted:
                 _after_write_hooks(cur, ledger, bname, old_rows, created_rids=None)
                 if audit:
                     _record_audit_delete(cur, ledger, bname, old_pairs)
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return deleted
 
@@ -1035,6 +1129,7 @@ def recompute_all_formulas(ledger):
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             _refresh_shop_lookups(cur, ledger)
             # 補齊 Service Fee Details 缺漏或空字典格式的「關聯：進帳報表」
             cur.execute(
@@ -1099,13 +1194,17 @@ def recompute_all_formulas(ledger):
             for r in cur.fetchall():
                 f = dict(r["fields"])
                 _compute_settlement_checks(f)
-                stl_ups.append((Jsonb(f), r["record_id"]))
+                stl_ups.append((Jsonb(f), ledger, r["record_id"]))
             if stl_ups:
-                cur.executemany("UPDATE t_10_settlement SET fields = %s, updated_at = now() WHERE record_id = %s", stl_ups)
+                cur.executemany(
+                    "UPDATE t_10_settlement SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
+                    stl_ups,
+                )
             _refresh_tax_company_checks(cur, ledger)
             _refresh_adjustment_rollups(cur, ledger)
             _refresh_summary_rollups(cur, ledger)
             _refresh_wallet_rollups(cur, ledger)
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
 
 
@@ -1575,34 +1674,57 @@ def save_attachment(ledger, table, record_id, field_name, src_path, filename=Non
 
     att_entry = [{"name": disp, "file_token": token, "size": len(data)}]
     pool = get_pool()
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            rel_path = _resolve_attachment_rel_path(cur, ledger, bname, record_id, disp)
-            abs_path = storage_root() / rel_path
-            abs_path.parent.mkdir(parents=True, exist_ok=True)
-            abs_path.write_bytes(data)
-            cur.execute(
-                """
-                INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (token, ledger, bname, record_id, field_name, disp, sha, len(data), rel_path),
-            )
-            cur.execute(
-                f"UPDATE {pgt} SET fields = fields || %s::jsonb, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
-                (json.dumps({field_name: att_entry}, ensure_ascii=False), ledger, record_id),
-            )
-        conn.commit()
+    abs_path = None
+    try:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                rel_path = _resolve_attachment_rel_path(cur, ledger, bname, record_id, disp)
+                abs_path = storage_root() / rel_path
+                abs_path.parent.mkdir(parents=True, exist_ok=True)
+                abs_path.write_bytes(data)
+                cur.execute(
+                    """
+                    INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (token, ledger, bname, record_id, field_name, disp, sha, len(data), rel_path),
+                )
+                cur.execute(
+                    f"UPDATE {pgt} SET fields = fields || %s::jsonb, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
+                    (json.dumps({field_name: att_entry}, ensure_ascii=False), ledger, record_id),
+                )
+                if cur.rowcount != 1:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise LookupError(f"找不到目標帳套 {ledger!r} 之紀錄 {record_id!r}，附件未寫入")
+                _assert_single_ledger_write(cur, ledger)
+            conn.commit()
+    except Exception:
+        if abs_path is not None:
+            try:
+                abs_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return True, token
 
 
-def get_attachment_path(token):
+def get_attachment_path(token, ledger=None):
+    """依 token 取得本機附件路徑（強制即時單帳套檢核並限定 ledger_code，絕不跨帳套取檔）。"""
+    resolved = resolve_single_ledger()
     if not token:
         return None
+    if ledger is not None:
+        req = str(ledger).strip()
+        if req and req != resolved:
+            return None
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT storage_path, filename FROM attachments WHERE token = %s", (token,))
+            cur.execute(
+                "SELECT storage_path, filename FROM attachments WHERE ledger_code = %s AND token = %s",
+                (resolved, token),
+            )
             row = cur.fetchone()
     if not row:
         return None
@@ -1610,60 +1732,202 @@ def get_attachment_path(token):
     return str(p) if p.is_file() else None
 
 
-# ==================== 帳套（年度）管理 ====================
+def get_attachment_paths_batch(tokens, ledger):
+    """以單次 SQL 批次查詢指定已驗證單帳套之本機附件路徑（僅回傳實際存在於磁碟的檔案）。
 
-def list_ledgers():
-    pool = get_pool()
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT code, year, label, is_active FROM ledgers ORDER BY year DESC")
-            return cur.fetchall()
-
-
-def active_ledger():
-    rows = list_ledgers()
-    for r in rows:
-        if r["is_active"]:
-            return r
-    if rows:
-        return rows[0]
-    return {"code": "2026", "year": "2026", "label": "2026 年度", "is_active": True}
-
-
-def switch_ledger(year):
-    y = str(year or "").strip()
-    pool = get_pool()
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT code, year, label FROM ledgers WHERE year = %s OR code = %s", (y, y))
-            row = cur.fetchone()
-            if not row:
-                return None
-            cur.execute("UPDATE ledgers SET is_active = (code = %s)", (row["code"],))
-        conn.commit()
-    return row
-
-
-def add_ledger(year, label="", activate=False):
-    y = str(year or "").strip()
-    if not re.fullmatch(r"20\d{2}", y):
-        raise ValueError(f"年度格式不正確（需為 4 碼西元年，如 2027）：{y}")
-    lbl = (label or f"{y} 年度").strip()
+    報表清單組裝前由入口先執行一次即時 resolve_single_ledger()，再呼叫本函式批次對應，
+    避免迴圈內對每筆附件重掃 28 張表造成 N+1 效能退化。
+    """
+    led = str(ledger or "").strip()
+    if not led:
+        raise ValueError("缺少已驗證的單帳套識別碼 ledger")
+    uniq_tokens = list(dict.fromkeys(str(t).strip() for t in (tokens or []) if str(t or "").strip()))
+    if not uniq_tokens:
+        return {}
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO ledgers (code, year, label, is_active)
-                VALUES (%s, %s, %s, FALSE)
-                ON CONFLICT (code) DO UPDATE SET label = EXCLUDED.label
+                SELECT token, storage_path, filename
+                FROM attachments
+                WHERE ledger_code = %s AND token = ANY(%s)
                 """,
-                (y, y, lbl),
+                (led, uniq_tokens),
             )
-            if activate:
-                cur.execute("UPDATE ledgers SET is_active = (code = %s)", (y,))
+            rows = cur.fetchall()
+    root = storage_root()
+    out = {}
+    for row in rows:
+        tok = row.get("token") or ""
+        sp = row.get("storage_path") or ""
+        if not (tok and sp):
+            continue
+        p = root / sp
+        if p.is_file():
+            out[tok] = str(p)
+    return out
+
+
+# ==================== 單帳套唯一資料來源解析與舊多庫防誤讀寫 ====================
+
+DEFAULT_SINGLE_LEDGER_CODE = "main"
+_SINGLE_LEDGER_LOCK = threading.Lock()
+_SINGLE_LEDGER_CODE = None
+_MULTI_LEDGER_CONFLICT_HOOKS = []
+
+# 所有含 ledger_code 欄位之資料表（用於啟動與動態掃描，確保舊多庫絕不被靜默誤讀寫）
+_LEDGER_DATA_TABLES = tuple(
+    [pgt for _, pgt in TABLE_SPECS]
+    + ["attachments", "closed_months", "audit_logs", "t_operator_rate_spread", "t_expense_subitem"]
+)
+
+
+def register_multi_ledger_conflict_hook(fn):
+    """註冊偵測到多帳套衝突時的清除回呼（如清除記憶體報表快取）。"""
+    if callable(fn) and fn not in _MULTI_LEDGER_CONFLICT_HOOKS:
+        _MULTI_LEDGER_CONFLICT_HOOKS.append(fn)
+
+
+def _notify_multi_ledger_conflict():
+    """偵測到多帳套衝突時立即清除任何殘留解析值與報表快取，防止後續回傳舊快取。"""
+    global _SINGLE_LEDGER_CODE
+    with _SINGLE_LEDGER_LOCK:
+        _SINGLE_LEDGER_CODE = None
+    for fn in list(_MULTI_LEDGER_CONFLICT_HOOKS):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def reset_single_ledger_cache():
+    """清除記憶體中已解析的單帳套識別快取（供測試或重置環境使用）。"""
+    global _SINGLE_LEDGER_CODE
+    with _SINGLE_LEDGER_LOCK:
+        _SINGLE_LEDGER_CODE = None
+
+
+def _scan_distinct_ledgers(cur):
+    """掃描 ledgers 與所有業務／系統資料表中的非空帳套識別碼。"""
+    codes_by_table = {}
+    cur.execute("SELECT DISTINCT BTRIM(COALESCE(code, '')) AS c FROM ledgers WHERE BTRIM(COALESCE(code, '')) <> ''")
+    l_codes = {r["c"] for r in cur.fetchall() if r.get("c")}
+    if l_codes:
+        codes_by_table["ledgers"] = l_codes
+    for pgt in _LEDGER_DATA_TABLES:
+        cur.execute(
+            f"SELECT DISTINCT BTRIM(COALESCE(ledger_code, '')) AS c FROM {pgt} "
+            f"WHERE BTRIM(COALESCE(ledger_code, '')) <> ''"
+        )
+        t_codes = {r["c"] for r in cur.fetchall() if r.get("c")}
+        if t_codes:
+            codes_by_table[pgt] = t_codes
+    all_codes = {c for vals in codes_by_table.values() for c in vals}
+    return all_codes, codes_by_table
+
+
+def _assert_single_ledger_write(cur, ledger):
+    """在寫入交易內強制驗證單帳套完整性，阻擋多帳套衝突或寫入第二個不同的 ledger_code。"""
+    target = str(ledger or "").strip()
+    if not target:
+        raise ValueError("寫入時缺少有效的單一帳套識別碼")
+    all_codes, codes_by_table = _scan_distinct_ledgers(cur)
+    if len(all_codes) > 1:
+        _notify_multi_ledger_conflict()
+        raise MultipleLedgersError(codes_by_table)
+    if len(all_codes) == 1:
+        existing = next(iter(all_codes))
+        if target != existing:
+            raise ValueError(
+                f"單帳套模式禁止寫入第二個不同的帳套代碼：{target!r}（目前唯一帳套為 {existing!r}）"
+            )
+        return existing
+
+    # 全新空庫：加交易諮詢鎖避免併發寫入不同代碼
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('single_ledger_init'))")
+    all_codes, codes_by_table = _scan_distinct_ledgers(cur)
+    if len(all_codes) > 1:
+        _notify_multi_ledger_conflict()
+        raise MultipleLedgersError(codes_by_table)
+    if len(all_codes) == 1:
+        existing = next(iter(all_codes))
+        if target != existing:
+            raise ValueError(
+                f"單帳套模式禁止寫入第二個不同的帳套代碼：{target!r}（目前唯一帳套為 {existing!r}）"
+            )
+        return existing
+
+    cur.execute(
+        """
+        INSERT INTO ledgers (code, year, label, is_active)
+        VALUES (%s, %s, 'PostgreSQL 總帳庫', TRUE)
+        ON CONFLICT (code) DO NOTHING
+        """,
+        (target, target),
+    )
+    return target
+
+
+def resolve_single_ledger(force=False):
+    """即時解析單一帳套識別碼（不依賴長駐記憶體暖機快取，確保任何外部插入第二代碼皆立即偵測）：
+
+    1. 若資料庫出現 >= 2 種不同非空 ledger_code（含 ledgers 與所有業務表），
+       立即清除快取且絕不合併、不刪除、不任選，直接拋出 MultipleLedgersError 阻止讀寫。
+    2. 若既有單庫恰有 1 種 ledger_code（如 '2025'、'shop_main'、'2026'、'main'），
+       自動沿用該唯一識別碼；若 ledgers 尚未記錄該識別碼則補齊單一列以維持一致性。
+    3. 若為全新空庫（0 種 ledger_code），以交易諮詢鎖原子初始化預設單一識別 'main'。
+    """
+    global _SINGLE_LEDGER_CODE
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            all_codes, codes_by_table = _scan_distinct_ledgers(cur)
+            if len(all_codes) > 1:
+                _notify_multi_ledger_conflict()
+                raise MultipleLedgersError(codes_by_table)
+
+            if len(all_codes) == 1:
+                code = next(iter(all_codes))
+                if "ledgers" not in codes_by_table:
+                    cur.execute(
+                        """
+                        INSERT INTO ledgers (code, year, label, is_active)
+                        VALUES (%s, %s, 'PostgreSQL 總帳庫', TRUE)
+                        ON CONFLICT (code) DO NOTHING
+                        """,
+                        (code, code),
+                    )
+                    conn.commit()
+                with _SINGLE_LEDGER_LOCK:
+                    _SINGLE_LEDGER_CODE = code
+                return code
+
+            # 全新空庫：加交易諮詢鎖避免併發首次初始化衝突
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('single_ledger_init'))")
+            all_codes, codes_by_table = _scan_distinct_ledgers(cur)
+            if len(all_codes) > 1:
+                _notify_multi_ledger_conflict()
+                raise MultipleLedgersError(codes_by_table)
+            if len(all_codes) == 1:
+                code = next(iter(all_codes))
+                with _SINGLE_LEDGER_LOCK:
+                    _SINGLE_LEDGER_CODE = code
+                return code
+
+            code = DEFAULT_SINGLE_LEDGER_CODE
+            cur.execute(
+                """
+                INSERT INTO ledgers (code, year, label, is_active)
+                VALUES (%s, %s, 'PostgreSQL 總帳庫', TRUE)
+                ON CONFLICT (code) DO NOTHING
+                """,
+                (code, code),
+            )
         conn.commit()
-    return {"code": y, "year": y, "label": lbl}
+    with _SINGLE_LEDGER_LOCK:
+        _SINGLE_LEDGER_CODE = code
+    return code
 
 
 # ==================== 月度關帳鎖定與操作稽核紀錄 ====================
@@ -1856,6 +2120,7 @@ def log_system_audit(ledger, action, table_name, summary, ym_key="", operator="�
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
                 INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
@@ -1868,6 +2133,7 @@ def log_system_audit(ledger, action, table_name, summary, ym_key="", operator="�
                     Jsonb(after_data) if after_data is not None else None,
                 ),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
 
 
@@ -1947,6 +2213,7 @@ def lock_month(ledger, ym_key, locked_by="管理者", note=""):
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
                 INSERT INTO closed_months (ledger_code, ym_key, locked_by, note, locked_at)
@@ -1965,6 +2232,7 @@ def lock_month(ledger, ym_key, locked_by="管理者", note=""):
                 """,
                 (ledger, ym, ym, who, f"鎖定月份 {ym[:4]}-{ym[4:]}" + (f"（{nt}）" if nt else ""), Jsonb({"ym": ym, "note": nt})),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return {"ok": True, "ym": ym, "locked": True}
 
@@ -1978,6 +2246,7 @@ def unlock_month(ledger, ym_key, operator="管理者", note=""):
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 "DELETE FROM closed_months WHERE ledger_code = %s AND ym_key = %s",
                 (ledger, ym),
@@ -1991,6 +2260,7 @@ def unlock_month(ledger, ym_key, operator="管理者", note=""):
                     """,
                     (ledger, ym, ym, who, f"解鎖月份 {ym[:4]}-{ym[4:]}" + (f"（原因：{nt}）" if nt else ""), Jsonb({"ym": ym, "note": nt})),
                 )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return {"ok": True, "ym": ym, "locked": False, "existed": bool(deleted)}
 
@@ -2153,6 +2423,7 @@ def create_operator_spread(ledger, op_name, effective_from, effective_to="", spr
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             if auto_close_prev and et is None:
                 prev_end = ef - _dt.timedelta(days=1)
                 cur.execute(
@@ -2191,6 +2462,7 @@ def create_operator_spread(ledger, op_name, effective_from, effective_to="", spr
                     Jsonb({**row, "auto_closed_ids": closed_ids}),
                 ),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return {"ok": True, "item": row, "auto_closed_ids": closed_ids}
 
@@ -2229,17 +2501,20 @@ def update_operator_spread(ledger, record_id, op_name, effective_from, effective
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
                 SELECT record_id, op_name, effective_from, effective_to, spread, note,
                        updated_by, created_at, updated_at
                 FROM t_operator_rate_spread
                 WHERE ledger_code = %s AND record_id = %s
+                FOR UPDATE
                 """,
                 (ledger, rid),
             )
             old_r = cur.fetchone()
             if not old_r:
+                _assert_single_ledger_write(cur, ledger)
                 raise ValueError("找不到該筆營運商匯差規則")
             before = _fmt_spread_row(old_r)
             cur.execute(
@@ -2253,7 +2528,11 @@ def update_operator_spread(ledger, record_id, op_name, effective_from, effective
                 """,
                 (op, ef, et, sp, nt, who, ledger, rid),
             )
-            after = _fmt_spread_row(cur.fetchone())
+            upd_row = cur.fetchone()
+            if not upd_row:
+                _assert_single_ledger_write(cur, ledger)
+                raise ValueError("找不到該筆營運商匯差規則")
+            after = _fmt_spread_row(upd_row)
             ym = ef.strftime("%Y%m")
             cur.execute(
                 """
@@ -2266,6 +2545,7 @@ def update_operator_spread(ledger, record_id, op_name, effective_from, effective
                     Jsonb(before), Jsonb(after),
                 ),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return {"ok": True, "item": after}
 
@@ -2278,6 +2558,7 @@ def delete_operator_spread(ledger, record_id, operator="管理者"):
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
                 DELETE FROM t_operator_rate_spread
@@ -2289,6 +2570,7 @@ def delete_operator_spread(ledger, record_id, operator="管理者"):
             )
             deleted = cur.fetchone()
             if not deleted:
+                _assert_single_ledger_write(cur, ledger)
                 raise ValueError("找不到該筆營運商匯差規則")
             before = _fmt_spread_row(deleted)
             ym = before["effective_from"].replace("-", "")[:6]
@@ -2303,6 +2585,7 @@ def delete_operator_spread(ledger, record_id, operator="管理者"):
                     Jsonb(before),
                 ),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return {"ok": True, "record_id": rid, "deleted": before}
 
@@ -2324,6 +2607,7 @@ def batch_update_expense_rates(ledger, updates, operator="管理者", summary=""
     updated = 0
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
             for u in updates:
                 rid = u["record_id"]
                 patch = {
@@ -2340,6 +2624,9 @@ def batch_update_expense_rates(ledger, updates, operator="管理者", summary=""
                     """,
                     (json.dumps(patch, ensure_ascii=False), ledger, rid),
                 )
+                if cur.rowcount != 1:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise LookupError(f"找不到目標帳套 {ledger!r} 之雜支紀錄 {rid!r}，重算已中止")
                 updated += cur.rowcount
             cur.execute(
                 """
@@ -2352,5 +2639,633 @@ def batch_update_expense_rates(ledger, updates, operator="管理者", summary=""
                     Jsonb(audit_meta or {"updated": updated}),
                 ),
             )
+            _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return updated
+
+
+# ==================== 雜支帳本細項分類管理（軟刪除保護歷史帳目） ====================
+
+DEFAULT_EXPENSE_SUBITEMS = ("其他雜項", "信用卡廣告充值", "當月交店帳號費用", "預支")
+MAX_EXPENSE_SUBITEM_LEN = 50
+MAX_EXPENSE_SUBITEM_SORT = 999999
+# 與 Python / JS 一致的 Unicode 空白集合（含一般空白、全形 U+3000、NBSP U+00A0、NNBSP U+202F）
+_EXP_SUB_EDGE_WS = " \t\r\n\v\f\u3000\u00a0\u202f"
+_EXP_SUB_WS_RE = re.compile(r"[\s\u3000\u00a0\u202f]+")
+# 先以 REGEXP_REPLACE 將各類 Unicode 空白替換為單一 ASCII 空白，再 BTRIM 與 LOWER
+_SQL_EXP_SUB_NORM = "LOWER(BTRIM(REGEXP_REPLACE(COALESCE(fields->>'細項分類', ''), '[[:space:]\u3000\u00a0\u202f]+', ' ', 'g')))"
+
+
+def normalize_expense_subitem_name(raw):
+    """驗證並正規化細項分類名稱，回傳 (顯示名稱, 查重正規化名稱)。"""
+    if raw is None:
+        raise ValueError("細項分類名稱不可為空白")
+    if not isinstance(raw, str):
+        raise ValueError("細項分類名稱格式錯誤")
+    stripped = raw.strip(_EXP_SUB_EDGE_WS)
+    if not stripped:
+        raise ValueError("細項分類名稱不可為空白")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        raise ValueError("細項分類名稱不可包含換行或控制字元")
+    cleaned = _EXP_SUB_WS_RE.sub(" ", stripped)
+    if len(cleaned) > MAX_EXPENSE_SUBITEM_LEN:
+        raise ValueError(f"細項分類名稱長度不可超過 {MAX_EXPENSE_SUBITEM_LEN} 字")
+    return cleaned, cleaned.lower()
+
+
+def _parse_subitem_sort_order(val, default=None):
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return default
+    if isinstance(val, bool):
+        raise ValueError("排序必須為整數")
+    if isinstance(val, int):
+        n = val
+    elif isinstance(val, str) and re.fullmatch(r"[+-]?\d+", val.strip()):
+        n = int(val.strip())
+    else:
+        raise ValueError("排序必須為整數")
+    if n < 0 or n > MAX_EXPENSE_SUBITEM_SORT:
+        raise ValueError(f"排序須介於 0 與 {MAX_EXPENSE_SUBITEM_SORT} 之間")
+    return n
+
+
+def _fmt_subitem_row(r, usage_count=0):
+    ca = r.get("created_at")
+    ua = r.get("updated_at")
+    return {
+        "record_id": r["record_id"],
+        "name": r["name"],
+        "sort_order": int(r.get("sort_order") or 0),
+        "is_active": bool(r.get("is_active", True)),
+        "usage_count": int(usage_count or 0),
+        "created_at": ca.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ca, "strftime") else str(ca or ""),
+        "updated_at": ua.strftime("%Y-%m-%d %H:%M:%S") if hasattr(ua, "strftime") else str(ua or ""),
+    }
+
+
+def _ensure_expense_subitems_seeded(cur, ledger):
+    """首次使用該帳套時，將預設細項分類與既有歷史雜支細項一次性初始化寫入 t_expense_subitem。
+
+    已存在任何紀錄（含軟刪除紀錄）時不再補種預設值，確保使用者主動刪除的預設分類不會在重載後復活。
+    """
+    _assert_single_ledger_write(cur, ledger)
+    cur.execute(
+        "SELECT 1 FROM t_expense_subitem WHERE ledger_code = %s LIMIT 1",
+        (ledger,),
+    )
+    if cur.fetchone():
+        return False
+
+    cur.execute(
+        "SELECT pg_advisory_xact_lock(hashtext(%s))",
+        (f"exp_subitem_seed:{ledger}",),
+    )
+    cur.execute(
+        "SELECT 1 FROM t_expense_subitem WHERE ledger_code = %s LIMIT 1",
+        (ledger,),
+    )
+    if cur.fetchone():
+        return False
+
+    seeds = []
+    seen_norms = set()
+
+    def _add_seed(raw_name):
+        try:
+            cleaned, norm = normalize_expense_subitem_name(raw_name)
+        except ValueError:
+            return
+        if norm in seen_norms:
+            return
+        seen_norms.add(norm)
+        seeds.append((cleaned, norm))
+
+    for nm in DEFAULT_EXPENSE_SUBITEMS:
+        _add_seed(nm)
+
+    cur.execute(
+        f"""
+        SELECT DISTINCT COALESCE(fields->>'細項分類', '') AS sub_name
+        FROM t_17_expense
+        WHERE ledger_code = %s
+          AND {_SQL_EXP_SUB_NORM} <> ''
+        ORDER BY 1
+        """,
+        (ledger,),
+    )
+    for r in cur.fetchall():
+        _add_seed(r["sub_name"])
+
+    for idx, (cleaned, norm) in enumerate(seeds, start=1):
+        rid = "sub_" + secrets.token_hex(8)
+        cur.execute(
+            """
+            INSERT INTO t_expense_subitem
+                (record_id, ledger_code, name, norm_name, sort_order, is_active)
+            VALUES (%s, %s, %s, %s, %s, TRUE)
+            ON CONFLICT DO NOTHING
+            """,
+            (rid, ledger, cleaned, norm, min(idx * 10, MAX_EXPENSE_SUBITEM_SORT)),
+        )
+    return True
+
+
+def resolve_active_expense_subitem(ledger, raw_name):
+    """驗證名稱對應之啟用中細項分類，存在時回傳標準名稱，否則回傳 None。"""
+    _, norm = normalize_expense_subitem_name(raw_name)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_expense_subitems_seeded(cur, ledger)
+            cur.execute(
+                """
+                SELECT name
+                FROM t_expense_subitem
+                WHERE ledger_code = %s AND norm_name = %s AND is_active = TRUE
+                LIMIT 1
+                """,
+                (ledger, norm),
+            )
+            row = cur.fetchone()
+            if seeded:
+                _assert_single_ledger_write(cur, ledger)
+        if seeded:
+            conn.commit()
+    return row["name"] if row else None
+
+
+def list_expense_subitems(ledger):
+    """列出帳套內所有啟用中的雜支細項分類與各自歷史帳目引用筆數（統一正規化比對）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_expense_subitems_seeded(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, name, norm_name, sort_order, is_active, created_at, updated_at
+                FROM t_expense_subitem
+                WHERE ledger_code = %s AND is_active = TRUE
+                ORDER BY sort_order ASC, created_at ASC, record_id ASC
+                """,
+                (ledger,),
+            )
+            active_rows = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c
+                FROM t_expense_subitem
+                WHERE ledger_code = %s AND is_active = FALSE
+                """,
+                (ledger,),
+            )
+            inactive_count = int((cur.fetchone() or {}).get("c") or 0)
+
+            cur.execute(
+                f"""
+                SELECT {_SQL_EXP_SUB_NORM} AS norm_sub, COUNT(*) AS cnt
+                FROM t_17_expense
+                WHERE ledger_code = %s
+                  AND {_SQL_EXP_SUB_NORM} <> ''
+                GROUP BY 1
+                """,
+                (ledger,),
+            )
+            usage_map = {r["norm_sub"]: int(r["cnt"]) for r in cur.fetchall()}
+            if seeded:
+                _assert_single_ledger_write(cur, ledger)
+        if seeded:
+            conn.commit()
+
+    active_norms = {r["norm_name"] for r in active_rows}
+    items = [_fmt_subitem_row(r, usage_map.get(r["norm_name"], 0)) for r in active_rows]
+    used_count = sum(1 for x in items if x["usage_count"] > 0)
+    referenced_expense_count = sum(x["usage_count"] for x in items)
+    archived_referenced_count = sum(cnt for nm, cnt in usage_map.items() if nm not in active_norms)
+    return {
+        "ok": True,
+        "ledger_code": ledger,
+        "items": items,
+        "active_count": len(items),
+        "inactive_count": inactive_count,
+        "used_count": used_count,
+        "referenced_expense_count": referenced_expense_count,
+        "archived_referenced_count": archived_referenced_count,
+    }
+
+
+def create_expense_subitem(ledger, name, sort_order=None, operator="管理者"):
+    """新增雜支細項分類（去除前後空白、禁止空白與大小寫／空白正規化重名、支援重建曾停用分類）。"""
+    cleaned, norm = normalize_expense_subitem_name(name)
+    sort_val = _parse_subitem_sort_order(sort_order, default=None)
+    who = (operator or "管理者").strip() or "管理者"
+    rid = "sub_" + secrets.token_hex(8)
+
+    pool = get_pool()
+    with pool.connection() as conn:
+        try:
+            with conn.cursor() as cur:
+                _ensure_expense_subitems_seeded(cur, ledger)
+                cur.execute(
+                    """
+                    SELECT record_id, name
+                    FROM t_expense_subitem
+                    WHERE ledger_code = %s AND norm_name = %s AND is_active = TRUE
+                    LIMIT 1
+                    """,
+                    (ledger, norm),
+                )
+                dup = cur.fetchone()
+                if dup:
+                    raise ValueError(f"細項分類「{cleaned}」已存在，請勿重複新增")
+
+                if sort_val is None:
+                    cur.execute(
+                        """
+                        SELECT COALESCE(MAX(sort_order), 0) AS mx
+                        FROM t_expense_subitem
+                        WHERE ledger_code = %s AND is_active = TRUE
+                        """,
+                        (ledger,),
+                    )
+                    mx = int((cur.fetchone() or {}).get("mx") or 0)
+                    sort_val = min(max(mx, 0) + 10, MAX_EXPENSE_SUBITEM_SORT)
+
+                cur.execute(
+                    """
+                    INSERT INTO t_expense_subitem
+                        (record_id, ledger_code, name, norm_name, sort_order, is_active)
+                    VALUES (%s, %s, %s, %s, %s, TRUE)
+                    RETURNING record_id, name, norm_name, sort_order, is_active, created_at, updated_at
+                    """,
+                    (rid, ledger, cleaned, norm, sort_val),
+                )
+                new_r = cur.fetchone()
+
+                cur.execute(
+                    f"""
+                    SELECT COUNT(*) AS cnt
+                    FROM t_17_expense
+                    WHERE ledger_code = %s
+                      AND {_SQL_EXP_SUB_NORM} = %s
+                    """,
+                    (ledger, norm),
+                )
+                usage_count = int((cur.fetchone() or {}).get("cnt") or 0)
+                item = _fmt_subitem_row(new_r, usage_count)
+
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs
+                        (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                    VALUES (%s, '雜支細項分類', %s, 'CREATE', '', %s, %s, %s)
+                    """,
+                    (
+                        ledger, rid, who,
+                        f"新增雜支細項分類：{cleaned}",
+                        Jsonb(item),
+                    ),
+                )
+                _assert_single_ledger_write(cur, ledger)
+            conn.commit()
+        except psycopg.errors.UniqueViolation:
+            conn.rollback()
+            raise ValueError(f"細項分類「{cleaned}」已存在，請勿重複新增")
+    return {"ok": True, "ledger_code": ledger, "item": item}
+
+
+def update_expense_subitem(ledger, record_id, name, sort_order=None, operator="管理者", **_ignored):
+    """修改雜支細項分類名稱／排序。
+
+    僅更新 t_expense_subitem 主檔，絕不修改或刪除任何 t_17_expense 歷史與已關帳帳目。
+    """
+    rid = (record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    cleaned, norm = normalize_expense_subitem_name(name)
+    sort_val = _parse_subitem_sort_order(sort_order, default=None)
+    who = (operator or "管理者").strip() or "管理者"
+
+    pool = get_pool()
+    with pool.connection() as conn:
+        try:
+            with conn.cursor() as cur:
+                _ensure_expense_subitems_seeded(cur, ledger)
+                cur.execute(
+                    """
+                    SELECT record_id, name, norm_name, sort_order, is_active, created_at, updated_at
+                    FROM t_expense_subitem
+                    WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                    FOR UPDATE
+                    """,
+                    (ledger, rid),
+                )
+                old_r = cur.fetchone()
+                if not old_r:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise LookupError("找不到該細項分類（可能已被刪除）")
+
+                cur.execute(
+                    """
+                    SELECT record_id, name
+                    FROM t_expense_subitem
+                    WHERE ledger_code = %s AND norm_name = %s AND is_active = TRUE AND record_id <> %s
+                    LIMIT 1
+                    """,
+                    (ledger, norm, rid),
+                )
+                dup = cur.fetchone()
+                if dup:
+                    raise ValueError(f"細項分類「{cleaned}」已存在，請使用其他名稱")
+
+                old_name = old_r["name"]
+                new_sort = int(old_r["sort_order"]) if sort_val is None else sort_val
+
+                cur.execute(
+                    """
+                    UPDATE t_expense_subitem
+                    SET name = %s, norm_name = %s, sort_order = %s, updated_at = now()
+                    WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                    RETURNING record_id, name, norm_name, sort_order, is_active, created_at, updated_at
+                    """,
+                    (cleaned, norm, new_sort, ledger, rid),
+                )
+                upd_r = cur.fetchone()
+                if not upd_r:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise LookupError("找不到該細項分類（可能已被刪除）")
+
+                cur.execute(
+                    f"""
+                    SELECT COUNT(*) AS cnt
+                    FROM t_17_expense
+                    WHERE ledger_code = %s
+                      AND {_SQL_EXP_SUB_NORM} = %s
+                    """,
+                    (ledger, norm),
+                )
+                usage_count = int((cur.fetchone() or {}).get("cnt") or 0)
+                before = _fmt_subitem_row(old_r)
+                after = _fmt_subitem_row(upd_r, usage_count)
+
+                summary = (
+                    f"修改雜支細項分類：{old_name} → {cleaned}（不異動歷史雜支帳目）"
+                    if old_name != cleaned
+                    else f"更新雜支細項分類設定：{cleaned}（排序 {new_sort}）"
+                )
+
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs
+                        (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                    VALUES (%s, '雜支細項分類', %s, 'UPDATE', '', %s, %s, %s, %s)
+                    """,
+                    (
+                        ledger, rid, who, summary,
+                        Jsonb(before),
+                        Jsonb({**after, "history_modified": False}),
+                    ),
+                )
+                _assert_single_ledger_write(cur, ledger)
+            conn.commit()
+        except psycopg.errors.UniqueViolation:
+            conn.rollback()
+            raise ValueError(f"細項分類「{cleaned}」已存在，請使用其他名稱")
+    return {
+        "ok": True,
+        "ledger_code": ledger,
+        "item": after,
+        "history_modified": False,
+    }
+
+
+def delete_expense_subitem(ledger, record_id, operator="管理者"):
+    """軟刪除（停用）雜支細項分類：僅標記 is_active=FALSE，絕對不刪除或異動任何歷史雜支帳目。"""
+    rid = (record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _ensure_expense_subitems_seeded(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, name, norm_name, sort_order, is_active, created_at, updated_at
+                FROM t_expense_subitem
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old_r = cur.fetchone()
+            if not old_r:
+                _assert_single_ledger_write(cur, ledger)
+                raise LookupError("找不到該細項分類（可能已被刪除）")
+
+            cur.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM t_17_expense
+                WHERE ledger_code = %s
+                  AND {_SQL_EXP_SUB_NORM} = %s
+                """,
+                (ledger, old_r["norm_name"]),
+            )
+            usage_count = int((cur.fetchone() or {}).get("cnt") or 0)
+            before = _fmt_subitem_row(old_r, usage_count)
+
+            cur.execute(
+                """
+                UPDATE t_expense_subitem
+                SET is_active = FALSE, deleted_at = now(), updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                """,
+                (ledger, rid),
+            )
+            if cur.rowcount != 1:
+                _assert_single_ledger_write(cur, ledger)
+                raise LookupError("找不到該細項分類（可能已被刪除）")
+
+            summary = f"停用刪除雜支細項分類：{old_r['name']}"
+            if usage_count:
+                summary += f"（保留 {usage_count} 筆歷史雜支帳目不異動）"
+            cur.execute(
+                """
+                INSERT INTO audit_logs
+                    (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '雜支細項分類', %s, 'DELETE', '', %s, %s, %s)
+                """,
+                (
+                    ledger, rid, who, summary,
+                    Jsonb({**before, "preserved_expense_count": usage_count}),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "ledger_code": ledger,
+        "record_id": rid,
+        "deleted": before,
+        "preserved_expense_count": usage_count,
+    }
+
+
+def create_expense_record_validated(ledger, fields, raw_sub=None):
+    """單一交易原子新增「17 雜支帳本」紀錄，並以 FOR SHARE 列鎖驗證細項分類啟用狀態。
+
+    全程使用顯式 ledger，避免帳套切換 TOCTOU；同時與 delete_expense_subitem 的 FOR UPDATE 列鎖互斥，
+    確保併發停用分類時無法寫入已停用分類。
+    """
+    if not (ledger or "").strip():
+        raise ValueError("缺少帳套代號 ledger_code")
+    if raw_sub is not None and not isinstance(raw_sub, str):
+        raise ValueError("細項分類格式錯誤")
+
+    bname = "17 雜支帳本"
+    rid = _new_rid()
+    f = dict(fields or {})
+
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _ensure_expense_subitems_seeded(cur, ledger)
+            if raw_sub is None or not raw_sub.strip(_EXP_SUB_EDGE_WS):
+                resolved_sub = ""
+            else:
+                _, norm = normalize_expense_subitem_name(raw_sub)
+                cur.execute(
+                    """
+                    SELECT name
+                    FROM t_expense_subitem
+                    WHERE ledger_code = %s AND norm_name = %s AND is_active = TRUE
+                    LIMIT 1
+                    FOR SHARE
+                    """,
+                    (ledger, norm),
+                )
+                sub_row = cur.fetchone()
+                if not sub_row:
+                    _assert_single_ledger_write(cur, ledger)
+                    raise ValueError(
+                        f"細項分類「{raw_sub.strip(_EXP_SUB_EDGE_WS)}」已停用或不存在，請重新選擇啟用中的細項分類"
+                    )
+                resolved_sub = sub_row["name"]
+
+            f["細項分類"] = resolved_sub
+            _clean_field_values(f)
+            _assert_not_locked(cur, ledger, bname, [f])
+            cur.execute(
+                """
+                INSERT INTO t_17_expense (record_id, ledger_code, fields)
+                VALUES (%s, %s, %s)
+                """,
+                (rid, ledger, Jsonb(f)),
+            )
+            _record_audit_create(cur, ledger, bname, [(rid, f)])
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return rid, f
+
+
+def update_expense_record_validated(ledger, record_id, fields, raw_sub=None, sub_provided=True):
+    """單一交易原子更新「17 雜支帳本」紀錄，保留未改動歷史原值（含前後全形空白與停用分類），
+    改選其他非空分類時於同交易內以 FOR SHARE 列鎖驗證啟用狀態。
+    """
+    if not (ledger or "").strip():
+        raise ValueError("缺少帳套代號 ledger_code")
+    rid = (record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    if sub_provided and raw_sub is not None and not isinstance(raw_sub, str):
+        raise ValueError("細項分類格式錯誤")
+
+    bname = "17 雜支帳本"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, fields
+                FROM t_17_expense
+                WHERE ledger_code = %s AND record_id = %s
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            row = cur.fetchone()
+            if not row:
+                _assert_single_ledger_write(cur, ledger)
+                raise LookupError("找不到指定的雜支紀錄")
+
+            old_f = dict(row["fields"] or {})
+            raw_old_sub = old_f.get("細項分類")
+            existing_raw_sub = "" if raw_old_sub is None else str(raw_old_sub)
+
+            if not sub_provided or raw_sub is None:
+                # 未傳 sub 時原封不動保留歷史原值（含前後全形空白）
+                resolved_sub = existing_raw_sub
+            elif raw_sub == existing_raw_sub:
+                # 輸入與原紀錄完全相同，原封不動保留（含空值、已停用分類、前後全形空白）
+                resolved_sub = existing_raw_sub
+            elif not raw_sub.strip(_EXP_SUB_EDGE_WS):
+                resolved_sub = ""
+            else:
+                _ensure_expense_subitems_seeded(cur, ledger)
+                _, norm = normalize_expense_subitem_name(raw_sub)
+                cur.execute(
+                    """
+                    SELECT name
+                    FROM t_expense_subitem
+                    WHERE ledger_code = %s AND norm_name = %s AND is_active = TRUE
+                    LIMIT 1
+                    FOR SHARE
+                    """,
+                    (ledger, norm),
+                )
+                sub_row = cur.fetchone()
+                if sub_row:
+                    resolved_sub = sub_row["name"]
+                else:
+                    # 僅當與既有歷史值正規化相同時允許保留原歷史值，否則拒絕寫入已停用分類
+                    existing_norm = ""
+                    if existing_raw_sub.strip(_EXP_SUB_EDGE_WS):
+                        existing_norm = _EXP_SUB_WS_RE.sub(" ", existing_raw_sub.strip(_EXP_SUB_EDGE_WS)).lower()
+                    if existing_norm and norm == existing_norm:
+                        resolved_sub = existing_raw_sub
+                    else:
+                        _assert_single_ledger_write(cur, ledger)
+                        raise ValueError(
+                            f"細項分類「{raw_sub.strip(_EXP_SUB_EDGE_WS)}」已停用或不存在，請重新選擇啟用中的細項分類"
+                        )
+
+            merged_f = dict(old_f)
+            for k, v in (fields or {}).items():
+                if k == "_rid":
+                    continue
+                if v is None:
+                    merged_f.pop(k, None)
+                else:
+                    merged_f[k] = v
+            merged_f["細項分類"] = resolved_sub
+            _clean_field_values(merged_f)
+
+            _assert_not_locked(cur, ledger, bname, [old_f, merged_f])
+            cur.execute(
+                """
+                UPDATE t_17_expense
+                SET fields = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (Jsonb(merged_f), ledger, rid),
+            )
+            if cur.rowcount != 1:
+                _assert_single_ledger_write(cur, ledger)
+                raise LookupError("找不到指定的雜支紀錄（可能已被異動）")
+            _record_audit_update(cur, ledger, bname, {rid: old_f}, [(rid, merged_f)])
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return merged_f

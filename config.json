@@ -10,7 +10,6 @@
     "max_size": 20
   },
   "storage_dir": "storage",
-  "active_year": "2026",
   "update": {
     "repo": "https://github.com/yuanovo-hk/shopee-workbench-pg.git",
     "branch": "main"

@@ -6,6 +6,21 @@ const EXP={
   yms:[], ops:[], cats:["雜支","廣告充值","預支"], subs:[], cards:[], rates:{}, ratePeriods:[], spreads:[],
   loaded:false, matPage:0, matSize:20, listPage:0, listSize:20
 };
+let _expReqSeq=0;
+let _expSubReqSeq=0;
+let _expInvalidationVer=0;
+
+function _bumpExpInvalidation(){
+  _expInvalidationVer++;
+}
+
+function expCleanSub(s){
+  return String(s==null?"":s).replace(/[\s\u3000\u00a0\u202f]+/g," ").trim();
+}
+
+function expNormSub(s){
+  return expCleanSub(s).toLowerCase();
+}
 
 function expCatTag(cat){
   if(cat==="預支")return `<span class="tag r">預支</span>`;
@@ -182,6 +197,8 @@ function renderExpense(){
 }
 
 async function loadExpenses(force){
+  const seq=++_expReqSeq;
+  const invVer=_expInvalidationVer;
   const apply=(d)=>{
     EXP.items=d.items||[]; EXP.matrix=d.matrix||[];
     EXP.yms=d.yms||[]; EXP.ops=d.ops||[]; EXP.cats=d.cats||["雜支","廣告充值","預支"];
@@ -198,10 +215,14 @@ async function loadExpenses(force){
     const res=await fetch(API_BASE+"/api/expenses"+(force?"?force=1":""),{cache:"no-store"});
     const d=await res.json();
     if(!d.ok)throw new Error(d.error||"API 回傳失敗");
+    if(seq!==_expReqSeq || invVer!==_expInvalidationVer){
+      return null;
+    }
     apply(d);
     cacheSave("expenses",d);
     return d;
   }catch(e){
+    if(seq!==_expReqSeq || invVer!==_expInvalidationVer)return null;
     console.error("loadExpenses failed",e);
     toast("讀取雜支帳本失敗："+e.message,true);
     return null;
@@ -317,6 +338,51 @@ function expLookupRate(dtStr, ymStr, opStr){
   return {rate:effRate, baseRate, spread:sp, hasRule:!!spHit.rule, baseSrc, src};
 }
 
+function expPickDefaultSub(cat, activeSubs){
+  const list=Array.isArray(activeSubs)?activeSubs:[];
+  const pref=cat==="預支"?"預支":(cat==="廣告充值"?"信用卡廣告充值":"其他雜項");
+  const prefNorm=expNormSub(pref);
+  const hit=list.find(o=>expNormSub(o)===prefNorm);
+  if(hit)return hit;
+  return list[0]||"";
+}
+
+function expBuildSubOptionsHtml(activeSubs, initSub, isEdit){
+  const list=(Array.isArray(activeSubs)?activeSubs:[]).filter(Boolean);
+  const raw=String(initSub==null?"":initSub);
+  const curNorm=expNormSub(raw);
+  const opts=[];
+  if(isEdit){
+    if(!curNorm){
+      opts.push(`<option value="${esc(raw)}" selected>（未指定／歷史空值）</option>`);
+      list.forEach(o=>{
+        opts.push(`<option value="${esc(o)}">${esc(o)}</option>`);
+      });
+    }else if(list.includes(raw)){
+      list.forEach(o=>{
+        opts.push(`<option value="${esc(o)}" ${o===raw?"selected":""}>${esc(o)}</option>`);
+      });
+    }else{
+      const normHit=list.find(o=>expNormSub(o)===curNorm);
+      const suffix=normHit?"（原值保留）":"（已停用／歷史保留）";
+      opts.push(`<option value="${esc(raw)}" selected>${esc(raw)}${suffix}</option>`);
+      list.forEach(o=>{
+        opts.push(`<option value="${esc(o)}">${esc(o)}</option>`);
+      });
+    }
+  }else{
+    if(list.length){
+      const matched=curNorm?list.find(o=>expNormSub(o)===curNorm):null;
+      list.forEach(o=>{
+        opts.push(`<option value="${esc(o)}" ${o===matched?"selected":""}>${esc(o)}</option>`);
+      });
+    }else{
+      opts.push(`<option value="" selected>尚未設定細項分類（可留空或至「新增細項」建立）</option>`);
+    }
+  }
+  return opts.join("");
+}
+
 function openExpenseEntryDrawer(item, prefill){
   const isEdit=!!item;
   const pf=prefill||{};
@@ -325,7 +391,9 @@ function openExpenseEntryDrawer(item, prefill){
   const initOp=isEdit?(item.op||""):(pf.op||document.getElementById("expMatOp")?.value||document.getElementById("expListOp")?.value||EXP.ops[0]||"");
   const initDate=isEdit?_fmtIsoDate(_parseIsoDate(item.date)):todayIso;
   const initYm=isEdit?(item.ym||initDate.replace(/-/g,"").slice(0,6)):initDate.replace(/-/g,"").slice(0,6);
-  const initSub=isEdit?(item.sub||""):(cat==="預支"?"預支":(cat==="廣告充值"?"信用卡廣告充值":"其他雜項"));
+  const activeSubs=(Array.isArray(EXP.subs)?EXP.subs:[]).filter(Boolean);
+  const pfSubHit=pf.sub?activeSubs.find(o=>expNormSub(o)===expNormSub(pf.sub)):null;
+  const initSub=isEdit?(item.sub||""):(pfSubHit||expPickDefaultSub(cat,activeSubs));
   const initCur=isEdit?(item.cur||"RMB"):(cat==="廣告充值"?"TW":"RMB");
   const initMatch=expLookupRate(initDate,initYm,initOp);
   const hasSavedBase=isEdit&&item.base_rate!=null&&Number(item.base_rate)>0;
@@ -341,7 +409,6 @@ function openExpenseEntryDrawer(item, prefill){
   const initNote=isEdit?(item.note||""):"";
 
   const opList=[...new Set([...EXP.ops,...PERSON.filter(p=>p.role==="營運商").map(p=>p.name),initOp].filter(Boolean))].sort();
-  const subList=[...new Set(["其他雜項","信用卡廣告充值","當月交店帳號費用","預支",...EXP.subs,initSub].filter(Boolean))];
   const cardList=[...new Set([...EXP.cards,initCard].filter(Boolean))].sort();
 
   const html=`
@@ -363,7 +430,7 @@ function openExpenseEntryDrawer(item, prefill){
       <input id="ef_ym" class="ro" readonly value="${esc(initYm)}" placeholder="依日期自動生成" tabindex="-1">
       <label>細項分類</label>
       <select id="ef_sub">
-        ${subList.map(o=>`<option value="${esc(o)}" ${o===initSub?"selected":""}>${esc(o)}</option>`).join("")}
+        ${expBuildSubOptionsHtml(activeSubs, initSub, isEdit)}
       </select>
       <label id="ef_cur_lb">幣別<span class="req">*</span></label>
       <select id="ef_cur">
@@ -402,7 +469,7 @@ function openExpenseEntryDrawer(item, prefill){
         op:document.getElementById("ef_op").value.trim(),
         ym:document.getElementById("ef_ym").value.trim(),
         date:document.getElementById("ef_date").value.trim(),
-        sub:document.getElementById("ef_sub").value.trim(),
+        sub:document.getElementById("ef_sub").value,
         cur:cat==="預支"?"RMB":document.getElementById("ef_cur").value,
         amt:document.getElementById("ef_amt").value.trim(),
         rate:String(efEff),
@@ -421,9 +488,11 @@ function openExpenseEntryDrawer(item, prefill){
         const body=isEdit?{record_id:item._rid,record:rec}:{record:rec};
         const res=await api(url,"POST",body);
         if(!res.ok)throw new Error(res.error||"儲存失敗");
-        try{localStorage.removeItem(_CK+"expenses");}catch(_){}
+        _bumpExpInvalidation();
+        try{localStorage.removeItem(_CK+"expenses");localStorage.removeItem(_CK+"expense_subitems");}catch(_){}
         toast(isEdit?`已更新 ${item.code}`:`已新增 ${res.code||""}（${cat}）`);
         await loadExpenses(true);
+        if(EXP_SUB.loaded)loadExpenseSubitems(true);
         return true;
       }catch(e){
         toast("儲存失敗："+e.message,true);
@@ -490,16 +559,22 @@ function openExpenseEntryDrawer(item, prefill){
     ["ef_cur_lb","ef_cur","ef_rate_lb","ef_rate","ef_spread_lb","ef_spread","ef_card_lb","ef_card"].forEach(id=>{
       const el=document.getElementById(id); if(el)el.style.display=isAdv?"none":"";
     });
+    const pickActive=(target)=>{
+      const tNorm=expNormSub(target);
+      return activeSubs.find(o=>expNormSub(o)===tNorm)||null;
+    };
     if(isAdv){
       curEl.value="RMB"; rateEl.value="1"; if(spEl)spEl.value="0"; cardEl.value=""; lastRateSrc="";
-      if(autoDefaults)subEl.value="預支";
+      if(autoDefaults&&!isEdit){const m=pickActive("預支"); if(m)subEl.value=m;}
     }else if(autoDefaults){
       if(cat==="廣告充值"){
-        subEl.value="信用卡廣告充值"; curEl.value="TW";
+        if(!isEdit){const m=pickActive("信用卡廣告充值"); if(m)subEl.value=m;}
+        curEl.value="TW";
         rateEl.readOnly=true; rateEl.classList.add("ro");
         applyPeriodRate(true);
       }else{
-        subEl.value="其他雜項"; curEl.value="RMB"; lastRateSrc="";
+        if(!isEdit){const m=pickActive("其他雜項"); if(m)subEl.value=m;}
+        curEl.value="RMB"; lastRateSrc="";
         rateEl.value="1"; if(spEl)spEl.value="0"; rateEl.readOnly=true; rateEl.classList.add("ro");
       }
     }else{
@@ -541,10 +616,12 @@ async function deleteExpenseEntry(item,fromDrawer){
   try{
     const res=await api("/api/expenses/delete","POST",{record_id:item._rid});
     if(!res.ok)throw new Error(res.error||"刪除失敗");
-    try{localStorage.removeItem(_CK+"expenses");}catch(_){}
+    _bumpExpInvalidation();
+    try{localStorage.removeItem(_CK+"expenses");localStorage.removeItem(_CK+"expense_subitems");}catch(_){}
     if(fromDrawer)closeDrawer();
     toast("已刪除："+(item.code||""));
     await loadExpenses(true);
+    if(EXP_SUB.loaded)loadExpenseSubitems(true);
   }catch(e){
     toast("刪除失敗："+e.message,true);
   }
@@ -573,19 +650,297 @@ function exportExpenseCsv(){
   setTimeout(()=>URL.revokeObjectURL(a.href),1500);
 }
 
+/* ================================================================
+   雜支帳本 · 新增細項（細項分類 CRUD 管理，軟刪除保護歷史帳目）
+   ================================================================ */
+const EXP_SUB={
+  items:[], activeCount:0, inactiveCount:0, usedCount:0,
+  referencedCount:0, archivedReferencedCount:0,
+  loaded:false, page:0, size:20
+};
+
+function expSubFiltered(){
+  const q=expNormSub(document.getElementById("expSubQ")?.value||"");
+  const usage=document.getElementById("expSubUsageFilter")?.value||"";
+  return EXP_SUB.items.filter(x=>{
+    if(usage==="used"&&!(x.usage_count>0))return false;
+    if(usage==="unused"&&(x.usage_count>0))return false;
+    if(q&&!expNormSub(x.name).includes(q))return false;
+    return true;
+  });
+}
+
+function renderExpSubKpis(){
+  const el=document.getElementById("expSubKpis");if(!el)return;
+  const has=EXP_SUB.loaded;
+  el.innerHTML=
+    kpiCard({ttl:"啟用中細項分類",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.tag,vc:"var(--brand-deep)",
+      val:has?String(EXP_SUB.activeCount):"—",pc:"p",pill:"可選分類",
+      side:"即時同步至「新增雜支表單」下拉選單"})
+   +kpiCard({ttl:"已引用分類數",c:"#0891B2",s:"#E6F6FA",ic:KIC.doc,vc:"var(--ink)",
+      val:has?String(EXP_SUB.usedCount):"—",pc:"b",pill:"歷史關聯",
+      side:has?`共 ${EXP_SUB.activeCount-EXP_SUB.usedCount} 個分類尚未引用`:"載入中…"})
+   +kpiCard({ttl:"關聯雜支帳目",c:"#0E8A5F",s:"#E7F7EF",ic:KIC.chk,vc:"var(--green-ink)",
+      val:has?`${EXP_SUB.referencedCount} 筆`:"—",pc:"g",pill:"帳目保護",
+      side:"刪除分類絕不連帶刪除或損壞歷史帳目"})
+   +kpiCard({ttl:"已停用歷史分類",c:"#F79009",s:"#FFF6E5",ic:KIC.rem,vc:"var(--orange-ink)",
+      val:has?String(EXP_SUB.inactiveCount):"—",pc:"w",pill:"軟刪除",
+      side:has&&EXP_SUB.archivedReferencedCount>0
+        ? `仍有 ${EXP_SUB.archivedReferencedCount} 筆歷史帳目保留原分類顯示`
+        : "已停用分類不出現於新增表單"});
+}
+
+function renderExpenseSubitems(){
+  _setTxt("expSubCount",EXP_SUB.loaded?`啟用 ${EXP_SUB.activeCount} 個分類`:"載入中…");
+  renderExpSubKpis();
+  const list=expSubFiltered(), total=list.length, size=EXP_SUB.size, pages=Math.max(1,Math.ceil(total/size));
+  EXP_SUB.page=Math.max(0,Math.min(EXP_SUB.page,pages-1));
+  const start=EXP_SUB.page*size, part=list.slice(start,start+size);
+  const tb=document.getElementById("tbExpSub");
+  if(!tb)return;
+  tb.innerHTML=part.map(x=>{
+    const used=Number(x.usage_count||0);
+    const usageTag=used>0
+      ? `<span class="tag g">已引用 ${used} 筆</span>`
+      : `<span class="tag n">未引用</span>`;
+    return `<tr data-sub-rid="${esc(x.record_id)}">
+      <td class="mono">${esc(x.sort_order)}</td>
+      <td><b>${esc(x.name)}</b></td>
+      <td>${usageTag}</td>
+      <td class="mono" style="font-size:12px;color:var(--ink3)">${esc(x.created_at||"—")}</td>
+      <td class="mono" style="font-size:12px;color:var(--ink3)">${esc(x.updated_at||"—")}</td>
+      <td style="white-space:nowrap">
+        <button type="button" class="btn sm" data-sub-ed="${esc(x.record_id)}">編輯</button>
+        <button type="button" class="btn sm danger" data-sub-del="${esc(x.record_id)}">刪除</button>
+      </td>
+    </tr>`;
+  }).join("");
+  const em=document.getElementById("emExpSub");
+  if(em)em.style.display=total?"none":"block";
+  _setTxt("expSubFound",`符合 ${total} / ${EXP_SUB.items.length} 個分類`);
+  pgRender("expSub",{start,shown:part.length,total,page:EXP_SUB.page,pages,unit:"個"});
+
+  tb.querySelectorAll("tr[data-sub-rid]").forEach(tr=>tr.onclick=(e)=>{
+    if(e.target.closest("button"))return;
+    const it=EXP_SUB.items.find(x=>x.record_id===tr.dataset.subRid);
+    if(it)openExpenseSubitemDrawer(it);
+  });
+  tb.querySelectorAll("[data-sub-ed]").forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation();
+    const it=EXP_SUB.items.find(x=>x.record_id===b.dataset.subEd);
+    if(it)openExpenseSubitemDrawer(it);
+  });
+  tb.querySelectorAll("[data-sub-del]").forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation();
+    const it=EXP_SUB.items.find(x=>x.record_id===b.dataset.subDel);
+    if(it)deleteExpenseSubitem(it,false);
+  });
+}
+
+function _applyExpenseSubitemData(d){
+  EXP_SUB.items=Array.isArray(d.items)?d.items:[];
+  EXP_SUB.activeCount=Number(d.active_count??EXP_SUB.items.length);
+  EXP_SUB.inactiveCount=Number(d.inactive_count||0);
+  EXP_SUB.usedCount=Number(d.used_count||0);
+  EXP_SUB.referencedCount=Number(d.referenced_expense_count||0);
+  EXP_SUB.archivedReferencedCount=Number(d.archived_referenced_count||0);
+  EXP_SUB.loaded=true;
+  // 即時同步「新增雜支表單」可選細項分類
+  EXP.subs=EXP_SUB.items.map(x=>x.name);
+  renderExpenseSubitems();
+}
+
+async function loadExpenseSubitems(force){
+  const seq=++_expSubReqSeq;
+  const invVer=_expInvalidationVer;
+  if(!force){
+    const c=cacheLoad("expense_subitems");
+    if(c&&Array.isArray(c.items))_applyExpenseSubitemData(c);
+  }
+  try{
+    const res=await fetch(API_BASE+"/api/expense-subitems"+(force?"?force=1":""),{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw new Error(d.error||"載入細項分類失敗");
+    if(seq!==_expSubReqSeq || invVer!==_expInvalidationVer){
+      return null;
+    }
+    _applyExpenseSubitemData(d);
+    cacheSave("expense_subitems",d);
+    return d;
+  }catch(e){
+    if(seq!==_expSubReqSeq || invVer!==_expInvalidationVer)return null;
+    console.error("loadExpenseSubitems failed",e);
+    toast("讀取細項分類失敗："+e.message,true);
+    return null;
+  }
+}
+
+async function _syncAfterSubitemMutation(){
+  _bumpExpInvalidation();
+  try{
+    localStorage.removeItem(_CK+"expenses");
+    localStorage.removeItem(_CK+"expense_subitems");
+  }catch(_){}
+  await loadExpenseSubitems(true);
+  if(EXP.loaded){
+    await loadExpenses(true);
+  }
+}
+
+async function quickCreateExpenseSubitem(){
+  const inp=document.getElementById("expSubQuickName");
+  const btn=document.getElementById("expSubQuickAdd");
+  const raw=String(inp?.value||"");
+  const cleaned=expCleanSub(raw);
+  const norm=expNormSub(raw);
+  if(!norm){
+    toast("細項分類名稱不可為空白",true);
+    inp?.focus();
+    return;
+  }
+  if(cleaned.length>50){
+    toast("細項分類名稱長度不可超過 50 字",true);
+    inp?.focus();
+    return;
+  }
+  if(EXP_SUB.items.some(x=>expNormSub(x.name)===norm)){
+    toast(`細項分類「${cleaned}」已存在，請勿重複新增`,true);
+    inp?.focus();
+    return;
+  }
+  if(btn)btn.disabled=true;
+  try{
+    const res=await api("/api/expense-subitems/create","POST",{record:{name:raw}});
+    if(!res.ok)throw new Error(res.error||"新增失敗");
+    if(inp)inp.value="";
+    toast(`已新增細項分類：${res.item?.name||cleaned}`);
+    await _syncAfterSubitemMutation();
+  }catch(e){
+    toast("新增失敗："+e.message,true);
+  }finally{
+    if(btn)btn.disabled=false;
+  }
+}
+
+function openExpenseSubitemDrawer(item){
+  const isEdit=!!item;
+  const maxSort=EXP_SUB.items.reduce((m,x)=>Math.max(m,Number(x.sort_order||0)),0);
+  const initName=isEdit?(item.name||""):"";
+  const initSort=isEdit?String(item.sort_order??100):String(Math.min(maxSort+10,999999));
+  const usage=isEdit?Number(item.usage_count||0):0;
+
+  const html=`
+    <div class="sec">${isEdit?"編輯細項分類設定":"建立新的雜支細項分類"}</div>
+    <div class="form">
+      <label>細項分類名稱<span class="req">*</span></label>
+      <input id="esf_name" type="text" maxlength="50" value="${esc(initName)}" placeholder="例：包材費、快遞運費、樣品採購">
+      <label>顯示排序</label>
+      <input id="esf_sort" type="number" min="0" max="999999" step="1" value="${esc(initSort)}" placeholder="數字愈小愈靠前">
+    </div>
+    ${isEdit&&usage>0?`
+      <div class="wd-ref-box" style="margin-top:12px">
+        此細項分類目前有 <b>${usage}</b> 筆歷史雜支帳目使用相同名稱。修改分類名稱僅更新未來可選清單，不會更動任何歷史或已關帳帳目。
+      </div>
+    `:""}
+    ${isEdit?`<div class="dr-danger">
+      <span style="font-size:12.5px;color:var(--ink3)">${usage>0?`已引用 ${usage} 筆（刪除僅停用選項，不刪歷史帳目）`:"尚未被歷史帳目引用"}</span>
+      <button type="button" class="btn sm danger" id="esf_del">刪除此分類</button>
+    </div>`:""}`;
+
+  openDrawer(
+    isEdit?`編輯細項分類 · ${item.name}`:"新增細項分類",
+    "儲存後持久化至 PostgreSQL 並即時同步至「雜支帳本」新增表單",
+    html,
+    async ()=>{
+      const rawName=String(document.getElementById("esf_name")?.value||"");
+      const cleaned=expCleanSub(rawName);
+      const norm=expNormSub(rawName);
+      const sortRaw=(document.getElementById("esf_sort")?.value||"").trim();
+      if(!norm){toast("細項分類名稱不可為空白",true);return false;}
+      if(cleaned.length>50){toast("細項分類名稱長度不可超過 50 字",true);return false;}
+      if(sortRaw!==""&&(!/^\d+$/.test(sortRaw)||Number(sortRaw)>999999)){toast("顯示排序須為 0 至 999999 之間的整數",true);return false;}
+      if(EXP_SUB.items.some(x=>expNormSub(x.name)===norm&&(!isEdit||x.record_id!==item.record_id))){
+        toast(`細項分類「${cleaned}」已存在，請使用其他名稱`,true);
+        return false;
+      }
+      const rec={name:rawName, sort_order:sortRaw===""?null:Number(sortRaw)};
+      try{
+        const url=isEdit?"/api/expense-subitems/update":"/api/expense-subitems/create";
+        const body=isEdit?{record_id:item.record_id,record:rec}:{record:rec};
+        const res=await api(url,"POST",body);
+        if(!res.ok)throw new Error(res.error||"儲存失敗");
+        toast(isEdit?`已更新細項分類：${res.item?.name||cleaned}`:`已新增細項分類：${res.item?.name||cleaned}`);
+        await _syncAfterSubitemMutation();
+        return true;
+      }catch(e){
+        toast("儲存失敗："+e.message,true);
+        return false;
+      }
+    }
+  );
+  const nameEl=document.getElementById("esf_name");
+  if(nameEl){nameEl.focus();if(isEdit)nameEl.select();}
+  const delBtn=document.getElementById("esf_del");
+  if(delBtn&&item)delBtn.onclick=()=>deleteExpenseSubitem(item,true);
+}
+
+async function deleteExpenseSubitem(item, fromDrawer){
+  if(!item||!item.record_id){toast("缺少分類 ID",true);return;}
+  const usage=Number(item.usage_count||0);
+  const msg=usage>0
+    ? `細項分類「${item.name}」目前已被 ${usage} 筆歷史雜支帳目引用。\n\n刪除僅會將此分類從「新增雜支表單」的選項中停用移除，絕對不會刪除或修改任何歷史雜支帳目；歷史帳目仍可完整查詢、統計與顯示原分類。\n\n確定要停用移除此分類嗎？`
+    : `確定要刪除細項分類「${item.name}」嗎？\n刪除後將立即從「新增雜支表單」的細項分類選項中移除。`;
+  const ok=await uiConfirm({
+    title:`刪除細項分類「${item.name}」`,
+    msg,
+    okText:usage>0?"確認停用移除":"確認刪除",
+    danger:true,
+    icon:"🗑"
+  });
+  if(!ok)return;
+  try{
+    const res=await api("/api/expense-subitems/delete","POST",{record_id:item.record_id});
+    if(!res.ok)throw new Error(res.error||"刪除失敗");
+    if(fromDrawer)closeDrawer();
+    const kept=Number(res.preserved_expense_count||0);
+    toast(kept>0
+      ? `已停用移除「${item.name}」（完整保留 ${kept} 筆歷史雜支帳目）`
+      : `已刪除細項分類：${item.name}`);
+    await _syncAfterSubitemMutation();
+  }catch(e){
+    toast("刪除失敗："+e.message,true);
+  }
+}
+
 (function initExpenseBindings(){
   document.querySelectorAll("[data-exp-view]").forEach(b=>b.onclick=()=>{EXP.view=b.dataset.expView;renderExpense();});
   document.querySelectorAll("#expCatTabs [data-exp-cat]").forEach(b=>b.onclick=()=>{EXP.cat=b.dataset.expCat;EXP.listPage=0;renderExpense();});
-  document.getElementById("expAdd").onclick=()=>openExpenseEntryDrawer(null);
-  document.getElementById("expExport").onclick=exportExpenseCsv;
-  ["expMatQ","expMatYm","expMatOp"].forEach(id=>document.getElementById(id).oninput=()=>{EXP.matPage=0;renderExpense();});
-  ["expListQ","expListYm","expListOp","expListCur","expListCard"].forEach(id=>document.getElementById(id).oninput=()=>{EXP.listPage=0;renderExpense();});
-  document.getElementById("expMatReset").onclick=()=>{["expMatQ","expMatYm","expMatOp"].forEach(id=>document.getElementById(id).value="");EXP.matPage=0;renderExpense();};
-  document.getElementById("expListReset").onclick=()=>{["expListQ","expListYm","expListOp","expListCur","expListCard"].forEach(id=>document.getElementById(id).value="");EXP.cat="";EXP.listPage=0;renderExpense();};
-  document.getElementById("expMatPrev").onclick=()=>{EXP.matPage=Math.max(0,EXP.matPage-1);renderExpense();};
-  document.getElementById("expMatNext").onclick=()=>{EXP.matPage++;renderExpense();};
-  document.getElementById("expMatSize").onchange=e=>{EXP.matSize=Number(e.target.value)||20;EXP.matPage=0;renderExpense();};
-  document.getElementById("expListPrev").onclick=()=>{EXP.listPage=Math.max(0,EXP.listPage-1);renderExpense();};
-  document.getElementById("expListNext").onclick=()=>{EXP.listPage++;renderExpense();};
-  document.getElementById("expListSize").onchange=e=>{EXP.listSize=Number(e.target.value)||20;EXP.listPage=0;renderExpense();};
+  document.getElementById("expAdd")?.addEventListener("click",()=>openExpenseEntryDrawer(null));
+  document.getElementById("expExport")?.addEventListener("click",exportExpenseCsv);
+  ["expMatQ","expMatYm","expMatOp"].forEach(id=>document.getElementById(id)?.addEventListener("input",()=>{EXP.matPage=0;renderExpense();}));
+  ["expListQ","expListYm","expListOp","expListCur","expListCard"].forEach(id=>document.getElementById(id)?.addEventListener("input",()=>{EXP.listPage=0;renderExpense();}));
+  document.getElementById("expMatReset")?.addEventListener("click",()=>{["expMatQ","expMatYm","expMatOp"].forEach(id=>{const el=document.getElementById(id);if(el)el.value="";});EXP.matPage=0;renderExpense();});
+  document.getElementById("expListReset")?.addEventListener("click",()=>{["expListQ","expListYm","expListOp","expListCur","expListCard"].forEach(id=>{const el=document.getElementById(id);if(el)el.value="";});EXP.cat="";EXP.listPage=0;renderExpense();});
+  document.getElementById("expMatPrev")?.addEventListener("click",()=>{EXP.matPage=Math.max(0,EXP.matPage-1);renderExpense();});
+  document.getElementById("expMatNext")?.addEventListener("click",()=>{EXP.matPage++;renderExpense();});
+  document.getElementById("expMatSize")?.addEventListener("change",e=>{EXP.matSize=Number(e.target.value)||20;EXP.matPage=0;renderExpense();});
+  document.getElementById("expListPrev")?.addEventListener("click",()=>{EXP.listPage=Math.max(0,EXP.listPage-1);renderExpense();});
+  document.getElementById("expListNext")?.addEventListener("click",()=>{EXP.listPage++;renderExpense();});
+  document.getElementById("expListSize")?.addEventListener("change",e=>{EXP.listSize=Number(e.target.value)||20;EXP.listPage=0;renderExpense();});
+
+  // 新增細項（細項分類管理）事件綁定
+  document.getElementById("expSubGoExpense")?.addEventListener("click",()=>go("expense"));
+  document.getElementById("expSubAddBtn")?.addEventListener("click",()=>openExpenseSubitemDrawer(null));
+  document.getElementById("expSubQuickAdd")?.addEventListener("click",quickCreateExpenseSubitem);
+  document.getElementById("expSubQuickName")?.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();quickCreateExpenseSubitem();}});
+  document.getElementById("expSubQ")?.addEventListener("input",()=>{EXP_SUB.page=0;renderExpenseSubitems();});
+  document.getElementById("expSubUsageFilter")?.addEventListener("change",()=>{EXP_SUB.page=0;renderExpenseSubitems();});
+  document.getElementById("expSubReset")?.addEventListener("click",()=>{
+    const q=document.getElementById("expSubQ"), u=document.getElementById("expSubUsageFilter");
+    if(q)q.value=""; if(u)u.value="";
+    EXP_SUB.page=0; renderExpenseSubitems();
+  });
+  document.getElementById("expSubPrev")?.addEventListener("click",()=>{EXP_SUB.page=Math.max(0,EXP_SUB.page-1);renderExpenseSubitems();});
+  document.getElementById("expSubNext")?.addEventListener("click",()=>{EXP_SUB.page++;renderExpenseSubitems();});
+  document.getElementById("expSubSize")?.addEventListener("change",e=>{EXP_SUB.size=Number(e.target.value)||20;EXP_SUB.page=0;renderExpenseSubitems();});
 })();

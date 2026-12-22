@@ -604,7 +604,7 @@ async function analyze(){
 
 async function commit(opts){
   if(!pendingFiles.length){ toast("沒有待寫入的檔案",true); return; }
-  // 2026-12-11：原本抓 btnCommit（舊版「確認寫入 Lark Base」按鈕，已從畫面移除），
+  // 2026-12-11：原本抓 btnCommit（已從畫面移除），
   // 永遠是 null，寫入期間沒有任何按鈕回饋。改用實際存在的 btnAnalyze，
   // 並記下原文字，finally 時原樣復原（否則會殘留「寫入中…」）。
   const btn=document.getElementById("btnAnalyze");
@@ -653,7 +653,7 @@ async function commit(opts){
         <div class="us"><div class="k">明細</div><div class="v g">+${det}</div></div>`;
       log.push('');
       log.push(`<span class="ok">✓ 完成：彙總 +${sum}，明細 +${det}</span>`);
-      // 兩層檢核結果：格式驗證（能定位欄位）+ 四條勾稽（Lark 公式）
+      // 兩層檢核結果：格式驗證（能定位欄位）+ 四條勾稽（資料庫公式）
       const ck=r.checks;
       if(ck&&ck.ok&&ck.total){
         log.push('');

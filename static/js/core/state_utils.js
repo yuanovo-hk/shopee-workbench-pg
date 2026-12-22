@@ -1,13 +1,13 @@
-/* ---------- 資料（取自 Lark Base v3.0 實際內容的代表性樣本） ---------- */
-let COMPANY=[];  // 由 loadDimensions() 從 Lark Base 載入
+/* ---------- 維度主檔資料（由 loadDimensions() 從本地 PostgreSQL 載入） ---------- */
+let COMPANY=[];  // 由 loadDimensions() 載入
 
-let PERSON=[];  // 由 loadDimensions() 從 Lark Base 載入
+let PERSON=[];  // 由 loadDimensions() 載入
 
-let BANK=[];  // 由 loadDimensions() 從 Lark Base 載入
+let BANK=[];  // 由 loadDimensions() 載入
 
-let PHONE=[];  // 由 loadDimensions() 從 Lark Base 載入
+let PHONE=[];  // 由 loadDimensions() 載入
 
-let SHOP=[];   // 由 loadDimensions() 從 Lark Base 載入（05 賣場 171 筆）
+let SHOP=[];   // 由 loadDimensions() 載入
 
 /* ---------- 工具 ---------- */
 const _fmtInt=n=>Math.round(Number(n||0)).toLocaleString("en-US");
@@ -155,7 +155,7 @@ function bindPager(key,getRows){
   pgBind(key,getRows,{state:state[key]});
 }
 const state={co:{page:0,size:20},pe:{page:0,size:20},bk:{page:0,size:20},ph:{page:0,size:20},sh:{page:0,size:20}};
-/* ---------- Lark Base 即時同步 ---------- */
+/* ---------- PostgreSQL 即時同步 ---------- */
 const API_BASE=(()=>{
   // 1) URL 參數 ?api=（僅允許本機 loopback HTTP 位址，防外部導流）  2) 預設同源或 127.0.0.1:8766
   const q=new URLSearchParams(location.search).get("api");
@@ -169,13 +169,9 @@ const API_BASE=(()=>{
   return (location.protocol==="http:"||location.protocol==="https:")?location.origin:"http://127.0.0.1:8766";
 })();
 /* ---------- 本機快取（stale-while-revalidate） ----------
-   從 Lark 冷取一次要 4~8 秒（lark-cli 每次呼叫都會起一個 node 進程）。
-   做法：開頁先用手上這份資料立即出畫面，再由網路請求覆蓋掉。
+   開頁先用手上快取立即出畫面，再由背景 PostgreSQL 查詢結果覆蓋。
    只快取 ok 的回應；格式壞掉就當作沒有，不影響功能。 */
-let _ACTIVE_BASE="default";
-let _ACTIVE_YEAR="";
-let _BASES=[];
-let _CK="wb_pg_v1_default_";
+const _CK="wb_pg_v1_";
 const _CK_TTL=24*3600*1000;
 const _CK_DETAIL_MAX=25;
 function _pruneDetailCache(maxKeep){
@@ -276,6 +272,7 @@ function go(v){
   if(v==="batch")loadBatchWithdraw(false);
   if(v==="withdraw")loadWithdrawList(false);
   if(v==="expense")loadExpenses(false);
+  if(v==="expense-sub")loadExpenseSubitems(false);
   if(v==="rate")loadRates(false);
   if(v==="gov"){loadGovActiveTab(false);}
 }
@@ -332,7 +329,7 @@ const KIC={
 };
 function kpiNum(n){return _fmtInt(n);}
 /* 2026-12-11：無資料時顯示「—」而非 0。
-   0 會被讀成「真的是 0」，但實際可能只是沒載入（Lark 授權過期）或篩選為空 → 不製造假精度。 */
+   0 會被讀成「真的是 0」，但實際可能只是尚未載入或篩選為空 → 不製造假精度。 */
 function kpiVal(n,has,suffix){return has?kpiNum(n)+(suffix||""):"—";}
 function kpiCard(o){
   return `<div class="kpi">
@@ -367,7 +364,7 @@ function ckCell(r){
     return `<span title="勾稽全部通過" style="color:var(--down);font-size:15px;font-weight:600">✓</span>`;
   }
   const bad=(r.ck_bad||[]).join("、");
-  const tip=(r.ck_agree===false&&r.lark_note)?`未通過：${bad}（公式：${r.lark_note}）`:`未通過：${bad}`;
+  const tip=(r.ck_agree===false&&r.stored_note)?`未通過：${bad}（公式：${r.stored_note}）`:`未通過：${bad}`;
   return `<span title="${esc(tip)}" style="color:var(--up);font-size:13px;font-weight:600;cursor:help">✗</span>`+
          `<span title="${esc(tip)}" style="font-size:12px;color:var(--up);margin-left:4px">${esc(bad)}</span>`;
 }
@@ -388,7 +385,7 @@ function renderChecks(checks){
         <span class="ck-e">${esc(c.expr||"")}</span>
         <span class="tag ${c.ok?"g":"r"}" style="margin-left:auto">${c.ok?"PASS":"FAIL"}</span></div>
       <div class="ck-b">${eq}</div>
-      <div class="ck-f">報表值 ${fmt0(c.lark)}　計算值 ${fmt0(c.calc)}　差額
+      <div class="ck-f">報表值 ${fmt0(c.reported)}　計算值 ${fmt0(c.calc)}　差額
         <b style="color:${c.ok?"var(--down)":"var(--up)"}">${diff}</b></div>
     </div>`;
   }).join("");
@@ -514,109 +511,6 @@ document.addEventListener("keydown",(e)=>{
 document.querySelectorAll(".nav[data-view]").forEach(b=>b.onclick=()=>{
   go(b.dataset.view);   // 交給 go() 處理：切換視圖 + 觸發該頁資料載入
 });
-/* ---------- 多年度 Base 管理與切換 ---------- */
-function applyBaseInfo(info){
-  if(!info||!info.ok)return;
-  if(_ACTIVE_BASE!=="default"&&info.active_base!==_ACTIVE_BASE)trReset();
-  _ACTIVE_YEAR=info.active_year||"";
-  _ACTIVE_BASE=info.active_base||"default";
-  _BASES=info.bases||[];
-  _CK="wb_pg_v1_"+_ACTIVE_BASE+"_";
-  const sel=document.getElementById("yearSel");
-  if(sel){
-    sel.innerHTML=_BASES.map(b=>`<option value="${esc(b.year)}" ${b.year===_ACTIVE_YEAR?"selected":""}>${esc(b.label||b.year)}</option>`).join("");
-  }
-  const foot=document.getElementById("sideBaseInfo");
-  if(foot){
-    foot.textContent="本地數據庫";
-    foot.title=`PostgreSQL (${_ACTIVE_YEAR||""})`;
-  }
-}
-
-async function loadBases(){
-  try{
-    const r=await fetch(API_BASE+"/api/bases",{cache:"no-store"});
-    const d=await r.json();
-    if(d&&d.ok)applyBaseInfo(d);
-  }catch(e){console.warn("loadBases",e);}
-}
-
-async function switchYear(year){
-  if(!year||year===_ACTIVE_YEAR)return;
-  const sel=document.getElementById("yearSel");
-  if(sel)sel.disabled=true;
-  toast(`正在切換至 ${year} 年度 Base…`);
-  try{
-    const res=await api("/api/bases/switch","POST",{year});
-    if(!res.ok)throw new Error(res.error||"切換失敗");
-    applyBaseInfo(res);
-    // 重置跨頁記憶體狀態，避免殘留舊年度資料
-    BATCH=null; OV_BATCH=null; INC_LIST=null; WLT_LIST=null; WD.items=[]; WD.loaded=false;
-    EXP.items=[]; EXP.matrix=[]; EXP.loaded=false;
-    STL.length=0; STD.length=0; TAX.length=0;
-    await syncAll(true);
-    loadTax(true);
-    loadOverviewBatch(true);
-    toast(`已切換至 ${res.active_label||year}（共 ${res.table_count||0} 張表）`);
-  }catch(e){
-    toast("切換年度失敗："+e.message,true);
-    if(sel)sel.value=_ACTIVE_YEAR;
-  }finally{
-    if(sel)sel.disabled=false;
-  }
-}
-
-function openAddYearDrawer(){
-  const nextYr=String((parseInt(_ACTIVE_YEAR,10)||new Date().getFullYear())+1);
-  openDrawer(
-    "新增年度帳套",
-    "掛載新年度複製出來的 Base，掛載後可隨時於側欄切換年度",
-    `<div class="sec">新年度帳套設定（PostgreSQL）</div>
-     <div class="form">
-       <label>年度代號<span class="req">*</span></label>
-       <input id="by_year" value="${esc(nextYr)}" placeholder="例如：2027">
-       <label>顯示名稱</label>
-       <input id="by_lbl" value="${esc(nextYr)} 年度" placeholder="例：2027 年度">
-       <label>立即切換</label>
-       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--ink2)">
-         <input type="checkbox" id="by_act" style="width:16px;height:16px;margin:0;accent-color:var(--brand)">
-         建立完成後立即切換到此年度帳套
-       </label>
-     </div>
-     <div class="wd-ref-box" style="margin-top:12px">
-       <b>PostgreSQL 多年度帳套</b>：<br>
-       直接建立新年度即可使用，無需設定外部 Base Token，單表無 2 萬筆上限。
-     </div>`,
-    async ()=>{
-      const year=document.getElementById("by_year").value.trim();
-      const label=document.getElementById("by_lbl").value.trim();
-      const activate=!!document.getElementById("by_act").checked;
-      if(!year){toast("請填寫年度代號（例：2027）",true);return false;}
-      try{
-        const res=await api("/api/bases/add","POST",{year,base_token:year,label,activate});
-        if(!res.ok)throw new Error(res.error||"新增失敗");
-        applyBaseInfo(res);
-        toast(`已建立 ${year} 年度帳套`);
-        if(activate){
-          BATCH=null; OV_BATCH=null; INC_LIST=null; WLT_LIST=null; WD.items=[]; WD.loaded=false;
-    EXP.items=[]; EXP.matrix=[]; EXP.loaded=false;
-          await syncAll(true);
-          loadTax(true);
-          loadOverviewBatch(true);
-        }
-        return true;
-      }catch(e){
-        toast("註冊失敗："+e.message,true);
-        return false;
-      }
-    }
-  );
-}
-
-const _yearSel=document.getElementById("yearSel");
-if(_yearSel)_yearSel.onchange=()=>switchYear(_yearSel.value);
-const _btnAddYear=document.getElementById("btnAddYear");
-if(_btnAddYear)_btnAddYear.onclick=openAddYearDrawer;
 /* ---------- 側邊欄收合／行動版抽屜切換 ---------- */
 (function initSidebarToggle(){
   const btn=document.getElementById("btnSideToggle");

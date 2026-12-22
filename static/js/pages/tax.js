@@ -390,7 +390,7 @@ async function trScan(resume){
   s.running=true;s.pause=false;s.info="比對期間不會寫入資料庫。關閉視窗會在本批完成後暫停。";trDraw();
   try{
     if(!resume){
-      const d=await trRequest({action:"start",year:_ACTIVE_YEAR,scope:trEl("trScope").value,
+      const d=await trRequest({action:"start",scope:trEl("trScope").value,
         ids:TAX.map(r=>r._rid),mode:trEl("trMode").value});
       s.total=d.total;s.scan=d.scan;
     }
@@ -499,7 +499,7 @@ function fillTaxYears(){
   if(info)info.textContent=ys.length>1?`共 ${ys.length} 個年度：${ys.join("、")}`:"";
 }
 
-/* 稅費統計：資料由 /api/tax/stat 在 Lark 雲端聚合（與筆數無關，約 1 秒） */
+/* 稅費統計：資料由 /api/tax/stat 透過 PostgreSQL SQL GROUP BY 聚合 */
 let TS_DATA=null;
 async function loadTaxStat(force){
   try{

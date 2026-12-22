@@ -186,12 +186,10 @@ def compare(base, row, companies, parsed=None, mode="both", filename="", persona
 
 
 def start(body):
-    base, year = C.get_base(), str(C.get_year())
+    base = C.get_base()
     mode = body.get("mode")
     if mode not in ("both", "name", "carrier") or body.get("scope") not in ("page", "year"):
         raise ValueError("請選擇範圍及欄位")
-    if body.get("year") and str(body["year"]) != year:
-        raise ValueError("帳務年度已切換，請重新整理工作台")
     rows = read_rows(base)
     counts = Counter(r["no"] for r in rows)
     if body["scope"] == "page":
@@ -201,10 +199,8 @@ def start(body):
             raise ValueError("當頁資料為空或已變動，請重新整理")
     companies = company_index(base) if mode != "carrier" else {}
     personal_companies = personal_company_index(base) if mode != "carrier" else []
-    if base != C.get_base():
-        raise ValueError("帳務年度已切換，請重新比對")
     scan = _store(_scans, base, (base, rows, counts, companies, personal_companies, mode), 8)
-    return {"ok": True, "scan": scan, "total": len(rows), "year": year}
+    return {"ok": True, "scan": scan, "total": len(rows)}
 
 
 def step(body, fetch, parse):
@@ -236,7 +232,7 @@ def step(body, fetch, parse):
                 if not path:
                     fetch_fails += 1
                     if fetch_fails >= 3:
-                        raise ValueError("本機檔案庫連續缺少多份稅單 PDF 原件（若剛從 Lark 搬遷，請先補下載尚未歸檔的 PDF 原件）")
+                        raise ValueError("本機檔案庫連續缺少多份稅單 PDF 原件（請確認本機 storage/attachments 目錄與原件完整性）")
                     item["error"] = "本機檔案庫找不到 PDF 原件，保留原資料"
                 else:
                     fetch_fails = 0
@@ -291,6 +287,8 @@ def apply(body):
             try:
                 V.batch_update(base, C.tbl("T_TAX", base), dict(updates[t] for t in chunk))
                 results.update(dict.fromkeys(chunk, ""))
+            except C.DB.MultipleLedgersError:
+                raise
             except Exception:
                 results.update(dict.fromkeys(chunk, "寫入結果未確認，請重新比對"))
                 retryable = pending[pos + 100:]
