@@ -326,7 +326,6 @@ function renderUpFiles() {
   const isLocalSess = Boolean(localFolderSession && ((Number(localFolderSession.total_files) || 0) > 0 || (Number(localFolderSession.invalid_count) || 0) > 0));
   const localN = isLocalSess ? (Number(localFolderSession.total_files) || 0) + (Number(localFolderSession.invalid_count) || 0) : 0;
   const n = isLocalSess ? localN : (upFiles.length + upScanFailures.length);
-  uq("upZone")?.classList.toggle("has-files", !!n);
   if (uq("upQueueWrap")) uq("upQueueWrap").style.display = n ? "" : "none";
   if (!n) {
     upResetView();
@@ -743,7 +742,8 @@ async function addFiles(files, entries = [], sourceMode = "remote_http") {
     if (renamed) info.push("同名或衝突檔案已配置獨立路徑 " + upNum(renamed) + " 份");
     upMessage(info.join(" · "));
     upSkipped(skipped);
-    if ((added.length || newScanFailures.length) && uq("v-upload")?.classList.contains("on")) {
+    // 連續拖入資料夾時，讓拖放區留在原位。
+    if (sourceMode !== "drag_drop" && (added.length || newScanFailures.length) && uq("v-upload")?.classList.contains("on")) {
       uq("upQueueWrap")?.scrollIntoView?.({ block: "nearest" });
     }
   } finally {
