@@ -669,6 +669,13 @@ class _FakeCursor:
             self.rowcount = before_n - len(tbl)
             return
 
+        if q.startswith("SAVEPOINT ") or q.startswith("RELEASE SAVEPOINT ") or q.startswith("ROLLBACK TO SAVEPOINT "):
+            return
+        if "CREATE OR REPLACE FUNCTION" in q or q.startswith("CREATE TRIGGER ") or q.startswith("DROP TRIGGER "):
+            return
+        if q.startswith("INSERT INTO t_single_ledger_guard") or q.startswith("DELETE FROM t_single_ledger_guard"):
+            self.rowcount = 1
+            return
         if q.startswith("INSERT INTO audit_logs"):
             self.conn._table("audit_logs").append({"sql": q, "params": p, "ledger_code": p[0] if p else ""})
             self.rowcount = 1

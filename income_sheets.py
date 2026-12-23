@@ -22,6 +22,7 @@ import os, re
 from datetime import datetime, date
 
 import openpyxl
+import pg_db as DB
 import v3_common as V
 
 # Income sheet 欄名 → 標準名（報表版本差異）
@@ -227,39 +228,51 @@ def _keep(row, cols):
     return {k: v for k, v in row.items() if k in cols and v is not None}
 
 
-def collect(paths, base, tables, commit=False):
-    """解析並（可選）寫入 Income / Service Fee / Adjustment(+Detail)。
+def collect(paths, base, tables, commit=False, preparsed=None):
+    """解析並（可選）寫入 Income / Service Fee / Adjustment(+Detail)（索引批次預取取代全表掃描）。
 
     tables: {"Summary": tid, "Income": tid, "Service Fee Details": tid,
              "Adjustment": tid, "Adjustment Detail": tid}
     回傳 (ok_list, bad_list, stats)
-      stats = {"income_new": n, "income_dup": n, "fee_new": n, "fee_dup": n,
-               "adj_new": n, "adj_det_new": n, "adj_det_dup": n}
     """
     ok, bad, parsed = [], [], []
-    for p in paths:
-        d, err = parse(p)
-        if err:
-            bad.append((os.path.basename(p), err))
-            continue
-        parsed.append(d)
+    if preparsed is not None:
+        parsed = list(preparsed)
+    else:
+        for p in paths:
+            d, err = parse(p)
+            if err:
+                bad.append((os.path.basename(p), err))
+                continue
+            parsed.append(d)
 
-    # 既有記錄（去重鍵）
-    def keys(tid, fn):
-        return {fn(r) for r in V.all_records(base, tid)}
+    st = {"income_new": 0, "income_dup": 0, "fee_new": 0, "fee_dup": 0,
+          "adj_new": 0, "adj_det_new": 0, "adj_det_dup": 0}
+    if not parsed:
+        return ok, bad, st
 
     def d10(v):
         return V.s(v)[:10].replace("-", "/")
 
-    have_inc = keys(tables["Income"],
-                    lambda r: (V.s(r.get("賣家帳號")), d10(r.get("期間起")),
-                               V.s(r.get("訂單編號")), _seq_key(V.cell(r.get("序號")))))
-    have_fee = keys(tables["Service Fee Details"],
-                    lambda r: (V.s(r.get("賣家帳號")), d10(r.get("期間起")),
-                               V.s(r.get("訂單編號"))))
-    have_adj = keys(tables["Adjustment"],
-                    lambda r: (V.s(r.get("賣家帳號")), d10(r.get("期間起"))))
-    have_det = keys(tables["Adjustment Detail"], lambda r: V.s(r.get("識別")))
+    # 僅依本批賣場帳號、訂單編號與調整識別走索引預取，避免全表掃描百萬筆明細
+    accts = list(dict.fromkeys(d["acct"] for d in parsed if d.get("acct")))
+    inc_orders = [row.get("訂單編號") for d in parsed for row in d["income"] if row.get("訂單編號")]
+    fee_orders = [row.get("訂單編號") for d in parsed for row in d["fee"] if row.get("訂單編號")]
+    adj_idents = [f"{d['acct']}_{d['start'].replace('/', '')}_{int(row['序號'])}"
+                  for d in parsed for row in d["adj_rows"]]
+
+    have_inc = {
+        (V.s(r.get("賣家帳號")), d10(r.get("期間起")), V.s(r.get("訂單編號")), _seq_key(V.cell(r.get("序號"))))
+        for r in DB.find_income_by_orders(base, inc_orders)
+    }
+    have_fee = {
+        (V.s(r.get("賣家帳號")), d10(r.get("期間起")), V.s(r.get("訂單編號")))
+        for r in DB.find_service_fees_by_orders(base, fee_orders)
+    }
+    exist_adjs = DB.find_adjustments_by_accts(base, accts)
+    adj_map = {(V.s(r.get("賣家帳號")), d10(r.get("期間起"))): r["record_id"] for r in exist_adjs}
+    have_adj = set(adj_map.keys())
+    have_det = DB.find_adjustment_details_by_idents(base, adj_idents)
 
     inc_cols = _cols(base, tables["Income"])
     fee_cols = _cols(base, tables["Service Fee Details"])
@@ -267,10 +280,7 @@ def collect(paths, base, tables, commit=False):
     det_cols = _cols(base, tables["Adjustment Detail"])
 
     sum_idx = {(V.s(r.get("賣場帳號")), d10(r.get("期間起"))): r["record_id"]
-               for r in V.all_records(base, tables["Summary"])}
-
-    st = {"income_new": 0, "income_dup": 0, "fee_new": 0, "fee_dup": 0,
-          "adj_new": 0, "adj_det_new": 0, "adj_det_dup": 0}
+               for r in DB.find_income_summaries_by_accts(base, accts)}
 
     new_inc, new_fee, new_adj, new_det = [], [], [], []
     for d in parsed:
@@ -319,7 +329,7 @@ def collect(paths, base, tables, commit=False):
                      "來源檔案": d["file"]}
                 if srid:
                     r["關聯：進帳報表"] = [srid]
-                new_adj.append(_keep(r, adj_cols))
+                new_adj.append((akey, _keep(r, adj_cols)))
                 st["adj_new"] += 1
 
         # Adjustment Detail
@@ -353,13 +363,10 @@ def collect(paths, base, tables, commit=False):
     if new_fee:
         V.batch_create(base, tables["Service Fee Details"], new_fee)
     if new_adj:
-        V.batch_create(base, tables["Adjustment"], new_adj)
-        for row in new_adj:
-            have_adj.add((row.get("賣家帳號"), row.get("期間起")))
+        created_adj_ids = V.batch_create(base, tables["Adjustment"], [row for _, row in new_adj])
+        for (akey, _), arid in zip(new_adj, created_adj_ids):
+            adj_map[akey] = arid
     if new_det:
-        # 補上 關聯：Adjustment
-        adj_map = {(V.s(r.get("賣家帳號")), d10(r.get("期間起"))): r["record_id"]
-                   for r in V.all_records(base, tables["Adjustment"])}
         for r in new_det:
             a = adj_map.get((r.get("賣家帳號"), r.get("期間起")))
             if a:

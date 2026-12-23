@@ -2,7 +2,10 @@
 # -*- coding: utf-8 -*-
 """PostgreSQL 核心資料層：連線池、CRUD、原生 SQL 彙總、公式計算、附件庫與帳套管理。"""
 import atexit
+from contextlib import contextmanager
+import datetime
 from decimal import Decimal, ROUND_HALF_UP
+import sys
 import hashlib
 import json
 import math
@@ -20,6 +23,12 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 HERE = Path(__file__).resolve().parent
+TZ_TAIPEI = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def _valid_sha_hex(v):
+    s = str(v or "").strip().lower()
+    return s if re.fullmatch(r"[0-9a-f]{64}", s) else ""
 
 # 23 張業務表名 ↔ PostgreSQL 真實表名
 TABLE_SPECS = [
@@ -299,6 +308,131 @@ def _assert_existing_tables_have_ledger_code(cur):
         )
 
 
+class CommitOutcomeUnknownError(RuntimeError):
+    """資料庫提交回應逾時或連線中斷導致提交結果不明時拋出（不應誤刪原件）。"""
+
+
+class CommitRolledBackError(RuntimeError):
+    """提交結果經有界重新核對後確認原交易已回滾、未寫入任何資料，可安全重試。"""
+
+
+class StaleClaimError(RuntimeError):
+    """上傳明細已被新重試接管（claim_version 過期），拒絕覆寫狀態。"""
+
+
+def _retry_on_deadlock(fn, max_retries=4):
+    """遇到 PostgreSQL 死鎖（40P01）或序列化衝突（40001）時進行有界退避重試。"""
+    delay = 0.02
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except Exception as exc:
+            sqlstate = getattr(exc, "sqlstate", None)
+            if sqlstate in ("40P01", "40001") and attempt + 1 < max_retries:
+                time.sleep(delay * (attempt + 1))
+                continue
+            raise
+
+
+# 安全平滑升級之業務鍵唯一約束清單（既有舊庫若已存在歷史重複則跳過不破壞升級，新庫與乾淨舊庫即刻生效）
+_SAFE_UNIQUE_INDEX_DDLS = (
+    ("uq_attachments_storage_path", "CREATE UNIQUE INDEX IF NOT EXISTS uq_attachments_storage_path ON attachments (storage_path)"),
+    ("uq_t12_ledger_taxno_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_t12_ledger_taxno_nonempty ON t_12_tax (ledger_code, tax_no) WHERE tax_no <> ''"),
+    ("uq_t10_ledger_acct_serial_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_t10_ledger_acct_serial_nonempty ON t_10_settlement (ledger_code, (COALESCE(fields->>'賣場帳號', '')), serial_no) WHERE serial_no <> ''"),
+    ("uq_t11_ledger_order_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_t11_ledger_order_nonempty ON t_11_settlement_detail (ledger_code, order_no) WHERE order_no <> ''"),
+    ("uq_twr_ledger_period_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_twr_ledger_period_nonempty ON t_wallet_report (ledger_code, acct, (COALESCE(fields->>'開始日期', '')), (COALESCE(fields->>'結束日期', ''))) WHERE acct <> '' AND COALESCE(fields->>'開始日期', '') <> ''"),
+    ("uq_twd_ledger_txid_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_twd_ledger_txid_nonempty ON t_wallet_detail (ledger_code, tx_id) WHERE tx_id <> ''"),
+    ("uq_tincsum_ledger_acct_start_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_tincsum_ledger_acct_start_nonempty ON t_income_summary (ledger_code, acct, (COALESCE(fields->>'期間起', ''))) WHERE acct <> '' AND COALESCE(fields->>'期間起', '') <> ''"),
+    ("uq_tadj_ledger_acct_start_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_tadj_ledger_acct_start_nonempty ON t_adjustment (ledger_code, (COALESCE(fields->>'賣家帳號', '')), (COALESCE(fields->>'期間起', ''))) WHERE COALESCE(fields->>'賣家帳號', '') <> '' AND COALESCE(fields->>'期間起', '') <> ''"),
+    ("uq_tadjd_ledger_ident_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_tadjd_ledger_ident_nonempty ON t_adjustment_detail (ledger_code, (COALESCE(fields->>'識別', ''))) WHERE COALESCE(fields->>'識別', '') <> ''"),
+    ("uq_tincome_ledger_acct_start_order_seq_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_tincome_ledger_acct_start_order_seq_nonempty ON t_income (ledger_code, (COALESCE(fields->>'賣家帳號', '')), (COALESCE(fields->>'期間起', '')), order_no, (COALESCE(fields->>'序號', ''))) WHERE order_no <> '' AND COALESCE(fields->>'賣家帳號', '') <> ''"),
+    ("uq_tfee_ledger_acct_start_order_nonempty", "CREATE UNIQUE INDEX IF NOT EXISTS uq_tfee_ledger_acct_start_order_nonempty ON t_service_fee (ledger_code, (COALESCE(fields->>'賣家帳號', '')), (COALESCE(fields->>'期間起', '')), order_no) WHERE order_no <> '' AND COALESCE(fields->>'賣家帳號', '') <> ''"),
+)
+
+# 啟動時未能建立之唯一索引（既有舊庫含重複鍵）：保留舊資料不自動刪改，於啟動列出供人工清查
+UNBUILT_UNIQUE_INDEXES = []
+
+
+def get_unbuilt_unique_indexes():
+    return list(UNBUILT_UNIQUE_INDEXES)
+
+
+_SINGLE_LEDGER_GUARD_TABLE = "t_single_ledger_guard"
+_SINGLE_LEDGER_TRIGGER_FN = "enforce_single_ledger_code"
+_SINGLE_LEDGER_LEDGERS_FN = "enforce_single_ledger_ledgers"
+_SINGLE_LEDGER_TRIGGER_SKIP = {_SINGLE_LEDGER_GUARD_TABLE}
+
+
+def _sync_single_ledger_guard(cur):
+    """啟動／遷移時一次性全庫核對帳套，維護單帳套守衛列（執行期只需查此單列，不再逐表掃描）。"""
+    all_codes, _ = _scan_distinct_ledgers(cur)
+    if len(all_codes) == 1:
+        code = next(iter(all_codes))
+        cur.execute(
+            """
+            INSERT INTO t_single_ledger_guard (id, ledger_code)
+            VALUES (1, %s)
+            ON CONFLICT (id) DO UPDATE
+                SET ledger_code = EXCLUDED.ledger_code, updated_at = now()
+            WHERE t_single_ledger_guard.ledger_code IS DISTINCT FROM EXCLUDED.ledger_code
+            """,
+            (code,),
+        )
+    elif len(all_codes) == 0:
+        cur.execute("DELETE FROM t_single_ledger_guard WHERE id = 1")
+
+
+def _ensure_single_ledger_triggers(cur):
+    """以資料庫觸發器強制單帳套：任何寫入第二個 ledger_code 的來源（含舊入口）都會被資料庫拒絕。"""
+    cur.execute(
+        f"""
+        CREATE OR REPLACE FUNCTION {_SINGLE_LEDGER_TRIGGER_FN}() RETURNS trigger AS $$
+        DECLARE
+            guard_code TEXT;
+        BEGIN
+            SELECT ledger_code INTO guard_code FROM t_single_ledger_guard WHERE id = 1;
+            IF guard_code IS NOT NULL AND BTRIM(COALESCE(guard_code, '')) <> ''
+               AND NEW.ledger_code IS DISTINCT FROM guard_code THEN
+                RAISE EXCEPTION '單帳套模式禁止寫入第二個不同的帳套代碼：%（目前唯一帳套為 %）',
+                    NEW.ledger_code, guard_code USING ERRCODE = 'check_violation';
+            END IF;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE OR REPLACE FUNCTION {_SINGLE_LEDGER_LEDGERS_FN}() RETURNS trigger AS $$
+        DECLARE
+            guard_code TEXT;
+        BEGIN
+            SELECT ledger_code INTO guard_code FROM t_single_ledger_guard WHERE id = 1;
+            IF guard_code IS NOT NULL AND BTRIM(COALESCE(guard_code, '')) <> ''
+               AND NEW.code IS DISTINCT FROM guard_code THEN
+                RAISE EXCEPTION '單帳套模式禁止新增第二個帳套代碼：%（目前唯一帳套為 %）',
+                    NEW.code, guard_code USING ERRCODE = 'check_violation';
+            END IF;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql
+        """
+    )
+    cur.execute("DROP TRIGGER IF EXISTS trg_single_ledger_ledgers ON ledgers")
+    cur.execute(
+        f"CREATE TRIGGER trg_single_ledger_ledgers BEFORE INSERT OR UPDATE OF code ON ledgers "
+        f"FOR EACH ROW EXECUTE FUNCTION {_SINGLE_LEDGER_LEDGERS_FN}()"
+    )
+    for pgt in _LEDGER_DATA_TABLES:
+        if pgt in _SINGLE_LEDGER_TRIGGER_SKIP:
+            continue
+        cur.execute(f"DROP TRIGGER IF EXISTS trg_single_ledger_guard ON {pgt}")
+        cur.execute(
+            f"CREATE TRIGGER trg_single_ledger_guard BEFORE INSERT OR UPDATE OF ledger_code ON {pgt} "
+            f"FOR EACH ROW EXECUTE FUNCTION {_SINGLE_LEDGER_TRIGGER_FN}()"
+        )
+
+
 def _apply_schema(pool):
     sql = (HERE / "schema.sql").read_text(encoding="utf-8-sig")
     with pool.connection() as conn:
@@ -315,6 +449,31 @@ def _apply_schema(pool):
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_t11_ledger_parent ON t_11_settlement_detail (ledger_code, parent_rid)"
             )
+            # 以 SAVEPOINT 嘗試建立防重唯一約束，確保既有含歷史重複的舊單庫仍可平滑啟動
+            UNBUILT_UNIQUE_INDEXES.clear()
+            for sp_name, ddl in _SAFE_UNIQUE_INDEX_DDLS:
+                try:
+                    cur.execute(f"SAVEPOINT sp_{sp_name}")
+                    cur.execute(ddl)
+                    cur.execute(f"RELEASE SAVEPOINT sp_{sp_name}")
+                except Exception as exc:
+                    cur.execute(f"ROLLBACK TO SAVEPOINT sp_{sp_name}")
+                    cur.execute(f"RELEASE SAVEPOINT sp_{sp_name}")
+                    UNBUILT_UNIQUE_INDEXES.append({"index": sp_name, "reason": str(exc).splitlines()[0][:200]})
+            if UNBUILT_UNIQUE_INDEXES:
+                names = "、".join(x["index"] for x in UNBUILT_UNIQUE_INDEXES)
+                sys.stderr.write(
+                    f"[schema] 既有資料含重複業務鍵，以下唯一索引未建立（舊資料完整保留，未自動刪改）：{names}\n"
+                )
+            cur.execute("SAVEPOINT sp_single_ledger_guard")
+            try:
+                _sync_single_ledger_guard(cur)
+                _ensure_single_ledger_triggers(cur)
+                cur.execute("RELEASE SAVEPOINT sp_single_ledger_guard")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_single_ledger_guard")
+                cur.execute("RELEASE SAVEPOINT sp_single_ledger_guard")
+                raise
         conn.commit()
 
 
@@ -809,6 +968,24 @@ def _enrich_before_write(cur, ledger, bname, records):
     elif bname == "10 對帳單彙總":
         for f in records:
             _compute_settlement_checks(f)
+    elif bname == "11 對帳單明細":
+        parent_rids = {rid for f in records for rid in _rids(f.get("對帳單彙總"))}
+        if parent_rids:
+            cur.execute(
+                "SELECT record_id, fields FROM t_10_settlement WHERE ledger_code = %s AND record_id = ANY(%s)",
+                (ledger, list(parent_rids)),
+            )
+            smap = {}
+            for r in cur.fetchall():
+                sf = r.get("fields") or {}
+                smap[r["record_id"]] = _s(sf.get("結算年月KEY")) or _s(sf.get("對帳區間")) or _s(sf.get("開立日期"))
+            for f in records:
+                if not _extract_ym_keys(bname, f):
+                    prids = _rids(f.get("對帳單彙總"))
+                    if prids and prids[0] in smap and smap[prids[0]]:
+                        ym_p = _norm_ym_str(smap[prids[0]])
+                        if ym_p:
+                            f["所屬結算年月KEY"] = ym_p
     elif bname == "12 稅單明細":
         tids, personal_rows = _fetch_company_tax_lookup(cur, ledger)
         for f in records:
@@ -1006,8 +1183,9 @@ def batch_create(ledger, table, records, preserve_ids=False, run_hooks=True, aud
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
             if run_hooks:
-                _assert_not_locked(cur, ledger, bname, [f for _, f in prepared])
+                # 先補齊父表關聯年月與欄位公式，再執行關帳月份鎖定檢查（避免子表漏驗關帳鎖）
                 _enrich_before_write(cur, ledger, bname, [f for _, f in prepared])
+                _assert_not_locked(cur, ledger, bname, [f for _, f in prepared])
             for rid, f in prepared:
                 cur.execute(
                     f"""
@@ -1068,10 +1246,10 @@ def batch_update(ledger, table, mapping, run_hooks=True, audit=True):
             if not merged:
                 return
             if run_hooks:
+                _enrich_before_write(cur, ledger, bname, [f for _, f in merged])
                 # 同時檢查修改前與修改後的月份是否已關帳鎖定
                 check_rows = [before_snap[rid] for rid, _ in merged] + [f for _, f in merged]
                 _assert_not_locked(cur, ledger, bname, check_rows)
-                _enrich_before_write(cur, ledger, bname, [f for _, f in merged])
             for rid, f in merged:
                 cur.execute(
                     f"UPDATE {pgt} SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
@@ -1640,8 +1818,12 @@ def _resolve_attachment_rel_path(cur, ledger, bname, record_id, filename, exclud
 
     rel_dir = Path("attachments") / year_seg / ym_seg / comp_seg / doc_seg
 
-    # 5. 防同名覆蓋（檢查 DB attachments 與磁碟是否已被其他 token 佔用）
-    cand_name = f"{base_stem}{safe_ext}"
+    # 5. 防同名覆蓋：附帶唯一短 token 後綴，搭配排他建檔與 storage_path 唯一索引，徹底杜絕併發覆寫
+    tok_tag = re.sub(r"[^A-Za-z0-9]", "", str(exclude_token or ""))[-8:]
+    if tok_tag:
+        cand_name = f"{base_stem}__{tok_tag}{safe_ext}"
+    else:
+        cand_name = f"{base_stem}{safe_ext}"
     rel_path = (rel_dir / cand_name).as_posix()
     idx = 2
     while True:
@@ -1650,18 +1832,112 @@ def _resolve_attachment_rel_path(cur, ledger, bname, record_id, filename, exclud
             (rel_path, exclude_token or ""),
         )
         occupied_db = cur.fetchone() is not None
-        occupied_fs = (storage_root() / rel_path).exists() and not exclude_token
+        occupied_fs = (storage_root() / rel_path).exists()
         if not occupied_db and not occupied_fs:
             break
-        cand_name = f"{base_stem}_{idx}{safe_ext}"
+        suffix = f"__{tok_tag}_{idx}" if tok_tag else f"_{idx}"
+        cand_name = f"{base_stem}{suffix}{safe_ext}"
         rel_path = (rel_dir / cand_name).as_posix()
         idx += 1
 
     return rel_path
 
 
+def _write_attachment_exclusive(cur, ledger, bname, record_id, disp, token, data):
+    """以 O_CREAT | O_EXCL 排他方式建立本次交易專屬實體原件，確保同名不同路徑絕不互相覆寫。"""
+    base_rel = _resolve_attachment_rel_path(cur, ledger, bname, record_id, disp, exclude_token=token)
+    root = storage_root()
+    p_obj = Path(base_rel)
+    stem, ext = p_obj.stem, p_obj.suffix
+    parent = p_obj.parent
+
+    for attempt in range(25):
+        rel_path = base_rel if attempt == 0 else (parent / f"{stem}_{attempt}_{secrets.token_hex(2)}{ext}").as_posix()
+        abs_path = root / rel_path
+        abs_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(str(abs_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as fp:
+                fp.write(data)
+        except Exception:
+            try:
+                abs_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return rel_path, abs_path
+    raise RuntimeError("建立唯一附件原件檔名重試次數超限")
+
+
+def _verify_attachment_committed_in_db(ledger, token, abs_path, expected_sha):
+    """提交結果不明時另取新連線核對 attachments 列與實體檔 SHA-256。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT storage_path, sha256 FROM attachments WHERE ledger_code = %s AND token = %s LIMIT 1",
+                (ledger, token),
+            )
+            row = cur.fetchone()
+    if not row:
+        return False
+    p = Path(abs_path) if abs_path else (storage_root() / row["storage_path"])
+    if not p.is_file():
+        return False
+    actual_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+    return actual_sha == (row.get("sha256") or expected_sha)
+
+
+def verify_record_attachment_readable(ledger, table, record_id, field_name, cur=None):
+    """驗證指定紀錄的附件在 DB 與本機磁碟皆完整可讀且 SHA-256 吻合（缺失時回傳 False 供補件）。"""
+    bname = biz_table(table)
+    pgt = pg_table(bname)
+
+    def _check(c):
+        c.execute(
+            f"SELECT fields FROM {pgt} WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+            (ledger, record_id),
+        )
+        r = c.fetchone()
+        if not r:
+            return False
+        att_val = (r.get("fields") or {}).get(field_name)
+        if not isinstance(att_val, list) or not att_val:
+            return False
+        tok = (att_val[0] or {}).get("file_token") or (att_val[0] or {}).get("token") or ""
+        if not tok:
+            return False
+        c.execute(
+            "SELECT storage_path, sha256, size_bytes FROM attachments WHERE ledger_code = %s AND token = %s LIMIT 1",
+            (ledger, tok),
+        )
+        ar = c.fetchone()
+        if not ar or not ar.get("storage_path"):
+            return False
+        p = storage_root() / ar["storage_path"]
+        if not p.is_file():
+            return False
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            return False
+        if ar.get("sha256") and hashlib.sha256(raw).hexdigest() != ar["sha256"]:
+            return False
+        return len(raw) > 0
+
+    if cur is not None:
+        return _check(cur)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as c:
+            return _check(c)
+
+
 def save_attachment(ledger, table, record_id, field_name, src_path, filename=None):
-    """將 PDF／Excel 原件存入易讀歸檔目錄（年/月/公司_統編/文件類型/檔名）並綁定至指定紀錄。"""
+    """將 PDF／Excel 原件排他存入易讀歸檔目錄並綁定至指定紀錄（提交異常時先核對絕不誤刪已提交原件）。"""
     bname = biz_table(table)
     pgt = pg_table(bname)
     src = Path(src_path)
@@ -1675,14 +1951,19 @@ def save_attachment(ledger, table, record_id, field_name, src_path, filename=Non
     att_entry = [{"name": disp, "file_token": token, "size": len(data)}]
     pool = get_pool()
     abs_path = None
+    commit_started = False
     try:
         with pool.connection() as conn:
             with conn.cursor() as cur:
                 _assert_single_ledger_write(cur, ledger)
-                rel_path = _resolve_attachment_rel_path(cur, ledger, bname, record_id, disp)
-                abs_path = storage_root() / rel_path
-                abs_path.parent.mkdir(parents=True, exist_ok=True)
-                abs_path.write_bytes(data)
+                cur.execute(
+                    f"SELECT fields FROM {pgt} WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+                    (ledger, record_id),
+                )
+                _att_row = cur.fetchone()
+                if _att_row:
+                    _assert_not_locked(cur, ledger, bname, [_att_row.get("fields") or {}])
+                rel_path, abs_path = _write_attachment_exclusive(cur, ledger, bname, record_id, disp, token, data)
                 cur.execute(
                     """
                     INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
@@ -1698,13 +1979,23 @@ def save_attachment(ledger, table, record_id, field_name, src_path, filename=Non
                     _assert_single_ledger_write(cur, ledger)
                     raise LookupError(f"找不到目標帳套 {ledger!r} 之紀錄 {record_id!r}，附件未寫入")
                 _assert_single_ledger_write(cur, ledger)
+            commit_started = True
             conn.commit()
     except Exception:
         if abs_path is not None:
-            try:
-                abs_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if not commit_started:
+                try:
+                    abs_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                try:
+                    if _verify_attachment_committed_in_db(ledger, token, abs_path, sha):
+                        return True, token
+                    abs_path.unlink(missing_ok=True)
+                except Exception:
+                    # 無法確認是否已提交，保留原件絕不誤刪
+                    pass
         raise
     return True, token
 
@@ -1779,7 +2070,17 @@ _MULTI_LEDGER_CONFLICT_HOOKS = []
 # 所有含 ledger_code 欄位之資料表（用於啟動與動態掃描，確保舊多庫絕不被靜默誤讀寫）
 _LEDGER_DATA_TABLES = tuple(
     [pgt for _, pgt in TABLE_SPECS]
-    + ["attachments", "closed_months", "audit_logs", "t_operator_rate_spread", "t_expense_subitem"]
+    + [
+        "attachments",
+        "closed_months",
+        "audit_logs",
+        "t_operator_rate_spread",
+        "t_expense_subitem",
+        "t_upload_batch",
+        "t_upload_batch_item",
+        "t_upload_commit_watch",
+        "t_single_ledger_guard",
+    ]
 )
 
 
@@ -1816,6 +2117,8 @@ def _scan_distinct_ledgers(cur):
     if l_codes:
         codes_by_table["ledgers"] = l_codes
     for pgt in _LEDGER_DATA_TABLES:
+        if pgt == _SINGLE_LEDGER_GUARD_TABLE:
+            continue
         cur.execute(
             f"SELECT DISTINCT BTRIM(COALESCE(ledger_code, '')) AS c FROM {pgt} "
             f"WHERE BTRIM(COALESCE(ledger_code, '')) <> ''"
@@ -1827,11 +2130,166 @@ def _scan_distinct_ledgers(cur):
     return all_codes, codes_by_table
 
 
+def _build_fast_ledger_conflict_sql():
+    """組裝單句索引探測 SQL：以 EXISTS + 前導 ledger_code 索引一次驗證全部 31 張表是否出現第二帳套碼。"""
+    branches = [
+        "SELECT 'ledgers' AS tbl WHERE EXISTS (SELECT 1 FROM ledgers WHERE code <> %s AND BTRIM(code) <> '' LIMIT 1)"
+    ]
+    for pgt in _LEDGER_DATA_TABLES:
+        if pgt == _SINGLE_LEDGER_GUARD_TABLE:
+            continue
+        branches.append(
+            f"SELECT '{pgt}' AS tbl WHERE EXISTS (SELECT 1 FROM {pgt} WHERE ledger_code <> %s AND ledger_code <> '' LIMIT 1)"
+        )
+    return " UNION ALL ".join(branches)
+
+
+_FAST_LEDGER_CONFLICT_SQL = _build_fast_ledger_conflict_sql()
+_FAST_LEDGER_PARAM_COUNT = 1 + len(_LEDGER_DATA_TABLES)
+
+
+def _supports_fast_ledger_probe(cur):
+    return isinstance(cur, psycopg.Cursor) or bool(getattr(cur, "_supports_fast_ledger_check", False))
+
+
+def _check_single_ledger_fast(cur, expected_code):
+    """以 1 條走 B-tree 索引的 UNION ALL EXISTS 查詢即時確認全庫無第二帳套碼；發現衝突時即時報 MultipleLedgersError。"""
+    params = (expected_code,) * _FAST_LEDGER_PARAM_COUNT
+    cur.execute(_FAST_LEDGER_CONFLICT_SQL, params)
+    hits = cur.fetchall()
+    if hits:
+        _, codes_by_table = _scan_distinct_ledgers(cur)
+        _notify_multi_ledger_conflict()
+        raise MultipleLedgersError(codes_by_table)
+
+
+def _lock_pairs(ledger, lock_keys):
+    return sorted({
+        (str(ledger), str(kind), str(key))
+        for kind, key in (lock_keys or ())
+        if kind and key
+    })
+
+
+def acquire_business_locks(cur, ledger, lock_keys):
+    """依 (ledger, kind, key) 排序取得 PostgreSQL 交易級諮詢鎖（單句多列、固定順序防死鎖）。"""
+    pairs = _lock_pairs(ledger, lock_keys)
+    if not pairs:
+        return
+    ns = [f"biz:{led}:{kind}" for led, kind, _key in pairs]
+    ks = [key for _led, _kind, key in pairs]
+    cur.execute(
+        """
+        SELECT pg_advisory_xact_lock(hashtext(n), hashtext(k))
+        FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS t(n, k, ord)
+        ORDER BY ord
+        """,
+        (ns, ks),
+    )
+
+
+def acquire_business_locks_session(cur, ledger, lock_keys):
+    """以會話級諮詢鎖跨多個交易持有同一業務鍵鎖（供舊入口在既有流程外層共用同一把鎖）。"""
+    pairs = _lock_pairs(ledger, lock_keys)
+    if not pairs:
+        return []
+    ns = [f"biz:{led}:{kind}" for led, kind, _key in pairs]
+    ks = [key for _led, _kind, key in pairs]
+    cur.execute(
+        """
+        SELECT pg_advisory_lock(hashtext(n), hashtext(k))
+        FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS t(n, k, ord)
+        ORDER BY ord
+        """,
+        (ns, ks),
+    )
+    return list(zip(ns, ks))
+
+
+def release_business_locks_session(cur, held):
+    if not held:
+        return
+    ns = [x[0] for x in held]
+    ks = [x[1] for x in held]
+    cur.execute(
+        """
+        SELECT pg_advisory_unlock(hashtext(n), hashtext(k))
+        FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS t(n, k, ord)
+        ORDER BY ord DESC
+        """,
+        (ns, ks),
+    )
+
+
+@contextmanager
+def business_locks(ledger, lock_keys):
+    """舊入口用：在同一連線以會話級鎖持有與批次交易鎖相同的業務鍵（跨多個 batch_create 交易）。"""
+    pairs = _lock_pairs(ledger, lock_keys)
+    if not pairs:
+        yield
+        return
+    pool = get_pool()
+    with pool.connection() as conn:
+        held = []
+        try:
+            with conn.cursor() as cur:
+                held = acquire_business_locks_session(cur, ledger, lock_keys)
+            conn.commit()
+            yield
+        finally:
+            try:
+                with conn.cursor() as cur:
+                    release_business_locks_session(cur, held)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+
+def _read_single_ledger_guard(cur):
+    """讀取單帳套守衛列（O(1) 主鍵點查）；非真實 PG 游標或舊結構時回傳 None 走相容掃描。"""
+    if not _supports_fast_ledger_probe(cur):
+        return None
+    cur.execute("SELECT ledger_code FROM t_single_ledger_guard WHERE id = 1")
+    r = cur.fetchone()
+    if not r:
+        return None
+    return str(r.get("ledger_code") or "").strip()
+
+
+def _seed_single_ledger_guard(cur, code):
+    cur.execute(
+        """
+        INSERT INTO t_single_ledger_guard (id, ledger_code)
+        VALUES (1, %s)
+        ON CONFLICT (id) DO UPDATE
+            SET ledger_code = EXCLUDED.ledger_code, updated_at = now()
+        WHERE t_single_ledger_guard.ledger_code IS DISTINCT FROM EXCLUDED.ledger_code
+        """,
+        (code,),
+    )
+
+
 def _assert_single_ledger_write(cur, ledger):
-    """在寫入交易內強制驗證單帳套完整性，阻擋多帳套衝突或寫入第二個不同的 ledger_code。"""
+    """在寫入交易內強制驗證單帳套完整性，阻擋多帳套衝突或寫入第二個不同的 ledger_code。
+
+    真實 PostgreSQL：先查 O(1) 單列守衛（啟動／遷移時已全庫核對），並由資料庫觸發器逐列攔截任何第二帳套；
+    非真實游標（記憶體測試模擬器）或守衛尚未建立時：沿用全表 DISTINCT 相容掃描。
+    """
     target = str(ledger or "").strip()
     if not target:
         raise ValueError("寫入時缺少有效的單一帳套識別碼")
+
+    guard_code = _read_single_ledger_guard(cur)
+    if guard_code is not None:
+        if guard_code and target != guard_code:
+            raise ValueError(
+                f"單帳套模式禁止寫入第二個不同的帳套代碼：{target!r}（目前唯一帳套為 {guard_code!r}）"
+            )
+        if guard_code:
+            return target
+
     all_codes, codes_by_table = _scan_distinct_ledgers(cur)
     if len(all_codes) > 1:
         _notify_multi_ledger_conflict()
@@ -1866,22 +2324,25 @@ def _assert_single_ledger_write(cur, ledger):
         """,
         (target, target),
     )
+    if _supports_fast_ledger_probe(cur):
+        _seed_single_ledger_guard(cur, target)
     return target
 
 
 def resolve_single_ledger(force=False):
-    """即時解析單一帳套識別碼（不依賴長駐記憶體暖機快取，確保任何外部插入第二代碼皆立即偵測）：
-
-    1. 若資料庫出現 >= 2 種不同非空 ledger_code（含 ledgers 與所有業務表），
-       立即清除快取且絕不合併、不刪除、不任選，直接拋出 MultipleLedgersError 阻止讀寫。
-    2. 若既有單庫恰有 1 種 ledger_code（如 '2025'、'shop_main'、'2026'、'main'），
-       自動沿用該唯一識別碼；若 ledgers 尚未記錄該識別碼則補齊單一列以維持一致性。
-    3. 若為全新空庫（0 種 ledger_code），以交易諮詢鎖原子初始化預設單一識別 'main'。
-    """
+    """即時解析單一帳套識別碼：暖機後只讀 O(1) 單列守衛；冷啟／遷移首次才全庫核對並寫入守衛。"""
     global _SINGLE_LEDGER_CODE
     pool = get_pool()
+    with _SINGLE_LEDGER_LOCK:
+        cached_code = None if force else _SINGLE_LEDGER_CODE
+
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            if cached_code and _supports_fast_ledger_probe(cur):
+                guard_code = _read_single_ledger_guard(cur)
+                if guard_code and guard_code == cached_code:
+                    return cached_code
+
             all_codes, codes_by_table = _scan_distinct_ledgers(cur)
             if len(all_codes) > 1:
                 _notify_multi_ledger_conflict()
@@ -1898,7 +2359,7 @@ def resolve_single_ledger(force=False):
                         """,
                         (code, code),
                     )
-                    conn.commit()
+                conn.commit()
                 with _SINGLE_LEDGER_LOCK:
                     _SINGLE_LEDGER_CODE = code
                 return code
@@ -1911,6 +2372,7 @@ def resolve_single_ledger(force=False):
                 raise MultipleLedgersError(codes_by_table)
             if len(all_codes) == 1:
                 code = next(iter(all_codes))
+                conn.commit()
                 with _SINGLE_LEDGER_LOCK:
                     _SINGLE_LEDGER_CODE = code
                 return code
@@ -1924,6 +2386,8 @@ def resolve_single_ledger(force=False):
                 """,
                 (code, code),
             )
+            if _supports_fast_ledger_probe(cur):
+                _seed_single_ledger_guard(cur, code)
         conn.commit()
     with _SINGLE_LEDGER_LOCK:
         _SINGLE_LEDGER_CODE = code
@@ -1934,7 +2398,9 @@ def resolve_single_ledger(force=False):
 
 _YM_FIELDS = (
     "結算年月KEY", "結算年月", "所屬結算年月KEY", "進口年月",
-    "提款日期", "日期", "交易日期", "結算起日", "開立日期", "報表識別號",
+    "對帳月份", "對帳區間", "期間起", "期間迄", "開始日期", "結束日期",
+    "進口貨物日期", "提款日期", "日期", "交易日期", "撥款日期", "錢包入帳日期",
+    "結算起日", "開立日期", "發票日期", "報表識別號",
 )
 
 
@@ -1948,15 +2414,33 @@ def _norm_ym_str(val):
     return ""
 
 
-def _extract_ym_key(bname, f):
+def _extract_ym_keys(bname, f):
+    """抽出該紀錄涉及之所有 YYYYMM（涵蓋對帳區間起迄、對帳月份、期間起迄與父表繼承年月）。"""
     if not isinstance(f, dict):
-        return ""
+        return set()
+    out = set()
+    # 對帳區間可能含起迄兩個日期（如 2026/03/01 - 2026/03/31），先全部掃出
+    for k in ("對帳區間", "對帳月份", "結算年月KEY", "結算年月", "所屬結算年月KEY", "進口年月", "期間起", "期間迄", "開始日期", "結束日期"):
+        v = f.get(k)
+        if v in (None, ""):
+            continue
+        s = _s(v).strip()
+        for m in re.finditer(r"(20\d{2})[-/年.]?(0[1-9]|1[0-2])", s):
+            out.add(f"{m.group(1)}{m.group(2)}")
+    if out:
+        return out
     for k in _YM_FIELDS:
         if k in f and f[k] not in (None, ""):
             ym = _norm_ym_str(f[k])
             if ym:
-                return ym
-    return ""
+                out.add(ym)
+                break
+    return out
+
+
+def _extract_ym_key(bname, f):
+    yms = _extract_ym_keys(bname, f)
+    return sorted(yms)[0] if yms else ""
 
 
 def _record_label(bname, f):
@@ -1978,17 +2462,27 @@ def _get_locked_months_set(cur, ledger):
 def _assert_not_locked(cur, ledger, bname, rows):
     if bname not in PERIOD_LOCK_TABLES or not rows:
         return
+    yms_all = set()
+    missing_ym = False
+    for f in rows:
+        yms = _extract_ym_keys(bname, f)
+        if not yms:
+            missing_ym = True
+            continue
+        yms_all.update(yms)
+    # 與 lock_month/unlock_month 共用同帳套月份交易鎖：先鎖月份，再讀 closed_months，徹底封閉交錯關帳窗口
+    lock_keys = [("month_lock", ym) for ym in sorted(yms_all)]
+    if missing_ym:
+        lock_keys.append(("month_lock_all", "*"))
+    acquire_business_locks(cur, ledger, lock_keys)
     locked = _get_locked_months_set(cur, ledger)
     if not locked:
         return
-    hit = set()
-    for f in rows:
-        ym = _extract_ym_key(bname, f)
-        if ym and ym in locked:
-            hit.add(ym)
+    hit = yms_all & locked
     if hit:
         raise MonthLockedError(hit, bname)
-
+    if missing_ym:
+        raise ValueError(f"「{bname}」缺少可識別之結算／對帳年月，無法驗證關帳狀態，已阻擋寫入")
 
 def _short_val(v):
     if v is None:
@@ -2214,6 +2708,7 @@ def lock_month(ledger, ym_key, locked_by="管理者", note=""):
     with pool.connection() as conn:
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
+            acquire_business_locks(cur, ledger, [("month_lock", ym), ("month_lock_all", "*")])
             cur.execute(
                 """
                 INSERT INTO closed_months (ledger_code, ym_key, locked_by, note, locked_at)
@@ -2247,6 +2742,7 @@ def unlock_month(ledger, ym_key, operator="管理者", note=""):
     with pool.connection() as conn:
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
+            acquire_business_locks(cur, ledger, [("month_lock", ym), ("month_lock_all", "*")])
             cur.execute(
                 "DELETE FROM closed_months WHERE ledger_code = %s AND ym_key = %s",
                 (ledger, ym),
@@ -3269,3 +3765,2916 @@ def update_expense_record_validated(ledger, record_id, fields, raw_sub=None, sub
             _assert_single_ledger_write(cur, ledger)
         conn.commit()
     return merged_f
+
+
+# ==================== 報表查重與分段批次索引預取（取代全表掃描） ====================
+
+def get_records_by_ids(ledger, table, record_ids):
+    """依 record_id 清單走主鍵索引讀取指定帳套紀錄（避免全表掃描）。"""
+    rids = list(dict.fromkeys(str(x).strip() for x in (record_ids or []) if str(x or "").strip()))
+    if not rids:
+        return []
+    pgt = pg_table(table)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s) ORDER BY seq ASC",
+                (ledger, rids),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_tax_by_numbers(ledger, tax_nos):
+    """依稅單號碼清單走索引 (ledger_code, tax_no) 查詢既有稅單（每號回傳匹配列清單以偵測重複）。"""
+    nos = list(dict.fromkeys(str(x).strip() for x in (tax_nos or []) if str(x or "").strip()))
+    if not nos:
+        return {}
+    pool = get_pool()
+    out = {}
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, tax_no, fields
+                FROM t_12_tax
+                WHERE ledger_code = %s AND tax_no = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, nos),
+            )
+            for r in cur.fetchall():
+                no = (r.get("tax_no") or _s((r.get("fields") or {}).get("稅單號碼"))).strip()
+                if not no:
+                    continue
+                out.setdefault(no, []).append(_unpack(r))
+    return out
+
+
+def find_shops_by_accts(ledger, accts):
+    """依賣場帳號清單走索引 (ledger_code, acct) 批次取得 {acct: record_id}。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+    if not vals:
+        return {}
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, acct
+                FROM t_05_shop
+                WHERE ledger_code = %s AND acct = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, vals),
+            )
+            out = {}
+            for r in cur.fetchall():
+                a = (r.get("acct") or "").strip()
+                if a and a not in out:
+                    out[a] = r["record_id"]
+            return out
+
+
+def find_settlements_by_serials(ledger, serial_nos):
+    """依銷帳序號清單走索引 (ledger_code, serial_no) 批次讀取既有對帳單彙總。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (serial_nos or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, fields
+                FROM t_10_settlement
+                WHERE ledger_code = %s AND serial_no = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, vals),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_settlement_details_by_orders(ledger, order_nos):
+    """依訂單編號清單走索引 (ledger_code, order_no) 查詢已存在之對帳單明細訂單集合。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+    if not vals:
+        return set()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT order_no
+                FROM t_11_settlement_detail
+                WHERE ledger_code = %s AND order_no = ANY(%s)
+                """,
+                (ledger, vals),
+            )
+            return {r["order_no"] for r in cur.fetchall() if r.get("order_no")}
+
+
+def find_settlement_details_by_orders_full(ledger, order_nos):
+    """回傳 {order_no: set(parent_rid)}，供跨父表／跨賣場訂單歸屬衝突判定。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+    out = {}
+    if not vals:
+        return out
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(vals), 5000):
+                cur.execute(
+                    "SELECT order_no, parent_rid FROM t_11_settlement_detail WHERE ledger_code = %s AND order_no = ANY(%s)",
+                    (ledger, vals[i:i + 5000]),
+                )
+                for r in cur.fetchall():
+                    ono = r.get("order_no") or ""
+                    if ono:
+                        out.setdefault(ono, set()).add(r.get("parent_rid") or "")
+    return out
+
+
+def find_wallet_reports_by_accts(ledger, accts):
+    """依賣家帳號清單走索引 (ledger_code, acct, ym_key) 讀取既有錢包報表表頭。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, fields
+                FROM t_wallet_report
+                WHERE ledger_code = %s AND acct = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, vals),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_wallet_details_by_txids(ledger, tx_ids):
+    """依交易識別清單走索引 (ledger_code, tx_id) 查詢已存在之錢包交易識別集合。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (tx_ids or []) if str(x or "").strip()))
+    if not vals:
+        return set()
+    pool = get_pool()
+    out = set()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(vals), 5000):
+                chunk = vals[i:i + 5000]
+                cur.execute(
+                    """
+                    SELECT DISTINCT tx_id
+                    FROM t_wallet_detail
+                    WHERE ledger_code = %s AND tx_id = ANY(%s)
+                    """,
+                    (ledger, chunk),
+                )
+                out.update(r["tx_id"] for r in cur.fetchall() if r.get("tx_id"))
+    return out
+
+
+def find_wallet_details_by_report_rids(ledger, report_rids):
+    """依錢包表頭 record_id 清單走索引 (ledger_code, report_rid) 讀取既有錢包明細（供批次位移同步更新）。"""
+    rids = list(dict.fromkeys(str(x).strip() for x in (report_rids or []) if str(x or "").strip()))
+    if not rids:
+        return []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, report_rid, fields
+                FROM t_wallet_detail
+                WHERE ledger_code = %s AND report_rid = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, rids),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_income_summaries_by_accts(ledger, accts):
+    """依賣場帳號清單走索引 (ledger_code, acct, ym_key) 讀取既有進帳 Summary。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, fields
+                FROM t_income_summary
+                WHERE ledger_code = %s AND acct = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, vals),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_income_by_orders(ledger, order_nos):
+    """依訂單編號清單走索引 (ledger_code, order_no) 查詢既有進帳 Income 紀錄。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    out = []
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(vals), 5000):
+                chunk = vals[i:i + 5000]
+                cur.execute(
+                    """
+                    SELECT record_id, fields
+                    FROM t_income
+                    WHERE ledger_code = %s AND order_no = ANY(%s)
+                    """,
+                    (ledger, chunk),
+                )
+                out.extend(_unpack(r) for r in cur.fetchall())
+    return out
+
+
+def find_service_fees_by_orders(ledger, order_nos):
+    """依訂單編號清單走索引 (ledger_code, order_no) 查詢既有 Service Fee Details 紀錄。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    out = []
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(vals), 5000):
+                chunk = vals[i:i + 5000]
+                cur.execute(
+                    """
+                    SELECT record_id, fields
+                    FROM t_service_fee
+                    WHERE ledger_code = %s AND order_no = ANY(%s)
+                    """,
+                    (ledger, chunk),
+                )
+                out.extend(_unpack(r) for r in cur.fetchall())
+    return out
+
+
+def find_adjustments_by_accts(ledger, accts):
+    """依賣家帳號清單走索引讀取既有 Adjustment 表頭紀錄。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+    if not vals:
+        return []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT record_id, fields
+                FROM t_adjustment
+                WHERE ledger_code = %s AND COALESCE(fields->>'賣家帳號', '') = ANY(%s)
+                ORDER BY seq ASC
+                """,
+                (ledger, vals),
+            )
+            return [_unpack(r) for r in cur.fetchall()]
+
+
+def find_adjustment_details_by_idents(ledger, idents):
+    """依識別清單走索引查詢已存在之 Adjustment Detail 識別集合。"""
+    vals = list(dict.fromkeys(str(x).strip() for x in (idents or []) if str(x or "").strip()))
+    if not vals:
+        return set()
+    pool = get_pool()
+    out = set()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(vals), 5000):
+                chunk = vals[i:i + 5000]
+                cur.execute(
+                    """
+                    SELECT DISTINCT COALESCE(fields->>'識別', '') AS ident
+                    FROM t_adjustment_detail
+                    WHERE ledger_code = %s AND COALESCE(fields->>'識別', '') = ANY(%s)
+                    """,
+                    (ledger, chunk),
+                )
+                out.update(r["ident"] for r in cur.fetchall() if r.get("ident"))
+    return out
+
+
+# ==================== 報表批次上傳持久化、狀態機與單檔原子交易 ====================
+
+UPLOAD_SOURCE_MODES = {"local_folder", "drag_drop", "remote_http"}
+UPLOAD_ITEM_STATUSES = {"pending", "running", "success", "duplicate", "needs_review", "failed", "interrupted"}
+UPLOAD_REGISTER_ALLOWED_STATUSES = {"pending", "failed"}
+UPLOAD_BATCH_STATUSES = {
+    "running", "completed", "completed_with_warnings",
+    "partial_failed", "failed", "interrupted", "cancelled",
+}
+UPLOAD_LEASE_SECONDS = 120
+UPLOAD_VERIFY_LOCK_TIMEOUT_MS = 15000
+UPLOAD_COMMIT_WATCH_LOCK_TIMEOUT_MS = 1000
+UPLOAD_BATCH_LOCK_TIMEOUT_MS = 1000
+UPLOAD_RECOVER_LOCK_TIMEOUT_MS = 200
+
+_STATUS_TO_BATCH_COL = {
+    "pending": "pending_count",
+    "running": "running_count",
+    "success": "success_count",
+    "duplicate": "duplicate_count",
+    "needs_review": "review_count",
+    "failed": "failed_count",
+    "interrupted": "interrupted_count",
+}
+
+_BATCH_SELECT_COLS = """
+    batch_id, source_mode, source_label, status,
+    expected_total, manifest_sealed,
+    total_files, pending_count, running_count, success_count,
+    duplicate_count, review_count, failed_count, interrupted_count,
+    segment_size, note, created_at, updated_at, finished_at, cancel_requested
+"""
+
+_ITEM_SELECT_COLS = """
+    item_id, batch_id, seq, relative_path, source_key, file_name, file_size, file_mtime_ms,
+    file_fingerprint, file_sha256, rebind_required, report_kind, stage, status,
+    error_message, last_error, last_error_at, attempt_history, review_data,
+    target_table, target_record_ids, business_keys, retry_count,
+    claim_version, lease_expires_at, started_at, finished_at, created_at, updated_at
+"""
+
+
+def compute_upload_batch_status(
+    total_files,
+    pending_count,
+    running_count,
+    success_count,
+    duplicate_count,
+    failed_count,
+    interrupted_count,
+    cancelled=False,
+    review_count=0,
+    expected_total=0,
+    manifest_sealed=True,
+):
+    """嚴格依據真實檔案統計與清單封存狀態計算批次狀態：
+
+    - 有任何 running → running
+    - 清單未封存或尚有未註冊尾段（total < expected_total）或有 interrupted/pending → interrupted（或 cancelled）
+    - 有任何 failed → partial_failed / failed（絕不可為 completed）
+    - 有任何 needs_review（待核對／檢核異常）→ completed_with_warnings（不與完全成功混淆）
+    - 僅全部封存且零失敗、零中斷、零待處理、零檢核異常才為 completed
+    """
+    total = max(0, int(total_files or 0))
+    pending = max(0, int(pending_count or 0))
+    running = max(0, int(running_count or 0))
+    success = max(0, int(success_count or 0))
+    duplicate = max(0, int(duplicate_count or 0))
+    review = max(0, int(review_count or 0))
+    failed = max(0, int(failed_count or 0))
+    interrupted = max(0, int(interrupted_count or 0))
+    expected = max(0, int(expected_total or 0))
+    sealed = bool(manifest_sealed)
+    missing_tail = (not sealed) or (expected > 0 and total < expected)
+    accounted = success + duplicate + review + failed + interrupted
+    unaccounted = total > 0 and accounted < total
+
+    if running > 0:
+        return "running"
+    if cancelled:
+        if not missing_tail and not unaccounted and failed == 0 and interrupted == 0 and pending == 0 and total > 0:
+            return "completed_with_warnings" if review > 0 else "completed"
+        return "cancelled"
+    if missing_tail or interrupted > 0 or pending > 0 or unaccounted:
+        return "interrupted"
+    if failed > 0:
+        return "partial_failed" if (success + duplicate + review) > 0 else "failed"
+    if review > 0:
+        return "completed_with_warnings"
+    return "completed"
+
+
+def _fmt_ts(v):
+    """統一以 ISO 8601 帶時區（Asia/Taipei +08:00）傳輸，畫面與 Excel 再統一轉顯示。"""
+    if v is None:
+        return ""
+    if isinstance(v, datetime.datetime):
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=datetime.timezone.utc)
+        return v.astimezone(TZ_TAIPEI).isoformat(timespec="seconds")
+    return str(v)
+
+
+def _now_iso():
+    return datetime.datetime.now(TZ_TAIPEI).isoformat(timespec="seconds")
+
+def _fmt_upload_batch_row(r):
+    total = int(r.get("total_files") or 0)
+    expected = int(r.get("expected_total") or 0)
+    sealed = bool(r.get("manifest_sealed", True))
+    pending = int(r.get("pending_count") or 0)
+    running = int(r.get("running_count") or 0)
+    success = int(r.get("success_count") or 0)
+    duplicate = int(r.get("duplicate_count") or 0)
+    review = int(r.get("review_count") or 0)
+    failed = int(r.get("failed_count") or 0)
+    interrupted = int(r.get("interrupted_count") or 0)
+    raw_status = str(r.get("status") or "interrupted")
+    missing_tail = (not sealed) or (expected > 0 and total < expected)
+    # 防呆校正：未封存、缺尾段、或有失敗／中斷／待處理／待核對時，絕不可顯示為 completed
+    if raw_status == "completed" and (missing_tail or failed > 0 or interrupted > 0 or pending > 0 or running > 0 or review > 0):
+        raw_status = compute_upload_batch_status(
+            total, pending, running, success, duplicate, failed, interrupted,
+            review_count=review, expected_total=expected, manifest_sealed=sealed,
+        )
+    done = success + duplicate + review + failed
+    retryable = failed + interrupted + pending
+    unregistered = max(0, expected - total) if expected > 0 else 0
+    return {
+        "batch_id": r["batch_id"],
+        "source_mode": r.get("source_mode") or "remote_http",
+        "source_label": r.get("source_label") or "",
+        "status": raw_status,
+        "expected_total": expected,
+        "manifest_sealed": sealed,
+        "unregistered_count": unregistered,
+        "total_files": total,
+        "pending_count": pending,
+        "running_count": running,
+        "success_count": success,
+        "duplicate_count": duplicate,
+        "review_count": review,
+        "failed_count": failed,
+        "interrupted_count": interrupted,
+        "done_count": done,
+        "retryable_count": retryable,
+        "has_issues": bool(missing_tail or failed > 0 or interrupted > 0 or pending > 0 or review > 0),
+        "segment_size": int(r.get("segment_size") or 200),
+        "note": r.get("note") or "",
+        "created_at": _fmt_ts(r.get("created_at")),
+        "updated_at": _fmt_ts(r.get("updated_at")),
+        "finished_at": _fmt_ts(r.get("finished_at")),
+    }
+
+
+def _fmt_upload_item_row(r):
+    rids = r.get("target_record_ids")
+    if not isinstance(rids, list):
+        rids = []
+    bkeys = r.get("business_keys")
+    if not isinstance(bkeys, list):
+        bkeys = []
+    hist = r.get("attempt_history")
+    if not isinstance(hist, list):
+        hist = []
+    rev = r.get("review_data")
+    if rev is not None and not isinstance(rev, dict):
+        rev = None
+    return {
+        "item_id": r["item_id"],
+        "batch_id": r["batch_id"],
+        "seq": int(r.get("seq") or 0),
+        "relative_path": r.get("relative_path") or "",
+        "source_key": r.get("source_key") or "",
+        "file_name": r.get("file_name") or "",
+        "file_size": int(r.get("file_size") or 0),
+        "file_mtime_ms": int(r.get("file_mtime_ms") or 0),
+        "file_fingerprint": r.get("file_fingerprint") or "",
+        "file_sha256": r.get("file_sha256") or "",
+        "rebind_required": bool(r.get("rebind_required", False)),
+        "report_kind": r.get("report_kind") or "unknown",
+        "stage": r.get("stage") or "queued",
+        "status": r.get("status") or "pending",
+        "error_message": r.get("error_message") or "",
+        "last_error": r.get("last_error") or "",
+        "last_error_at": _fmt_ts(r.get("last_error_at")),
+        "attempt_history": hist,
+        "review_data": rev,
+        "target_table": r.get("target_table") or "",
+        "target_record_ids": rids,
+        "business_keys": bkeys,
+        "retry_count": int(r.get("retry_count") or 0),
+        "claim_version": int(r.get("claim_version") or 0),
+        "lease_expires_at": _fmt_ts(r.get("lease_expires_at")),
+        "started_at": _fmt_ts(r.get("started_at")),
+        "finished_at": _fmt_ts(r.get("finished_at")),
+        "created_at": _fmt_ts(r.get("created_at")),
+        "updated_at": _fmt_ts(r.get("updated_at")),
+    }
+
+
+def _apply_batch_status_delta_cur(
+    cur,
+    ledger,
+    batch_id,
+    old_status,
+    new_status,
+    server_run_id="",
+    keep_running=True,
+    start_retry_round=False,
+):
+    """以單句原子增減更新 t_upload_batch 計數，徹底消除 10 萬列整批聚合與舊快照覆寫競態。"""
+    deltas = {col: 0 for col in _STATUS_TO_BATCH_COL.values()}
+    old_col = _STATUS_TO_BATCH_COL.get(old_status)
+    new_col = _STATUS_TO_BATCH_COL.get(new_status)
+    if old_col != new_col:
+        if old_col:
+            deltas[old_col] -= 1
+        if new_col:
+            deltas[new_col] += 1
+
+    set_parts = [
+        "pending_count = GREATEST(0, pending_count + %s)",
+        "running_count = GREATEST(0, running_count + %s)",
+        "success_count = GREATEST(0, success_count + %s)",
+        "duplicate_count = GREATEST(0, duplicate_count + %s)",
+        "review_count = GREATEST(0, review_count + %s)",
+        "failed_count = GREATEST(0, failed_count + %s)",
+        "interrupted_count = GREATEST(0, interrupted_count + %s)",
+        "cancel_requested = CASE WHEN %s THEN FALSE ELSE cancel_requested END",
+        "updated_at = now()",
+    ]
+    params = [
+        deltas["pending_count"],
+        deltas["running_count"],
+        deltas["success_count"],
+        deltas["duplicate_count"],
+        deltas["review_count"],
+        deltas["failed_count"],
+        deltas["interrupted_count"],
+        bool(start_retry_round),
+    ]
+    if server_run_id:
+        set_parts.append("server_run_id = %s")
+        params.append(str(server_run_id)[:80])
+    if new_status == "running":
+        set_parts.append("status = 'running'")
+        set_parts.append("finished_at = NULL")
+    elif keep_running:
+        set_parts.append("status = CASE WHEN GREATEST(0, running_count + %s) > 0 THEN 'running' ELSE status END")
+        params.append(deltas["running_count"])
+
+    params.extend([ledger, batch_id])
+    cur.execute(
+        f"""
+        UPDATE t_upload_batch
+        SET {", ".join(set_parts)}
+        WHERE ledger_code = %s AND batch_id = %s
+        RETURNING {_BATCH_SELECT_COLS}
+        """,
+        params,
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    # 取消後仍在途的工作全部收斂（running=0）時，只結算一次並清除取消旗標（重試期間維持增量統計）
+    if keep_running and new_status != "running" and row.get("cancel_requested") and int(row.get("running_count") or 0) == 0:
+        return _recompute_upload_batch_stats_cur(
+            cur, ledger, batch_id, mark_cancelled=False, keep_running=False
+        )
+    return _fmt_upload_batch_row(row)
+
+def _recompute_upload_batch_stats_cur(cur, ledger, batch_id, mark_cancelled=False, keep_running=False, clear_cancel=False, skip_locked=False):
+    """對帳校正 t_upload_batch 統計與最終狀態（僅於結算、封存、取消或恢復時加批次 FOR UPDATE 執行）。"""
+    lock_sql = "FOR UPDATE SKIP LOCKED" if skip_locked else "FOR UPDATE"
+    cur.execute(
+        f"""
+        SELECT expected_total, manifest_sealed, cancel_requested
+        FROM t_upload_batch
+        WHERE ledger_code = %s AND batch_id = %s
+        {lock_sql}
+        """,
+        (ledger, batch_id),
+    )
+    meta = cur.fetchone()
+    if not meta:
+        return None
+    expected = int(meta.get("expected_total") or 0)
+    sealed = bool(meta.get("manifest_sealed", False))
+    cancel_flag = bool(meta.get("cancel_requested", False)) or bool(mark_cancelled)
+
+    cur.execute(
+        """
+        SELECT
+            COUNT(*) AS total_files,
+            COUNT(*) FILTER (WHERE status = 'pending') AS pending_count,
+            COUNT(*) FILTER (WHERE status = 'running') AS running_count,
+            COUNT(*) FILTER (WHERE status = 'success') AS success_count,
+            COUNT(*) FILTER (WHERE status = 'duplicate') AS duplicate_count,
+            COUNT(*) FILTER (WHERE status = 'needs_review') AS review_count,
+            COUNT(*) FILTER (WHERE status = 'failed') AS failed_count,
+            COUNT(*) FILTER (WHERE status = 'interrupted') AS interrupted_count
+        FROM t_upload_batch_item
+        WHERE ledger_code = %s AND batch_id = %s
+        """,
+        (ledger, batch_id),
+    )
+    agg = cur.fetchone() or {}
+    total = int(agg.get("total_files") or 0)
+    pending = int(agg.get("pending_count") or 0)
+    running = int(agg.get("running_count") or 0)
+    success = int(agg.get("success_count") or 0)
+    duplicate = int(agg.get("duplicate_count") or 0)
+    review = int(agg.get("review_count") or 0)
+    failed = int(agg.get("failed_count") or 0)
+    interrupted = int(agg.get("interrupted_count") or 0)
+
+    if running > 0:
+        status = "running"
+    elif not cancel_flag and keep_running and pending > 0:
+        status = "running"
+    else:
+        status = compute_upload_batch_status(
+            total, pending, running, success, duplicate, failed, interrupted,
+            cancelled=cancel_flag, review_count=review,
+            expected_total=expected, manifest_sealed=sealed,
+        )
+    finished = status in (
+        "completed", "completed_with_warnings", "partial_failed",
+        "failed", "interrupted", "cancelled",
+    )
+    next_cancel_flag = False if clear_cancel else cancel_flag
+    cur.execute(
+        f"""
+        UPDATE t_upload_batch
+        SET status = %s,
+            total_files = %s,
+            pending_count = %s,
+            running_count = %s,
+            success_count = %s,
+            duplicate_count = %s,
+            review_count = %s,
+            failed_count = %s,
+            interrupted_count = %s,
+            cancel_requested = %s,
+            updated_at = now(),
+            finished_at = CASE WHEN %s THEN COALESCE(finished_at, now()) ELSE NULL END
+        WHERE ledger_code = %s AND batch_id = %s
+        RETURNING {_BATCH_SELECT_COLS}
+        """,
+        (
+            status, total, pending, running, success, duplicate, review, failed, interrupted,
+            next_cancel_flag, finished, ledger, batch_id,
+        ),
+    )
+    row = cur.fetchone()
+    return _fmt_upload_batch_row(row) if row else None
+
+def _resolve_pending_commit_watches(ledger):
+    """逐筆有界嘗試解決提交不明 watch；仍未確認者保留 watch 且不可被自動回收為可重試。"""
+    try:
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT batch_id, item_id FROM t_upload_commit_watch WHERE ledger_code = %s ORDER BY created_at ASC",
+                    (ledger,),
+                )
+                rows = list(cur.fetchall() or [])
+        for r in rows:
+            resolve_upload_commit_watch(
+                ledger, r.get("batch_id") or "", r.get("item_id") or "",
+                timeout_ms=UPLOAD_COMMIT_WATCH_LOCK_TIMEOUT_MS,
+            )
+    except Exception:
+        pass
+
+
+def _recover_stale_upload_batches_full(ledger, current_run_id):
+    """安全回收殘留與過期項目：
+
+    1. 上個已結束進程（server_run_id <> current_run_id）殘留的 running 批次與明細轉為 interrupted；
+    2. 同一進程中租約已到期（lease_expires_at <= now()）或無租約逾時的 running 明細轉為 interrupted；
+    3. 同一行程已封存、無 pending/running 明細且無未決 watch 但批次仍 running 者，走獨立結算路徑：
+       取得批次列鎖（SKIP LOCKED，不等待）後重查條件仍成立才重算，忙碌時回報 busy 供查詢端標待核對。
+    保留原始 last_error、last_error_at 與 attempt_history。
+    """
+    run_id = str(current_run_id or "").strip()
+    if not run_id:
+        return {"recovered": 0, "busy": set()}
+    _resolve_pending_commit_watches(ledger)
+
+    def _run():
+        pool = get_pool()
+        recovered_batches = set()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                # 1) 查出不同 run 殘留 running 批次
+                cur.execute(
+                    """
+                    SELECT batch_id
+                    FROM t_upload_batch
+                    WHERE ledger_code = %s
+                      AND status = 'running'
+                      AND COALESCE(server_run_id, '') <> %s
+                      AND EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i
+                          WHERE i.ledger_code = t_upload_batch.ledger_code
+                            AND i.batch_id = t_upload_batch.batch_id
+                            AND i.status IN ('running', 'pending')
+                            AND (i.status = 'pending' OR NOT EXISTS (
+                                SELECT 1 FROM t_upload_commit_watch w
+                                WHERE w.ledger_code = i.ledger_code AND w.batch_id = i.batch_id AND w.item_id = i.item_id
+                            ))
+                      )
+                    """,
+                    (ledger, run_id),
+                )
+                stale_batch_ids = {r["batch_id"] for r in cur.fetchall() if r.get("batch_id")}
+                # 1b) 舊 run 中明細已全部終結且無未決 watch，但批次仍 running（回應／finalize 之間中斷）亦納入結算校正
+                cur.execute(
+                    """
+                    SELECT b.batch_id
+                    FROM t_upload_batch b
+                    WHERE b.ledger_code = %s
+                      AND b.status = 'running'
+                      AND COALESCE(b.server_run_id, '') <> %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i
+                          WHERE i.ledger_code = b.ledger_code AND i.batch_id = b.batch_id
+                            AND (
+                                i.status IN ('running', 'pending')
+                                OR EXISTS (
+                                    SELECT 1 FROM t_upload_commit_watch w
+                                    WHERE w.ledger_code = i.ledger_code AND w.batch_id = i.batch_id AND w.item_id = i.item_id
+                                )
+                            )
+                      )
+                    """,
+                    (ledger, run_id),
+                )
+                for r in cur.fetchall() or []:
+                    if r.get("batch_id"):
+                        stale_batch_ids.add(r["batch_id"])
+                # 1c) 同一行程（server_run_id = current_run_id）已封存、無 running/pending 明細且無未決 watch 但仍 running
+                #     → 放入獨立的待結算集合，不進入舊行程的 interrupted 更新；取批次鎖後重查條件仍成立才重算
+                resettle_batch_ids = set()
+                cur.execute(
+                    """
+                    SELECT b.batch_id
+                    FROM t_upload_batch b
+                    WHERE b.ledger_code = %s
+                      AND b.status = 'running'
+                      AND COALESCE(b.server_run_id, '') = %s
+                      AND b.manifest_sealed = TRUE
+                      AND COALESCE(b.pending_count, 0) = 0
+                      AND COALESCE(b.running_count, 0) = 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_commit_watch w
+                          WHERE w.ledger_code = b.ledger_code AND w.batch_id = b.batch_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i
+                          WHERE i.ledger_code = b.ledger_code AND i.batch_id = b.batch_id
+                            AND i.status IN ('running', 'pending')
+                      )
+                    """,
+                    (ledger, run_id),
+                )
+                for r in cur.fetchall() or []:
+                    if r.get("batch_id"):
+                        resettle_batch_ids.add(r["batch_id"])
+
+                # 2) 查出同 run 中租約到期的孤兒 running 明細（或舊資料無租約且逾 10 分鐘）
+                cur.execute(
+                    """
+                    SELECT DISTINCT batch_id
+                    FROM t_upload_batch_item
+                    WHERE ledger_code = %s
+                      AND status = 'running'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_commit_watch w
+                          WHERE w.ledger_code = t_upload_batch_item.ledger_code
+                            AND w.batch_id = t_upload_batch_item.batch_id
+                            AND w.item_id = t_upload_batch_item.item_id
+                      )
+                      AND (
+                          (lease_expires_at IS NOT NULL AND lease_expires_at <= now())
+                          OR (lease_expires_at IS NULL AND COALESCE(started_at, updated_at) < now() - interval '10 minutes')
+                      )
+                    """,
+                    (ledger,),
+                )
+                expired_lease_bids = {r["batch_id"] for r in cur.fetchall() if r.get("batch_id")}
+
+                # 讀取發現結果後即結束此交易，逐批以獨立短交易取鎖處理，避免單批列鎖拖住整個查詢
+                discovered = {
+                    "stale": set(stale_batch_ids) - set(resettle_batch_ids),
+                    "expired": set(expired_lease_bids) - set(stale_batch_ids) - set(resettle_batch_ids),
+                    "resettle": set(resettle_batch_ids),
+                }
+            conn.rollback()
+        recovered_batches = set()
+        busy_batches = set()
+        for bid in sorted(discovered["stale"]):
+            state = _recover_interrupt_items_batch(ledger, bid, stale=True)
+            if state == "done":
+                recovered_batches.add(bid)
+            elif state == "busy":
+                busy_batches.add(bid)
+        for bid in sorted(discovered["expired"]):
+            state = _recover_interrupt_items_batch(ledger, bid, stale=False)
+            if state == "done":
+                recovered_batches.add(bid)
+            elif state == "busy":
+                busy_batches.add(bid)
+        for bid in sorted(discovered["resettle"]):
+            state = _resettle_upload_batch_bounded(ledger, bid)
+            if state == "done":
+                recovered_batches.add(bid)
+            elif state == "busy":
+                busy_batches.add(bid)
+        return {"recovered": len(recovered_batches), "busy": busy_batches}
+
+    out = _retry_on_deadlock(_run)
+    return out
+
+
+def _recover_interrupt_items_batch(ledger, bid, stale=True):
+    """舊行程或租約到期批次：有界取鎖（statement lock_timeout）中斷殘留明細並重算。
+
+    回傳 "done"、"busy"（鎖未取得，整筆交易回滾）或 "skip"。
+    """
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            try:
+                with conn.cursor() as cur:
+                    _assert_single_ledger_write(cur, ledger)
+                    cur.execute(f"SET LOCAL lock_timeout = '{int(UPLOAD_RECOVER_LOCK_TIMEOUT_MS)}ms'")
+                    if stale:
+                        cur.execute(
+                            """
+                            UPDATE t_upload_batch_item
+                            SET status = 'interrupted',
+                                lease_expires_at = NULL,
+                                error_message = CASE
+                                    WHEN COALESCE(error_message, '') = ''
+                                    THEN '服務重啟或異常中斷，尚未完成，可恢復重試'
+                                    ELSE error_message
+                                END,
+                                last_error = CASE
+                                    WHEN COALESCE(error_message, '') <> '' THEN error_message
+                                    ELSE COALESCE(NULLIF(last_error, ''), '服務重啟或異常中斷，可恢復重試')
+                                END,
+                                last_error_at = now(),
+                                updated_at = now()
+                            WHERE ledger_code = %s
+                              AND batch_id = %s
+                              AND status IN ('running', 'pending')
+                              AND (status = 'pending' OR NOT EXISTS (
+                                  SELECT 1 FROM t_upload_commit_watch w
+                                  WHERE w.ledger_code = t_upload_batch_item.ledger_code
+                                    AND w.batch_id = t_upload_batch_item.batch_id
+                                    AND w.item_id = t_upload_batch_item.item_id
+                              ))
+                            """,
+                            (ledger, bid),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            UPDATE t_upload_batch_item
+                            SET status = 'interrupted',
+                                lease_expires_at = NULL,
+                                error_message = CASE
+                                    WHEN COALESCE(error_message, '') = ''
+                                    THEN '工作租約逾時已自動回收，可恢復重試'
+                                    ELSE error_message
+                                END,
+                                last_error = CASE
+                                    WHEN COALESCE(error_message, '') <> '' THEN error_message
+                                    ELSE COALESCE(NULLIF(last_error, ''), '工作租約逾時已自動回收，可恢復重試')
+                                END,
+                                last_error_at = now(),
+                                updated_at = now()
+                            WHERE ledger_code = %s
+                              AND batch_id = %s
+                              AND status = 'running'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM t_upload_commit_watch w
+                                  WHERE w.ledger_code = t_upload_batch_item.ledger_code
+                                    AND w.batch_id = t_upload_batch_item.batch_id
+                                    AND w.item_id = t_upload_batch_item.item_id
+                              )
+                              AND (
+                                  (lease_expires_at IS NOT NULL AND lease_expires_at <= now())
+                                  OR (lease_expires_at IS NULL AND COALESCE(started_at, updated_at) < now() - interval '10 minutes')
+                              )
+                            """,
+                            (ledger, bid),
+                        )
+                    batch = _recompute_upload_batch_stats_cur(
+                        cur, ledger, bid, mark_cancelled=False, keep_running=False
+                    )
+                conn.commit()
+                return "done" if batch is not None else "skip"
+            except psycopg.errors.LockNotAvailable:
+                conn.rollback()
+                return "busy"
+            except Exception:
+                conn.rollback()
+                raise
+
+    return _retry_on_deadlock(_run)
+
+
+def _resettle_upload_batch_bounded(ledger, bid):
+    """同一行程待結算批次：SKIP LOCKED 取批次列鎖，鎖內重查條件仍成立才重算；不修改任何明細列。
+
+    回傳 "done"、"busy"（批次列鎖被占用，立即跳過不等待）或 "skip"（條件已不成立）。
+    """
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    """
+                    SELECT batch_id FROM t_upload_batch
+                    WHERE ledger_code = %s AND batch_id = %s
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    (ledger, bid),
+                )
+                if not cur.fetchone():
+                    conn.rollback()
+                    return "busy"
+                cur.execute(
+                    """
+                    SELECT 1 AS ok
+                    FROM t_upload_batch b
+                    WHERE b.ledger_code = %s
+                      AND b.batch_id = %s
+                      AND b.status = 'running'
+                      AND b.manifest_sealed = TRUE
+                      AND COALESCE(b.pending_count, 0) = 0
+                      AND COALESCE(b.running_count, 0) = 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_commit_watch w
+                          WHERE w.ledger_code = b.ledger_code AND w.batch_id = b.batch_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i
+                          WHERE i.ledger_code = b.ledger_code AND i.batch_id = b.batch_id
+                            AND i.status IN ('running', 'pending')
+                      )
+                    """,
+                    (ledger, bid),
+                )
+                if not cur.fetchone():
+                    conn.rollback()
+                    return "skip"
+                batch = _recompute_upload_batch_stats_cur(
+                    cur, ledger, bid, mark_cancelled=False, keep_running=False
+                )
+                if batch is None:
+                    conn.rollback()
+                    return "skip"
+            conn.commit()
+            return "done"
+
+    return _retry_on_deadlock(_run)
+
+
+def recover_stale_upload_batches(ledger, current_run_id):
+    """安全回收殘留與過期項目（回傳回收批次数；同行程待結算批次以獨立有界路徑處理）。"""
+    out = _recover_stale_upload_batches_full(ledger, current_run_id)
+    return int((out or {}).get("recovered") or 0)
+
+def create_upload_batch(
+    ledger,
+    source_mode="remote_http",
+    source_label="",
+    segment_size=200,
+    server_run_id="",
+    note="",
+    expected_total=0,
+    manifest_sealed=False,
+):
+    mode = str(source_mode or "remote_http").strip()
+    if mode not in UPLOAD_SOURCE_MODES:
+        mode = "remote_http"
+    seg_size = max(1, min(1000, int(segment_size or 200)))
+    exp_tot = max(0, int(expected_total or 0))
+    sealed = bool(manifest_sealed)
+    bid = "ub_" + secrets.token_hex(8)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                f"""
+                INSERT INTO t_upload_batch (
+                    batch_id, ledger_code, source_mode, source_label, status,
+                    expected_total, manifest_sealed, segment_size, server_run_id, note
+                )
+                VALUES (%s, %s, %s, %s, 'running', %s, %s, %s, %s, %s)
+                RETURNING {_BATCH_SELECT_COLS}
+                """,
+                (
+                    bid, ledger, mode, str(source_label or "")[:200],
+                    exp_tot, sealed, seg_size, str(server_run_id or "")[:80], str(note or "")[:300],
+                ),
+            )
+            row = cur.fetchone()
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return _fmt_upload_batch_row(row)
+
+
+def seal_upload_batch_manifest(ledger, batch_id, expected_total=None):
+    """封存批次清單（鎖批次列並核對實際註冊數；未達預期總數拒絕封存，未封存絕不可標記 completed）。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+
+    def _run():
+        remaining = _resolve_batch_commit_watches(ledger, bid)
+        if remaining:
+            raise ValueError("批次尚有提交結果待核對，暫不可封存；請待核對確認完成後再補封存")
+        try:
+            pool = get_pool()
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    _assert_single_ledger_write(cur, ledger)
+                    cur.execute(f"SET LOCAL lock_timeout = '{int(UPLOAD_BATCH_LOCK_TIMEOUT_MS)}ms'")
+                    cur.execute(
+                        "SELECT expected_total, manifest_sealed FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s FOR UPDATE",
+                        (ledger, bid),
+                    )
+                    meta = cur.fetchone()
+                    if not meta:
+                        raise LookupError("找不到指定的上傳批次")
+                    cur.execute(
+                        "SELECT COUNT(*) AS c FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s",
+                        (ledger, bid),
+                    )
+                    total_now = int((cur.fetchone() or {}).get("c") or 0)
+                    exp_now = int(meta.get("expected_total") or 0)
+                    target_exp = exp_now
+                    if expected_total is not None:
+                        target_exp = max(exp_now, max(0, int(expected_total)))
+                    if target_exp > 0 and total_now < target_exp:
+                        raise ValueError(
+                            f"批次尚未完整註冊（已註冊 {total_now}／預期 {target_exp}），拒絕封存；請重新選取來源核對補列缺漏"
+                        )
+                    cur.execute(
+                        """
+                        UPDATE t_upload_batch
+                        SET manifest_sealed = TRUE,
+                            expected_total = GREATEST(expected_total, %s),
+                            updated_at = now()
+                        WHERE ledger_code = %s AND batch_id = %s
+                        """,
+                        (total_now if expected_total is None else target_exp, ledger, bid),
+                    )
+                    if cur.rowcount != 1:
+                        raise LookupError("找不到指定的上傳批次")
+                    batch = _recompute_upload_batch_stats_cur(cur, ledger, bid, keep_running=True)
+                    _assert_single_ledger_write(cur, ledger)
+                conn.commit()
+            return batch
+        except psycopg.errors.LockNotAvailable:
+            raise ValueError("批次正由其他交易處理中，暫時無法封存；請稍後重新補封存")
+
+    return _retry_on_deadlock(_run)
+
+
+def register_rebind_batch_items(ledger, batch_id, items, expected_total=None, seal_when_full=True, server_run_id=""):
+    """重新核對補列：同一資料庫交易內鎖批次列、重查剩餘名額、扣除既有路徑後插入並按完整度封存。
+
+    - 第二個過時請求會看到已封存／名額已滿而拒絕（要求重新核對），絕不超收；
+    - 若已註冊數已達預期但未封存，允許只補封存、不重傳內容；
+    - items 可為待處理新候選或掃描失敗（status=failed, stage=scanning）候選。
+    """
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+    prepared = []
+    seen = set()
+    for it in (items or []):
+        rel = str(it.get("relative_path") or "").strip()
+        fname = str(it.get("file_name") or "").strip() or os.path.basename(rel)
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        iid = str(it.get("item_id") or "").strip() or ("ui_" + secrets.token_hex(8))
+        fsize = max(0, int(it.get("file_size") or 0))
+        fmtime = max(0, int(it.get("file_mtime_ms") or 0))
+        fp = str(it.get("file_fingerprint") or f"{fsize}:{fmtime}")[:128]
+        fsha = str(it.get("file_sha256") or "")[:80]
+        rkind = str(it.get("report_kind") or "unknown")[:32]
+        req_status = str(it.get("status") or "pending")
+        init_stage = str(it.get("stage") or "").strip()
+        if req_status == "failed":
+            init_status = "failed"
+            init_stage = init_stage or "scanning"
+        else:
+            init_status = "pending"
+            init_stage = init_stage or "queued"
+        init_stage = init_stage[:32]
+        init_err = str(it.get("error_message") or "")[:300]
+        last_err = init_err if init_status == "failed" else ""
+        hist = (
+            [{"attempt": 0, "status": init_status, "stage": init_stage, "error": init_err, "at": _now_iso()}]
+            if init_err else []
+        )
+        prepared.append((
+            iid, bid, ledger, rel, str(it.get("source_key") or "")[:200], fname, fsize, fmtime, fp, fsha, rkind,
+            init_stage, init_status, init_err, last_err, json.dumps(hist, ensure_ascii=False),
+        ))
+    requested = [row[3] for row in prepared]
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    "SELECT expected_total, manifest_sealed, total_files FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s FOR UPDATE",
+                    (ledger, bid),
+                )
+                meta = cur.fetchone()
+                if not meta:
+                    raise LookupError("找不到指定的上傳批次")
+                sealed = bool(meta.get("manifest_sealed", False))
+                exp = int(meta.get("expected_total") or 0)
+                if expected_total is not None and int(expected_total or 0) > exp:
+                    exp = int(expected_total or 0)
+                existing_before = {}
+                if requested:
+                    for i in range(0, len(requested), 5000):
+                        part = requested[i:i + 5000]
+                        cur.execute(
+                            "SELECT item_id, relative_path, status FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s AND relative_path = ANY(%s)",
+                            (ledger, bid, part),
+                        )
+                        for r in cur.fetchall() or []:
+                            existing_before[r["relative_path"]] = r
+                total_now = int(meta.get("total_files") or 0)
+                new_prepared = [row for row in prepared if row[3] not in existing_before]
+                inserted_rows = []
+                if new_prepared:
+                    if sealed:
+                        raise ValueError("批次清單已封存，拒絕再補列新路徑；請重新核對來源")
+                    remaining = max(0, exp - total_now) if exp > 0 else None
+                    if exp > 0 and len(new_prepared) > remaining:
+                        raise ValueError(
+                            f"本次最多可補列 {remaining} 檔（預期 {exp}／已註冊 {total_now}），請重新核對要補列的路徑"
+                        )
+                    for i in range(0, len(new_prepared), 500):
+                        chunk = new_prepared[i:i + 500]
+                        placeholders = ", ".join(
+                            ["(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)"] * len(chunk)
+                        )
+                        flat_params = [val for row in chunk for val in row]
+                        cur.execute(
+                            f"""
+                            INSERT INTO t_upload_batch_item (
+                                item_id, batch_id, ledger_code, relative_path, source_key, file_name,
+                                file_size, file_mtime_ms, file_fingerprint, file_sha256, report_kind,
+                                stage, status, error_message, last_error, attempt_history
+                            )
+                            VALUES {placeholders}
+                            ON CONFLICT (batch_id, relative_path) DO NOTHING
+                            RETURNING item_id, relative_path, status
+                            """,
+                            flat_params,
+                        )
+                        inserted_rows.extend(cur.fetchall() or [])
+                total_after = total_now + len(inserted_rows)
+                if exp > 0 and seal_when_full and total_after >= exp and not sealed:
+                    cur.execute(
+                        """
+                        UPDATE t_upload_batch
+                        SET manifest_sealed = TRUE,
+                            expected_total = GREATEST(expected_total, %s),
+                            updated_at = now()
+                        WHERE ledger_code = %s AND batch_id = %s
+                        """,
+                        (total_after, ledger, bid),
+                    )
+                elif exp > 0 and exp != int(meta.get("expected_total") or 0):
+                    cur.execute(
+                        "UPDATE t_upload_batch SET expected_total = %s, updated_at = now() WHERE ledger_code = %s AND batch_id = %s",
+                        (exp, ledger, bid),
+                    )
+                inserted_by_rel = {r["relative_path"]: r for r in inserted_rows}
+                registered = []
+                for row in prepared:
+                    rel = row[3]
+                    r = inserted_by_rel.get(rel) or existing_before.get(rel)
+                    if r:
+                        registered.append({
+                            "item_id": r["item_id"],
+                            "relative_path": r["relative_path"],
+                            "status": r["status"],
+                        })
+                if server_run_id:
+                    cur.execute(
+                        "UPDATE t_upload_batch SET server_run_id = %s WHERE ledger_code = %s AND batch_id = %s",
+                        (str(server_run_id)[:80], ledger, bid),
+                    )
+                batch = _recompute_upload_batch_stats_cur(cur, ledger, bid, keep_running=True)
+                _assert_single_ledger_write(cur, ledger)
+            conn.commit()
+        return {"batch": batch, "registered": registered, "inserted_count": len(inserted_rows)}
+
+    return _retry_on_deadlock(_run)
+
+
+def register_upload_batch_items(ledger, batch_id, items, server_run_id="", allow_non_pending_internal=False):
+    """分段多列批次註冊檔案明細（每 500 筆單句多值 INSERT ... ON CONFLICT DO NOTHING RETURNING）：
+
+    - 鎖住批次確認封存與容量，只有可能超額、已封存或插入衝突時才查既有路徑；
+    - 衝突回查僅一次 ANY(%s) 查詢；
+    - 嚴格限制僅允許 'pending' 或伺服器掃描檢核產生的 'failed'（禁止用戶端自宣 success/duplicate）。
+    """
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+    if not items:
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                    (ledger, bid),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise LookupError("找不到指定的上傳批次")
+        return {"batch": _fmt_upload_batch_row(row), "registered": [], "inserted_count": 0}
+
+    prepared = []
+    seen_rels = set()
+    for it in items:
+        rel = str(it.get("relative_path") or "").strip()
+        fname = str(it.get("file_name") or "").strip() or os.path.basename(rel)
+        if not rel or rel in seen_rels:
+            continue
+        seen_rels.add(rel)
+        iid = str(it.get("item_id") or "").strip() or ("ui_" + secrets.token_hex(8))
+        src_key = str(it.get("source_key") or "")[:200]
+        fsize = max(0, int(it.get("file_size") or 0))
+        fmtime = max(0, int(it.get("file_mtime_ms") or 0))
+        fp = str(it.get("file_fingerprint") or f"{fsize}:{fmtime}")[:128]
+        fsha = str(it.get("file_sha256") or "")[:80]
+        rkind = str(it.get("report_kind") or "unknown")[:32]
+        req_status = str(it.get("status") or "pending")
+        init_stage = str(it.get("stage") or "").strip()
+        if allow_non_pending_internal and req_status in UPLOAD_ITEM_STATUSES:
+            init_status = req_status
+        elif req_status in UPLOAD_REGISTER_ALLOWED_STATUSES:
+            init_status = req_status
+        else:
+            # 嚴禁用戶端於註冊階段自行宣告 success / duplicate / running
+            init_status = "pending"
+        if init_status == "failed":
+            if not init_stage:
+                init_stage = "scanning"
+        elif not init_stage:
+            init_stage = "queued"
+        init_stage = init_stage[:32]
+        init_err = str(it.get("error_message") or "")[:300]
+        last_err = init_err if init_status == "failed" else ""
+        hist = (
+            [{"attempt": 0, "status": init_status, "stage": init_stage, "error": init_err, "at": _now_iso()}]
+            if init_err else []
+        )
+        prepared.append((
+            iid, bid, ledger, rel, src_key, fname, fsize, fmtime, fp, fsha, rkind,
+            init_stage, init_status, init_err, last_err, json.dumps(hist, ensure_ascii=False),
+        ))
+
+    if not prepared:
+        return register_upload_batch_items(ledger, bid, [], server_run_id=server_run_id)
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s FOR UPDATE",
+                    (ledger, bid),
+                )
+                bmeta = cur.fetchone()
+                if not bmeta:
+                    raise LookupError("找不到指定的上傳批次")
+                # 一般新段落直接交給唯一索引去重，避免每段先掃一次持續增長的清單。
+                # 已封存／剩餘容量不足時仍須先辨識冪等重送，再決定是否拒絕。
+                capacity = int(bmeta["expected_total"] or 0)
+                remaining = max(0, capacity - int(bmeta["total_files"] or 0))
+                existing_before = {}
+                new_prepared = prepared
+                if bmeta["manifest_sealed"] or (capacity > 0 and len(prepared) > remaining):
+                    requested = [row[3] for row in prepared]
+                    for i in range(0, len(requested), 5000):
+                        part = requested[i:i + 5000]
+                        cur.execute(
+                            """
+                            SELECT item_id, relative_path, status
+                            FROM t_upload_batch_item
+                            WHERE ledger_code = %s AND batch_id = %s AND relative_path = ANY(%s)
+                            """,
+                            (ledger, bid, part),
+                        )
+                        for ex in cur.fetchall() or []:
+                            existing_before[ex["relative_path"]] = ex
+                    new_prepared = [row for row in prepared if row[3] not in existing_before]
+                inserted_rows = []
+                if new_prepared:
+                    if bool(bmeta.get("manifest_sealed", False)):
+                        raise ValueError("批次清單已封存，拒絕新增未登錄路徑；請重新核對來源")
+                    if capacity > 0 and len(new_prepared) > remaining:
+                        raise ValueError(
+                            f"本次最多可新增 {remaining} 檔（預期 {capacity}／已註冊 {bmeta['total_files']}），拒絕超額登記；請重新核對來源"
+                        )
+                    for i in range(0, len(new_prepared), 500):
+                        chunk = new_prepared[i:i + 500]
+                        placeholders = ", ".join(
+                            ["(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)"] * len(chunk)
+                        )
+                        flat_params = [val for row in chunk for val in row]
+                        cur.execute(
+                            f"""
+                            INSERT INTO t_upload_batch_item (
+                                item_id, batch_id, ledger_code, relative_path, source_key, file_name,
+                                file_size, file_mtime_ms, file_fingerprint, file_sha256, report_kind,
+                                stage, status, error_message, last_error, attempt_history
+                            )
+                            VALUES {placeholders}
+                            ON CONFLICT (batch_id, relative_path) DO NOTHING
+                            RETURNING item_id, relative_path, status
+                            """,
+                            flat_params,
+                        )
+                        inserted_rows.extend(cur.fetchall() or [])
+                inserted_by_rel = {r["relative_path"]: r for r in inserted_rows}
+                inserted_count = len(inserted_rows)
+                # 僅回查 ON CONFLICT 略過的既有路徑（保持冪等）
+                missing_rels = [row[3] for row in new_prepared if row[3] not in inserted_by_rel]
+                if missing_rels:
+                    for i in range(0, len(missing_rels), 5000):
+                        part = missing_rels[i:i + 5000]
+                        cur.execute(
+                            """
+                            SELECT item_id, relative_path, status
+                            FROM t_upload_batch_item
+                            WHERE ledger_code = %s AND batch_id = %s AND relative_path = ANY(%s)
+                            """,
+                            (ledger, bid, part),
+                        )
+                        for ex in cur.fetchall() or []:
+                            existing_before[ex["relative_path"]] = ex
+
+                registered = []
+                for row in prepared:
+                    rel = row[2 + 1]
+                    hit = inserted_by_rel.get(rel) or existing_before.get(rel)
+                    if hit:
+                        registered.append({
+                            "item_id": hit["item_id"],
+                            "relative_path": hit["relative_path"],
+                            "status": hit["status"],
+                        })
+
+                if inserted_count:
+                    inc_counts = {col: 0 for col in _STATUS_TO_BATCH_COL.values()}
+                    for r in inserted_rows:
+                        col = _STATUS_TO_BATCH_COL.get(r["status"])
+                        if col:
+                            inc_counts[col] += 1
+                    set_sql = """
+                        total_files = total_files + %s,
+                        pending_count = pending_count + %s,
+                        running_count = running_count + %s,
+                        success_count = success_count + %s,
+                        duplicate_count = duplicate_count + %s,
+                        review_count = review_count + %s,
+                        failed_count = failed_count + %s,
+                        interrupted_count = interrupted_count + %s,
+                        updated_at = now()
+                    """
+                    upd_params = [
+                        inserted_count,
+                        inc_counts["pending_count"],
+                        inc_counts["running_count"],
+                        inc_counts["success_count"],
+                        inc_counts["duplicate_count"],
+                        inc_counts["review_count"],
+                        inc_counts["failed_count"],
+                        inc_counts["interrupted_count"],
+                    ]
+                    if server_run_id:
+                        set_sql += ", server_run_id = %s"
+                        upd_params.append(str(server_run_id)[:80])
+                    upd_params.extend([ledger, bid])
+                    cur.execute(
+                        f"""
+                        UPDATE t_upload_batch
+                        SET {set_sql}
+                        WHERE ledger_code = %s AND batch_id = %s
+                        RETURNING {_BATCH_SELECT_COLS}
+                        """,
+                        upd_params,
+                    )
+                    brow = cur.fetchone()
+                    if not brow:
+                        raise LookupError("找不到指定的上傳批次")
+                elif server_run_id and str(bmeta.get("server_run_id") or "") != str(server_run_id)[:80]:
+                    cur.execute(
+                        f"""
+                        UPDATE t_upload_batch
+                        SET server_run_id = %s, updated_at = now()
+                        WHERE ledger_code = %s AND batch_id = %s
+                        RETURNING {_BATCH_SELECT_COLS}
+                        """,
+                        (str(server_run_id)[:80], ledger, bid),
+                    )
+                    brow = cur.fetchone() or bmeta
+                else:
+                    brow = bmeta
+            conn.commit()
+        return {"batch": _fmt_upload_batch_row(brow), "registered": registered, "inserted_count": inserted_count}
+
+    return _retry_on_deadlock(_run)
+
+def mark_upload_items_rebind_required(ledger, batch_id, item_ids):
+    """由伺服器於進入來源重綁／補列時持久標記，之後不得靠用戶端省略 rebind_id／token 繞過摘要核對。"""
+    ids = list(dict.fromkeys(str(x).strip() for x in (item_ids or []) if str(x or "").strip()))
+    if not ids:
+        return 0
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    """
+                    UPDATE t_upload_batch_item
+                    SET rebind_required = TRUE, updated_at = now()
+                    WHERE ledger_code = %s AND batch_id = %s AND item_id = ANY(%s)
+                      AND rebind_required = FALSE
+                    """,
+                    (ledger, str(batch_id or ""), ids),
+                )
+                n = int(cur.rowcount or 0)
+            conn.commit()
+        return n
+
+    return _retry_on_deadlock(_run)
+
+
+def claim_upload_batch_item(ledger, batch_id, item_id, server_run_id="", is_retry=False, lease_seconds=UPLOAD_LEASE_SECONDS):
+    """以單列 FOR UPDATE + 遞增 claim_version + 租約到期回收搶佔明細。
+
+    - 固定鎖序：先鎖 t_upload_batch_item 單列，最後才以單句原子增量 UPDATE t_upload_batch（絕不 reverse）；
+    - running 僅在租約到期（或無租約且屬舊 run）才可接管，同 run 未到期一律回 already_running；
+    - 批次已取消時，非重試請求不再搶佔尚未處理項目。
+    """
+    bid = str(batch_id or "").strip()
+    iid = str(item_id or "").strip()
+    run_id = str(server_run_id or "").strip()
+    lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
+    if not (bid and iid):
+        raise ValueError("缺少 batch_id 或 item_id")
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    "SELECT 1 AS x FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s LIMIT 1",
+                    (ledger, bid, iid),
+                )
+                if cur.fetchone():
+                    return {
+                        "claimed": False, "already_done": False, "already_running": False,
+                        "cancelled": False, "pending_verification": True, "item": None,
+                    }
+                cur.execute(
+                    f"""
+                    SELECT {_ITEM_SELECT_COLS},
+                           (lease_expires_at IS NOT NULL AND lease_expires_at <= now()) AS lease_expired
+                    FROM t_upload_batch_item
+                    WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                    FOR UPDATE
+                    """,
+                    (ledger, bid, iid),
+                )
+                irow = cur.fetchone()
+                if not irow:
+                    raise LookupError("找不到指定的上傳檔案明細")
+                cur.execute(
+                    "SELECT server_run_id, cancel_requested FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                    (ledger, bid),
+                )
+                brow = cur.fetchone() or {}
+                batch_run = str(brow.get("server_run_id") or "")
+                cancel_req = bool(brow.get("cancel_requested"))
+
+                st = irow["status"]
+                prev_first_attempt = bool(
+                    st == "pending" and int(irow.get("claim_version") or 0) == 0
+                    and int(irow.get("retry_count") or 0) == 0
+                )
+                if st in ("success", "duplicate", "needs_review"):
+                    return {"claimed": False, "already_done": True, "already_running": False, "item": _fmt_upload_item_row(irow)}
+                if cancel_req and not is_retry and st in ("pending", "interrupted"):
+                    return {"claimed": False, "cancelled": True, "already_done": False, "already_running": False, "item": _fmt_upload_item_row(irow)}
+
+                if st == "running":
+                    lease_expired = bool(irow.get("lease_expired"))
+                    lease_missing = irow.get("lease_expires_at") is None
+                    stale_legacy = lease_missing and bool(batch_run) and batch_run != run_id
+                    if not (lease_expired or stale_legacy):
+                        return {"claimed": False, "already_done": False, "already_running": True, "item": _fmt_upload_item_row(irow)}
+
+                bump_retry = 1 if (is_retry or st in ("failed", "interrupted", "running")) else 0
+                cur.execute(
+                    f"""
+                    UPDATE t_upload_batch_item
+                    SET status = 'running',
+                        stage = 'parsing',
+                        error_message = '',
+                        retry_count = retry_count + %s,
+                        claim_version = claim_version + 1,
+                        lease_expires_at = now() + (%s * interval '1 second'),
+                        started_at = now(),
+                        finished_at = NULL,
+                        updated_at = now()
+                    WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                    RETURNING {_ITEM_SELECT_COLS}
+                    """,
+                    (bump_retry, lease_sec, ledger, bid, iid),
+                )
+                updated = cur.fetchone()
+                batch = _apply_batch_status_delta_cur(
+                    cur, ledger, bid, old_status=st, new_status="running",
+                    server_run_id=run_id, keep_running=True, start_retry_round=bool(is_retry),
+                )
+            conn.commit()
+        return {
+            "claimed": True, "already_done": False, "already_running": False, "cancelled": False,
+            "previous_status": st, "first_attempt": prev_first_attempt,
+            "item": _fmt_upload_item_row(updated), "batch": batch,
+        }
+
+    return _retry_on_deadlock(_run)
+
+def begin_upload_retry_round(ledger, batch_id):
+    """明確開始新一輪重試：在批次鎖內清除 cancel_requested，之後重試期間以增量統計不在每件重算整批。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    f"""
+                    UPDATE t_upload_batch
+                    SET cancel_requested = FALSE,
+                        updated_at = now()
+                    WHERE ledger_code = %s AND batch_id = %s
+                    RETURNING {_BATCH_SELECT_COLS}
+                    """,
+                    (ledger, bid),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise LookupError("找不到指定的上傳批次")
+            conn.commit()
+        return _fmt_upload_batch_row(row)
+
+    return _retry_on_deadlock(_run)
+
+
+def renew_upload_item_lease(ledger, batch_id, item_id, claim_version, lease_seconds=UPLOAD_LEASE_SECONDS):
+    """為進行中工作續約，避免長檔解析被誤判租約過期。"""
+    pool = get_pool()
+    lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE t_upload_batch_item
+                SET lease_expires_at = now() + (%s * interval '1 second'),
+                    updated_at = now()
+                WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                  AND status = 'running' AND claim_version = %s
+                """,
+                (lease_sec, ledger, batch_id, item_id, int(claim_version)),
+            )
+            ok = cur.rowcount == 1
+        conn.commit()
+    return ok
+
+
+def _build_attempt_entry(retry_count, status, stage, error_message):
+    return {
+        "attempt": int(retry_count or 0) + 1,
+        "status": str(status),
+        "stage": str(stage or "done"),
+        "error": str(error_message or "")[:300],
+        "at": _now_iso(),
+    }
+
+def mark_upload_batch_item_result(
+    ledger,
+    batch_id,
+    item_id,
+    status,
+    stage="done",
+    error_message="",
+    target_table="",
+    target_record_ids=None,
+    business_keys=None,
+    report_kind=None,
+    keep_running=True,
+    claim_version=None,
+    review_data=None,
+    file_sha256="",
+    source_baseline=None,
+):
+    """更新單一上傳明細狀態（帶 claim_version 防舊工作覆寫、append-only attempt_history、原子增量統計）。"""
+    st = str(status or "failed")
+    if st not in UPLOAD_ITEM_STATUSES:
+        raise ValueError(f"無效的明細狀態：{st}")
+    rids = [str(x) for x in (target_record_ids or []) if x]
+    bkeys = [str(x) for x in (business_keys or []) if x]
+    err_txt = str(error_message or "")[:300]
+    stage_txt = str(stage or "done")[:32]
+    sb = source_baseline if isinstance(source_baseline, dict) else {}
+    sb_sha = _valid_sha_hex(sb.get("file_sha256"))
+    sb_fp = str(sb.get("file_fingerprint") or "")[:128]
+    has_sb = bool(sb_sha and sb_fp)
+    sb_size = max(0, int(sb.get("file_size") or 0))
+    sb_mtime = max(0, int(sb.get("file_mtime_ms") or 0))
+    sha_txt = sb_sha or str(file_sha256 or "")[:80]
+
+    def _run():
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    f"""
+                    SELECT {_ITEM_SELECT_COLS}
+                    FROM t_upload_batch_item
+                    WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                    FOR UPDATE
+                    """,
+                    (ledger, batch_id, item_id),
+                )
+                cur_row = cur.fetchone()
+                if not cur_row:
+                    raise LookupError("找不到指定的上傳檔案明細")
+                if claim_version is not None:
+                    if int(cur_row.get("claim_version") or 0) != int(claim_version):
+                        raise StaleClaimError("該檔案已被較新的重試工作接管，略過過期狀態寫回")
+                    if cur_row.get("status") != "running":
+                        raise StaleClaimError("明細已不在處理中狀態，禁止覆寫終態")
+                elif cur_row.get("status") in ("success", "duplicate") and st in ("failed", "interrupted"):
+                    raise StaleClaimError("已完成明細不可降為失敗")
+
+                old_status = cur_row["status"]
+                hist = list(cur_row.get("attempt_history") or [])
+                hist.append(_build_attempt_entry(cur_row.get("retry_count"), st, stage_txt, err_txt))
+                if len(hist) > 20:
+                    hist = hist[-20:]
+                keep_err = (st in ("failed", "interrupted", "needs_review") and bool(err_txt))
+                next_last_err = err_txt if keep_err else (cur_row.get("last_error") or "")
+
+                cur.execute(
+                    f"""
+                    UPDATE t_upload_batch_item
+                    SET status = %s,
+                        stage = %s,
+                        error_message = %s,
+                        last_error = %s,
+                        last_error_at = CASE WHEN %s THEN now() ELSE last_error_at END,
+                        attempt_history = %s::jsonb,
+                        review_data = CASE WHEN %s THEN %s::jsonb ELSE review_data END,
+                        file_size = CASE WHEN %s THEN %s ELSE file_size END,
+                        file_mtime_ms = CASE WHEN %s THEN %s ELSE file_mtime_ms END,
+                        file_fingerprint = CASE WHEN %s THEN %s ELSE file_fingerprint END,
+                        file_sha256 = CASE WHEN %s <> '' THEN %s ELSE file_sha256 END,
+                        target_table = CASE WHEN %s <> '' THEN %s ELSE target_table END,
+                        target_record_ids = CASE WHEN %s::jsonb <> '[]'::jsonb THEN %s::jsonb ELSE target_record_ids END,
+                        business_keys = CASE WHEN %s::jsonb <> '[]'::jsonb THEN %s::jsonb ELSE business_keys END,
+                        report_kind = CASE WHEN %s <> '' THEN %s ELSE report_kind END,
+                        lease_expires_at = NULL,
+                        finished_at = CASE WHEN %s IN ('success', 'duplicate', 'needs_review', 'failed', 'interrupted') THEN now() ELSE finished_at END,
+                        updated_at = now()
+                    WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                    RETURNING {_ITEM_SELECT_COLS}
+                    """,
+                    (
+                        st, stage_txt, err_txt, next_last_err, keep_err,
+                        json.dumps(hist, ensure_ascii=False),
+                        review_data is not None,
+                        json.dumps(review_data, ensure_ascii=False) if review_data is not None else "null",
+                        has_sb, sb_size,
+                        has_sb, sb_mtime,
+                        has_sb, sb_fp,
+                        sha_txt, sha_txt,
+                        str(target_table or ""), str(target_table or ""),
+                        json.dumps(rids, ensure_ascii=False), json.dumps(rids, ensure_ascii=False),
+                        json.dumps(bkeys, ensure_ascii=False), json.dumps(bkeys, ensure_ascii=False),
+                        str(report_kind or ""), str(report_kind or ""),
+                        st, ledger, batch_id, item_id,
+                    ),
+                )
+                irow = cur.fetchone()
+                batch = _apply_batch_status_delta_cur(
+                    cur, ledger, batch_id, old_status=old_status, new_status=st, keep_running=keep_running
+                )
+            conn.commit()
+        return {"item": _fmt_upload_item_row(irow), "batch": batch}
+
+    return _retry_on_deadlock(_run)
+
+def get_upload_batch_snapshot(ledger, batch_id):
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                (ledger, batch_id),
+            )
+            row = cur.fetchone()
+    if not row:
+        raise LookupError("找不到指定的上傳批次")
+    return _fmt_upload_batch_row(row)
+
+
+def _resolve_batch_commit_watches(ledger, batch_id):
+    """先有界嘗試解決批次未決 watch，回傳仍待核對數量（>0 時呼叫端不得取長期批次鎖等待）。"""
+    try:
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT item_id FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s ORDER BY created_at ASC",
+                    (ledger, batch_id),
+                )
+                rows = list(cur.fetchall() or [])
+        for r in rows:
+            resolve_upload_commit_watch(
+                ledger, batch_id, r.get("item_id") or "",
+                timeout_ms=UPLOAD_COMMIT_WATCH_LOCK_TIMEOUT_MS,
+            )
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) AS c FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s",
+                    (ledger, batch_id),
+                )
+                return int((cur.fetchone() or {}).get("c") or 0)
+    except Exception:
+        return 1
+
+
+def finalize_upload_batch(ledger, batch_id, mark_cancelled=False):
+    """結算或主動取消批次：
+
+    - 先處理 pending 明細（不先鎖批次，保持 item→batch 鎖序），再以批次 FOR UPDATE 對帳校正統計；
+    - 取消僅把尚待處理的 pending 轉為 interrupted，不覆寫仍在途 running（收斂後由增量自動完成狀態）。
+    """
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+
+    def _run():
+        remaining = _resolve_batch_commit_watches(ledger, bid)
+        if remaining:
+            snap = get_upload_batch_snapshot(ledger, bid)
+            snap["pending_verification"] = True
+            return snap
+        try:
+            pool = get_pool()
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    _assert_single_ledger_write(cur, ledger)
+                    cur.execute(f"SET LOCAL lock_timeout = '{int(UPLOAD_BATCH_LOCK_TIMEOUT_MS)}ms'")
+                    cur.execute(
+                        "SELECT batch_id FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                        (ledger, bid),
+                    )
+                    if not cur.fetchone():
+                        raise LookupError("找不到指定的上傳批次")
+                    if mark_cancelled:
+                        cur.execute(
+                            """
+                            UPDATE t_upload_batch_item
+                            SET status = 'interrupted',
+                                error_message = CASE
+                                    WHEN COALESCE(error_message, '') = '' THEN '使用者主動中斷，待恢復重試'
+                                    ELSE error_message
+                                END,
+                                last_error = CASE
+                                    WHEN COALESCE(error_message, '') <> '' THEN error_message
+                                    ELSE COALESCE(NULLIF(last_error, ''), '使用者主動中斷，待恢復重試')
+                                END,
+                                last_error_at = now(),
+                                lease_expires_at = NULL,
+                                updated_at = now()
+                            WHERE ledger_code = %s AND batch_id = %s AND status = 'pending'
+                            """,
+                            (ledger, bid),
+                        )
+                    batch = _recompute_upload_batch_stats_cur(
+                        cur, ledger, bid, mark_cancelled=bool(mark_cancelled), keep_running=False
+                    )
+                conn.commit()
+            return batch
+        except psycopg.errors.LockNotAvailable:
+            snap = get_upload_batch_snapshot(ledger, bid)
+            snap["pending_verification"] = True
+            return snap
+
+    return _retry_on_deadlock(_run)
+
+def list_upload_batches(ledger, limit=20, offset=0, status="", q="", current_run_id=""):
+    busy_resettle = set()
+    if current_run_id:
+        rec = _recover_stale_upload_batches_full(ledger, current_run_id)
+        busy_resettle = set((rec or {}).get("busy") or ())
+    limit = max(1, min(200, int(limit or 20)))
+    offset = max(0, int(offset or 0))
+    where = ["ledger_code = %s"]
+    params = [ledger]
+    st = str(status or "").strip()
+    if st:
+        if st == "has_issues":
+            where.append("(failed_count > 0 OR interrupted_count > 0 OR pending_count > 0 OR review_count > 0 OR manifest_sealed = FALSE)")
+        else:
+            where.append("status = %s")
+            params.append(st)
+    kw = str(q or "").strip()
+    if kw:
+        like = f"%{kw}%"
+        where.append("(batch_id ILIKE %s OR source_label ILIKE %s OR note ILIKE %s)")
+        params.extend([like, like, like])
+    wsql = " AND ".join(where)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_batches,
+                    COALESCE(SUM(total_files), 0) AS total_files,
+                    COUNT(*) FILTER (WHERE failed_count > 0 OR interrupted_count > 0 OR pending_count > 0 OR review_count > 0 OR manifest_sealed = FALSE) AS issue_batches,
+                    COALESCE(SUM(failed_count + interrupted_count + pending_count), 0) AS retryable_files,
+                    COALESCE(SUM(review_count), 0) AS review_files
+                FROM t_upload_batch
+                WHERE ledger_code = %s
+                """,
+                (ledger,),
+            )
+            summary_row = cur.fetchone() or {}
+            cur.execute(f"SELECT COUNT(*) AS c FROM t_upload_batch WHERE {wsql}", params)
+            total = int((cur.fetchone() or {}).get("c") or 0)
+            cur.execute(
+                f"""
+                SELECT {_BATCH_SELECT_COLS}
+                FROM t_upload_batch
+                WHERE {wsql}
+                ORDER BY created_at DESC, batch_id DESC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = []
+            for r in cur.fetchall():
+                b = _fmt_upload_batch_row(r)
+                if b["batch_id"] in busy_resettle:
+                    b["pending_verification"] = True
+                items.append(b)
+    return {
+        "ok": True,
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "summary": {
+            "total_batches": int(summary_row.get("total_batches") or 0),
+            "total_files": int(summary_row.get("total_files") or 0),
+            "issue_batches": int(summary_row.get("issue_batches") or 0),
+            "retryable_files": int(summary_row.get("retryable_files") or 0),
+            "review_files": int(summary_row.get("review_files") or 0),
+        },
+    }
+
+
+def get_upload_batch_detail(ledger, batch_id, limit=50, offset=0, status="", q="", current_run_id=""):
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+    busy_resettle = set()
+    if current_run_id:
+        rec = _recover_stale_upload_batches_full(ledger, current_run_id)
+        busy_resettle = set((rec or {}).get("busy") or ())
+    limit = max(1, min(500, int(limit or 50)))
+    offset = max(0, int(offset or 0))
+    where = ["ledger_code = %s", "batch_id = %s"]
+    params = [ledger, bid]
+    st = str(status or "").strip()
+    if st:
+        if st == "has_error_history":
+            where.append("last_error <> ''")
+        elif st == "retryable":
+            where.append("status IN ('failed', 'interrupted', 'pending')")
+        else:
+            where.append("status = %s")
+            params.append(st)
+    kw = str(q or "").strip()
+    if kw:
+        like = f"%{kw}%"
+        where.append(
+            "(relative_path ILIKE %s OR file_name ILIKE %s OR error_message ILIKE %s "
+            "OR last_error ILIKE %s OR target_table ILIKE %s "
+            "OR business_keys::text ILIKE %s OR target_record_ids::text ILIKE %s)"
+        )
+        params.extend([like, like, like, like, like, like, like])
+    wsql = " AND ".join(where)
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                (ledger, bid),
+            )
+            brow = cur.fetchone()
+            if not brow:
+                raise LookupError("找不到指定的上傳批次")
+            # 一般狀態計數與明細在同一交易更新，搜尋文字或歷史錯誤才另計符合筆數。
+            if kw or st == "has_error_history":
+                cur.execute(f"SELECT COUNT(*) AS c FROM t_upload_batch_item WHERE {wsql}", params)
+                total = int((cur.fetchone() or {}).get("c") or 0)
+            elif st == "retryable":
+                total = sum(int(brow[_STATUS_TO_BATCH_COL[k]]) for k in ("failed", "interrupted", "pending"))
+            elif st:
+                total = int(brow[_STATUS_TO_BATCH_COL[st]]) if st in _STATUS_TO_BATCH_COL else 0
+            else:
+                total = int(brow["total_files"])
+            cur.execute(
+                f"""
+                SELECT {_ITEM_SELECT_COLS}
+                FROM t_upload_batch_item
+                WHERE {wsql}
+                ORDER BY seq ASC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = [_fmt_upload_item_row(r) for r in cur.fetchall()]
+    batch_out = _fmt_upload_batch_row(brow)
+    if bid in busy_resettle:
+        batch_out["pending_verification"] = True
+    return {
+        "ok": True,
+        "batch": batch_out,
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def list_upload_batch_items_by_status(
+    ledger,
+    batch_id,
+    statuses=("failed", "interrupted", "pending"),
+    limit=None,
+    offset=0,
+    after_seq=0,
+):
+    """取得批次內指定狀態之明細（支援 after_seq 單調游標與分頁串流，不一次載全批十萬列）。"""
+    bid = str(batch_id or "").strip()
+    sts = [s for s in (statuses or ()) if s in UPLOAD_ITEM_STATUSES]
+    if not (bid and sts):
+        return []
+    after_s = max(0, int(after_seq or 0))
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            sql = f"""
+                SELECT {_ITEM_SELECT_COLS}
+                FROM t_upload_batch_item
+                WHERE ledger_code = %s AND batch_id = %s AND status = ANY(%s) AND seq > %s
+                ORDER BY seq ASC
+            """
+            params = [ledger, bid, sts, after_s]
+            if limit is not None:
+                sql += " LIMIT %s OFFSET %s"
+                params.extend([max(1, int(limit)), max(0, int(offset or 0))])
+            cur.execute(sql, params)
+            return [_fmt_upload_item_row(r) for r in cur.fetchall()]
+
+
+def list_upload_batch_all_relpaths(ledger, batch_id):
+    """取得批次內所有已註冊的 relative_path 集合（供未封存批次重綁補註冊尾段使用）。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        return set()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT relative_path FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s",
+                (ledger, bid),
+            )
+            return {r["relative_path"] for r in cur.fetchall() if r.get("relative_path")}
+
+
+def get_upload_batch_internal(ledger, batch_id):
+    """取得批次內部狀態（expected_total / manifest_sealed / cancel_requested / total_files / status）。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        raise ValueError("缺少 batch_id")
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT batch_id, source_mode, status, expected_total, manifest_sealed,
+                       total_files, cancel_requested, server_run_id
+                FROM t_upload_batch
+                WHERE ledger_code = %s AND batch_id = %s
+                """,
+                (ledger, bid),
+            )
+            r = cur.fetchone()
+    if not r:
+        raise LookupError("找不到指定的上傳批次")
+    return {
+        "batch_id": r["batch_id"],
+        "source_mode": r.get("source_mode") or "",
+        "status": r.get("status") or "",
+        "expected_total": int(r.get("expected_total") or 0),
+        "manifest_sealed": bool(r.get("manifest_sealed", False)),
+        "total_files": int(r.get("total_files") or 0),
+        "cancel_requested": bool(r.get("cancel_requested", False)),
+        "server_run_id": r.get("server_run_id") or "",
+    }
+
+
+def list_upload_batch_relpaths_page(ledger, batch_id, after_seq=0, limit=1000):
+    """以 seq 游標分頁取得批次已註冊相對路徑（避免一次載入十萬列）。"""
+    bid = str(batch_id or "").strip()
+    if not bid:
+        return []
+    cur_after = max(0, int(after_seq or 0))
+    lim = max(1, min(5000, int(limit or 1000)))
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT seq, relative_path
+                FROM t_upload_batch_item
+                WHERE ledger_code = %s AND batch_id = %s AND seq > %s
+                ORDER BY seq ASC
+                LIMIT %s
+                """,
+                (ledger, bid, cur_after, lim),
+            )
+            return [
+                {"seq": int(r.get("seq") or 0), "relative_path": r.get("relative_path") or ""}
+                for r in cur.fetchall()
+            ]
+
+
+def get_upload_batch_items_by_relpaths(ledger, batch_id, relpaths):
+    """以單次查詢按相對路徑取回批次明細原始列（重送同一補列選擇時核實既有綁定用）。"""
+    rels = list(dict.fromkeys(str(r).strip() for r in (relpaths or []) if str(r or "").strip()))
+    out = {}
+    if not rels:
+        return out
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            for i in range(0, len(rels), 5000):
+                part = rels[i:i + 5000]
+                cur.execute(
+                    f"""
+                    SELECT {_ITEM_SELECT_COLS}
+                    FROM t_upload_batch_item
+                    WHERE ledger_code = %s AND batch_id = %s AND relative_path = ANY(%s)
+                    """,
+                    (ledger, batch_id, part),
+                )
+                for r in cur.fetchall() or []:
+                    out[r["relative_path"]] = r
+    return out
+
+
+def inspect_upload_item(ledger, batch_id, item_id):
+    """以新連線讀取上傳明細與批次現況（供提交結果不明時核對，不更改任何狀態）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_ITEM_SELECT_COLS} FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s AND item_id = %s",
+                (ledger, batch_id, item_id),
+            )
+            irow = cur.fetchone()
+            cur.execute(
+                f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                (ledger, batch_id),
+            )
+            brow = cur.fetchone()
+    return {
+        "item": _fmt_upload_item_row(irow) if irow else None,
+        "raw_status": irow.get("status") if irow else None,
+        "claim_version": int(irow.get("claim_version") or 0) if irow else None,
+        "batch": _fmt_upload_batch_row(brow) if brow else None,
+    }
+
+
+class _UploadItemTx:
+    """單檔原子寫入交易輔助物件：鎖業務鍵、同交易查重、寫業務表、排他建附件與狀態更新全在同一交易。"""
+
+    def __init__(self, cur, ledger, batch_id, item_id, claim_version=None):
+        self.cur = cur
+        self.ledger = ledger
+        self.batch_id = batch_id
+        self.item_id = item_id
+        self.claim_version = claim_version
+        self.created_attachments = []  # [(abs_path, token, sha256)]
+        self.created_records = {}  # {bname: [record_id, ...]} 本次交易新建之業務紀錄（供提交不明時核對）
+        self.last_business_keys = []
+        self.last_target_table = ""
+        self.last_target_record_ids = []
+        self.source_file_sha256 = ""
+        self.source_baseline = None
+        self.batch_snapshot = None
+        self.item_snapshot = None
+
+    def lock_business_keys(self, lock_keys):
+        acquire_business_locks(self.cur, self.ledger, lock_keys)
+
+    def get_record(self, table, record_id):
+        pgt = pg_table(biz_table(table))
+        self.cur.execute(
+            f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+            (self.ledger, record_id),
+        )
+        r = self.cur.fetchone()
+        return _unpack(r) if r else None
+
+    def assert_not_locked_rows(self, table, rows):
+        _assert_not_locked(self.cur, self.ledger, biz_table(table), rows)
+
+    def verify_attachment_readable(self, table, record_id, field_name):
+        return verify_record_attachment_readable(self.ledger, table, record_id, field_name, cur=self.cur)
+
+    def find_tax_by_numbers(self, tax_nos):
+        nos = list(dict.fromkeys(str(x).strip() for x in (tax_nos or []) if str(x or "").strip()))
+        if not nos:
+            return {}
+        self.cur.execute(
+            "SELECT record_id, tax_no, fields FROM t_12_tax WHERE ledger_code = %s AND tax_no = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, nos),
+        )
+        out = {}
+        for r in self.cur.fetchall():
+            no = (r.get("tax_no") or _s((r.get("fields") or {}).get("稅單號碼"))).strip()
+            if no:
+                out.setdefault(no, []).append(_unpack(r))
+        return out
+
+    def find_shops_by_accts(self, accts):
+        vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+        if not vals:
+            return {}
+        self.cur.execute(
+            "SELECT record_id, acct FROM t_05_shop WHERE ledger_code = %s AND acct = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, vals),
+        )
+        out = {}
+        for r in self.cur.fetchall():
+            a = (r.get("acct") or "").strip()
+            if a and a not in out:
+                out[a] = r["record_id"]
+        return out
+
+    def find_settlements_by_serials(self, serial_nos):
+        vals = list(dict.fromkeys(str(x).strip() for x in (serial_nos or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        self.cur.execute(
+            "SELECT record_id, fields FROM t_10_settlement WHERE ledger_code = %s AND serial_no = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, vals),
+        )
+        return [_unpack(r) for r in self.cur.fetchall()]
+
+    def find_settlement_details_by_orders(self, order_nos):
+        vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+        if not vals:
+            return set()
+        self.cur.execute(
+            "SELECT DISTINCT order_no FROM t_11_settlement_detail WHERE ledger_code = %s AND order_no = ANY(%s)",
+            (self.ledger, vals),
+        )
+        return {r["order_no"] for r in self.cur.fetchall() if r.get("order_no")}
+
+    def find_settlement_details_by_orders_full(self, order_nos):
+        vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+        out = {}
+        if not vals:
+            return out
+        for i in range(0, len(vals), 5000):
+            self.cur.execute(
+                "SELECT order_no, parent_rid FROM t_11_settlement_detail WHERE ledger_code = %s AND order_no = ANY(%s)",
+                (self.ledger, vals[i:i + 5000]),
+            )
+            for r in self.cur.fetchall():
+                ono = r.get("order_no") or ""
+                if ono:
+                    out.setdefault(ono, set()).add(r.get("parent_rid") or "")
+        return out
+
+    def find_wallet_reports_by_accts(self, accts):
+        vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        self.cur.execute(
+            "SELECT record_id, fields FROM t_wallet_report WHERE ledger_code = %s AND acct = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, vals),
+        )
+        return [_unpack(r) for r in self.cur.fetchall()]
+
+    def find_wallet_details_by_txids(self, tx_ids):
+        vals = list(dict.fromkeys(str(x).strip() for x in (tx_ids or []) if str(x or "").strip()))
+        if not vals:
+            return set()
+        out = set()
+        for i in range(0, len(vals), 5000):
+            self.cur.execute(
+                "SELECT DISTINCT tx_id FROM t_wallet_detail WHERE ledger_code = %s AND tx_id = ANY(%s)",
+                (self.ledger, vals[i:i + 5000]),
+            )
+            out.update(r["tx_id"] for r in self.cur.fetchall() if r.get("tx_id"))
+        return out
+
+    def find_wallet_details_by_report_rids(self, report_rids):
+        rids = list(dict.fromkeys(str(x).strip() for x in (report_rids or []) if str(x or "").strip()))
+        if not rids:
+            return []
+        self.cur.execute(
+            "SELECT record_id, report_rid, fields FROM t_wallet_detail WHERE ledger_code = %s AND report_rid = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, rids),
+        )
+        return [_unpack(r) for r in self.cur.fetchall()]
+
+    def find_income_summaries_by_accts(self, accts):
+        vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        self.cur.execute(
+            "SELECT record_id, fields FROM t_income_summary WHERE ledger_code = %s AND acct = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, vals),
+        )
+        return [_unpack(r) for r in self.cur.fetchall()]
+
+    def find_income_by_orders(self, order_nos):
+        vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        out = []
+        for i in range(0, len(vals), 5000):
+            self.cur.execute(
+                "SELECT record_id, fields FROM t_income WHERE ledger_code = %s AND order_no = ANY(%s)",
+                (self.ledger, vals[i:i + 5000]),
+            )
+            out.extend(_unpack(r) for r in self.cur.fetchall())
+        return out
+
+    def find_service_fees_by_orders(self, order_nos):
+        vals = list(dict.fromkeys(str(x).strip() for x in (order_nos or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        out = []
+        for i in range(0, len(vals), 5000):
+            self.cur.execute(
+                "SELECT record_id, fields FROM t_service_fee WHERE ledger_code = %s AND order_no = ANY(%s)",
+                (self.ledger, vals[i:i + 5000]),
+            )
+            out.extend(_unpack(r) for r in self.cur.fetchall())
+        return out
+
+    def find_adjustments_by_accts(self, accts):
+        vals = list(dict.fromkeys(str(x).strip() for x in (accts or []) if str(x or "").strip()))
+        if not vals:
+            return []
+        self.cur.execute(
+            "SELECT record_id, fields FROM t_adjustment WHERE ledger_code = %s AND COALESCE(fields->>'賣家帳號', '') = ANY(%s) ORDER BY seq ASC",
+            (self.ledger, vals),
+        )
+        return [_unpack(r) for r in self.cur.fetchall()]
+
+    def find_adjustment_details_by_idents(self, idents):
+        vals = list(dict.fromkeys(str(x).strip() for x in (idents or []) if str(x or "").strip()))
+        if not vals:
+            return set()
+        out = set()
+        for i in range(0, len(vals), 5000):
+            self.cur.execute(
+                "SELECT DISTINCT COALESCE(fields->>'識別', '') AS ident FROM t_adjustment_detail WHERE ledger_code = %s AND COALESCE(fields->>'識別', '') = ANY(%s)",
+                (self.ledger, vals[i:i + 5000]),
+            )
+            out.update(r["ident"] for r in self.cur.fetchall() if r.get("ident"))
+        return out
+
+    def create(self, table, records, preserve_ids=False, run_hooks=True, audit=True):
+        if not records:
+            return []
+        bname = biz_table(table)
+        pgt = pg_table(bname)
+        prepared, rids = [], []
+        for raw in records:
+            f = dict(raw)
+            rid = f.pop("record_id", None) if preserve_ids else None
+            if not rid:
+                rid = _new_rid()
+            _clean_field_values(f)
+            rids.append(rid)
+            prepared.append((rid, f))
+        if run_hooks:
+            # 先從父表繼承年月與計算公式，再檢查關帳鎖定（徹底修補子表漏驗關帳鎖）
+            _enrich_before_write(self.cur, self.ledger, bname, [f for _, f in prepared])
+            _assert_not_locked(self.cur, self.ledger, bname, [f for _, f in prepared])
+        for rid, f in prepared:
+            self.cur.execute(
+                f"""
+                INSERT INTO {pgt} (record_id, ledger_code, fields)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (record_id) DO UPDATE
+                    SET fields = EXCLUDED.fields,
+                        updated_at = now()
+                    WHERE {pgt}.ledger_code = EXCLUDED.ledger_code
+                """,
+                (rid, self.ledger, Jsonb(f)),
+            )
+            if self.cur.rowcount != 1:
+                _assert_single_ledger_write(self.cur, self.ledger)
+                raise ValueError(f"寫入衝突：紀錄 {rid!r} 已屬於其他帳套，拒絕覆寫或轉移歸屬")
+        if run_hooks:
+            _after_write_hooks(self.cur, self.ledger, bname, [f for _, f in prepared], created_rids=rids)
+        if audit and run_hooks:
+            _record_audit_create(self.cur, self.ledger, bname, prepared)
+        bucket = self.created_records.setdefault(pgt, [])
+        bucket.extend(rids)
+        return rids
+
+    def update(self, table, mapping, run_hooks=True, audit=True):
+        if not mapping:
+            return
+        bname = biz_table(table)
+        pgt = pg_table(bname)
+        rids = list(mapping.keys())
+        self.cur.execute(
+            f"SELECT record_id, fields FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s) FOR UPDATE",
+            (self.ledger, rids),
+        )
+        existing = {r["record_id"]: dict(r["fields"]) for r in self.cur.fetchall()}
+        if len(existing) < len(set(rids)):
+            _assert_single_ledger_write(self.cur, self.ledger)
+        before_snap = {rid: dict(f) for rid, f in existing.items()}
+        merged = []
+        for rid, patch in mapping.items():
+            if rid not in existing:
+                continue
+            f = dict(existing[rid])
+            for k, v in patch.items():
+                if k == "_rid":
+                    continue
+                if v is None:
+                    f.pop(k, None)
+                else:
+                    f[k] = v
+            _clean_field_values(f)
+            merged.append((rid, f))
+        if not merged:
+            return
+        if run_hooks:
+            _enrich_before_write(self.cur, self.ledger, bname, [f for _, f in merged])
+            check_rows = [before_snap[rid] for rid, _ in merged] + [f for _, f in merged]
+            _assert_not_locked(self.cur, self.ledger, bname, check_rows)
+        for rid, f in merged:
+            self.cur.execute(
+                f"UPDATE {pgt} SET fields = %s, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
+                (Jsonb(f), self.ledger, rid),
+            )
+            if self.cur.rowcount != 1:
+                _assert_single_ledger_write(self.cur, self.ledger)
+                raise LookupError(f"找不到目標帳套 {self.ledger!r} 之紀錄 {rid!r}，更新已中止")
+        if run_hooks:
+            _after_write_hooks(self.cur, self.ledger, bname, [f for _, f in merged], created_rids=[rid for rid, _ in merged])
+        if audit and run_hooks:
+            _record_audit_update(self.cur, self.ledger, bname, before_snap, merged)
+
+    def attach(self, table, record_id, field_name, src_path, filename=None):
+        bname = biz_table(table)
+        pgt = pg_table(bname)
+        src = Path(src_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"找不到檔案：{src.name}")
+        data = src.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        disp = filename or src.name
+        token = "att_" + secrets.token_hex(12)
+        # 補件／附件寫入也受關帳鎖保護：已關帳月份不得替換附件或改動帳務欄位
+        self.cur.execute(
+            f"SELECT fields FROM {pgt} WHERE ledger_code = %s AND record_id = %s LIMIT 1",
+            (self.ledger, record_id),
+        )
+        _att_row = self.cur.fetchone()
+        if _att_row:
+            _assert_not_locked(self.cur, self.ledger, bname, [_att_row.get("fields") or {}])
+        rel_path, abs_path = _write_attachment_exclusive(
+            self.cur, self.ledger, bname, record_id, disp, token, data
+        )
+        self.created_attachments.append((abs_path, token, sha))
+        att_entry = [{"name": disp, "file_token": token, "size": len(data)}]
+        self.cur.execute(
+            """
+            INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (token, self.ledger, bname, record_id, field_name, disp, sha, len(data), rel_path),
+        )
+        self.cur.execute(
+            f"UPDATE {pgt} SET fields = fields || %s::jsonb, updated_at = now() WHERE ledger_code = %s AND record_id = %s",
+            (json.dumps({field_name: att_entry}, ensure_ascii=False), self.ledger, record_id),
+        )
+        if self.cur.rowcount != 1:
+            _assert_single_ledger_write(self.cur, self.ledger)
+            raise LookupError(f"找不到目標帳套 {self.ledger!r} 之紀錄 {record_id!r}，附件未寫入")
+        return token
+
+    def mark_item(
+        self,
+        status,
+        stage="done",
+        error_message="",
+        target_table="",
+        target_record_ids=None,
+        business_keys=None,
+        report_kind="",
+        keep_running=True,
+        review_data=None,
+        file_sha256="",
+    ):
+        if not (self.batch_id and self.item_id):
+            return
+        rids = [str(x) for x in (target_record_ids or []) if x]
+        bkeys = [str(x) for x in (business_keys or []) if x]
+        err_txt = str(error_message or "")[:300]
+        stage_txt = str(stage or "done")[:32]
+        sb = self.source_baseline if isinstance(self.source_baseline, dict) else {}
+        sb_sha = _valid_sha_hex(sb.get("file_sha256"))
+        sb_fp = str(sb.get("file_fingerprint") or "")[:128]
+        has_sb = bool(sb_sha and sb_fp)
+        sb_size = max(0, int(sb.get("file_size") or 0))
+        sb_mtime = max(0, int(sb.get("file_mtime_ms") or 0))
+        sha_txt = sb_sha or str(file_sha256 or "")[:80]
+        self.last_target_table = str(target_table or "")
+        self.last_target_record_ids = list(rids)
+        self.last_business_keys = list(bkeys)
+
+        self.cur.execute(
+            f"""
+            SELECT {_ITEM_SELECT_COLS}
+            FROM t_upload_batch_item
+            WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+            FOR UPDATE
+            """,
+            (self.ledger, self.batch_id, self.item_id),
+        )
+        cur_row = self.cur.fetchone()
+        if not cur_row:
+            raise LookupError("找不到指定的上傳檔案明細")
+        if self.claim_version is not None:
+            if int(cur_row.get("claim_version") or 0) != int(self.claim_version):
+                raise StaleClaimError("該檔案已被較新的重試工作接管，交易將回滾以防覆寫")
+            if cur_row.get("status") != "running":
+                raise StaleClaimError("明細已不在處理中狀態，交易將回滾以防覆寫終態")
+
+        old_status = cur_row["status"]
+        hist = list(cur_row.get("attempt_history") or [])
+        hist.append(_build_attempt_entry(cur_row.get("retry_count"), status, stage_txt, err_txt))
+        if len(hist) > 20:
+            hist = hist[-20:]
+        keep_err = (status in ("failed", "interrupted", "needs_review") and bool(err_txt))
+        next_last_err = err_txt if keep_err else (cur_row.get("last_error") or "")
+
+        self.cur.execute(
+            f"""
+            UPDATE t_upload_batch_item
+            SET status = %s,
+                stage = %s,
+                error_message = %s,
+                last_error = %s,
+                last_error_at = CASE WHEN %s THEN now() ELSE last_error_at END,
+                attempt_history = %s::jsonb,
+                review_data = CASE WHEN %s THEN %s::jsonb ELSE review_data END,
+                file_size = CASE WHEN %s THEN %s ELSE file_size END,
+                file_mtime_ms = CASE WHEN %s THEN %s ELSE file_mtime_ms END,
+                file_fingerprint = CASE WHEN %s THEN %s ELSE file_fingerprint END,
+                file_sha256 = CASE WHEN %s <> '' THEN %s ELSE file_sha256 END,
+                target_table = CASE WHEN %s <> '' THEN %s ELSE target_table END,
+                target_record_ids = CASE WHEN %s::jsonb <> '[]'::jsonb THEN %s::jsonb ELSE target_record_ids END,
+                business_keys = CASE WHEN %s::jsonb <> '[]'::jsonb THEN %s::jsonb ELSE business_keys END,
+                report_kind = CASE WHEN %s <> '' THEN %s ELSE report_kind END,
+                lease_expires_at = NULL,
+                finished_at = now(),
+                updated_at = now()
+            WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+            RETURNING {_ITEM_SELECT_COLS}
+            """,
+            (
+                status, stage_txt, err_txt, next_last_err, keep_err,
+                json.dumps(hist, ensure_ascii=False),
+                review_data is not None,
+                json.dumps(review_data, ensure_ascii=False) if review_data is not None else "null",
+                has_sb, sb_size,
+                has_sb, sb_mtime,
+                has_sb, sb_fp,
+                sha_txt, sha_txt,
+                str(target_table or ""), str(target_table or ""),
+                json.dumps(rids, ensure_ascii=False), json.dumps(rids, ensure_ascii=False),
+                json.dumps(bkeys, ensure_ascii=False), json.dumps(bkeys, ensure_ascii=False),
+                str(report_kind or ""), str(report_kind or ""),
+                self.ledger, self.batch_id, self.item_id,
+            ),
+        )
+        irow = self.cur.fetchone()
+        if irow:
+            self.item_snapshot = _fmt_upload_item_row(irow)
+        self.batch_snapshot = _apply_batch_status_delta_cur(
+            self.cur, self.ledger, self.batch_id,
+            old_status=old_status, new_status=status, keep_running=keep_running,
+        )
+
+
+def _created_rows_present(cur, ledger, created_records):
+    """核對本交易曾新建的業務紀錄是否已可見（提交成功之保守佐證）。"""
+    for pgt, rids in (created_records or {}).items():
+        ids = [str(x) for x in (rids or []) if x]
+        if not ids:
+            continue
+        for i in range(0, len(ids), 5000):
+            part = ids[i:i + 5000]
+            cur.execute(
+                f"SELECT 1 AS x FROM {pgt} WHERE ledger_code = %s AND record_id = ANY(%s) LIMIT 1",
+                (ledger, part),
+            )
+            if cur.fetchone():
+                return True
+    return False
+
+
+def _verify_upload_tx_after_commit_error(
+    ledger, batch_id, item_id, claim_version, created_attachments,
+    created_records=None, waits_ms=None,
+):
+    """提交階段發生連線例外導致結果不明時，以有界等待核對 item、版本、業務紀錄與實體附件。
+
+    回傳 (outcome, item_snapshot, batch_snapshot):
+      - outcome == "committed": DB 已確認提交，絕不可刪原件或降回 failed
+      - outcome == "rolled_back": DB 已確認未提交（狀態未更新且無本次新建紀錄／附件），可安全清理本次新建專屬檔
+      - outcome == "unknown": 兩次有界等待皆逾時或核對連線失敗，保守保留原件絕不誤刪，並保留待再核對識別
+    """
+    if waits_ms is None:
+        waits = [int(UPLOAD_VERIFY_LOCK_TIMEOUT_MS), int(UPLOAD_VERIFY_LOCK_TIMEOUT_MS)]
+    elif isinstance(waits_ms, (list, tuple)):
+        waits = [max(1, int(x)) for x in waits_ms] or [int(UPLOAD_VERIFY_LOCK_TIMEOUT_MS)]
+    else:
+        waits = [max(1, int(waits_ms))]
+    final_ok = ("success", "duplicate", "needs_review")
+    for idx, ms in enumerate(waits):
+        try:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(f"SET LOCAL lock_timeout = '{int(ms)}ms'")
+                    cur.execute(
+                        f"SELECT {_ITEM_SELECT_COLS} FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s AND item_id = %s FOR UPDATE",
+                        (ledger, batch_id, item_id),
+                    )
+                    irow = cur.fetchone()
+                    cur.execute(
+                        f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                        (ledger, batch_id),
+                    )
+                    brow = cur.fetchone()
+                    any_att_in_db = False
+                    att_ok = True
+                    for abs_path, tok, expected_sha in (created_attachments or ()):
+                        cur.execute(
+                            "SELECT storage_path, sha256 FROM attachments WHERE ledger_code = %s AND token = %s LIMIT 1",
+                            (ledger, tok),
+                        )
+                        ar = cur.fetchone()
+                        if ar:
+                            any_att_in_db = True
+                            p = Path(abs_path) if abs_path else (storage_root() / ar["storage_path"])
+                            try:
+                                ok_file = p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == (ar.get("sha256") or expected_sha)
+                            except OSError:
+                                ok_file = False
+                            if not ok_file:
+                                att_ok = False
+                        else:
+                            att_ok = False
+                    rec_in_db = _created_rows_present(cur, ledger, created_records)
+            item_fmt = _fmt_upload_item_row(irow) if irow else None
+            batch_fmt = _fmt_upload_batch_row(brow) if brow else None
+            if irow and irow.get("status") in final_ok:
+                return "committed", item_fmt, batch_fmt
+            if irow and int(irow.get("claim_version") or 0) != int(claim_version or 0):
+                if irow.get("status") in final_ok:
+                    return "committed", item_fmt, batch_fmt
+                return "rolled_back", item_fmt, batch_fmt
+            if rec_in_db or any_att_in_db:
+                return "committed", item_fmt, batch_fmt
+            if irow is None:
+                return "rolled_back", None, batch_fmt
+            return "rolled_back", item_fmt, batch_fmt
+        except psycopg.errors.LockNotAvailable:
+            if idx + 1 < len(waits):
+                continue
+            return "unknown", None, None
+        except Exception:
+            return "unknown", None, None
+    return "unknown", None, None
+
+
+def _unlink_quiet(paths):
+    for p in (paths or ()):
+        try:
+            Path(p).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _watch_upload_commit_unknown(ledger, batch_id, item_id, claim_version, created_attachments, created_records=None, business_keys=None, target_table="", file_sha256="", source_baseline=None):
+    """持久化提交不明之再核對識別（獨立短交易，不鎖明細列；原件絕不刪除）。"""
+    sb = source_baseline if isinstance(source_baseline, dict) else {}
+    info = {
+        "claim_version": int(claim_version or 0),
+        "created_attachments": [[str(p), str(tok), str(sha)] for p, tok, sha in (created_attachments or ())],
+        "created_records": {str(k): [str(x) for x in (v or [])] for k, v in (created_records or {}).items()},
+        "business_keys": [str(x) for x in (business_keys or []) if x],
+        "target_table": str(target_table or ""),
+        "file_sha256": str(file_sha256 or "")[:80],
+        "source_baseline": {
+            "file_size": max(0, int(sb.get("file_size") or 0)),
+            "file_mtime_ms": max(0, int(sb.get("file_mtime_ms") or 0)),
+            "file_fingerprint": str(sb.get("file_fingerprint") or "")[:128],
+            "file_sha256": _valid_sha_hex(sb.get("file_sha256")),
+        } if sb else None,
+    }
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                INSERT INTO t_upload_commit_watch (batch_id, item_id, ledger_code, claim_version, info)
+                VALUES (%s, %s, %s, %s, %s::jsonb)
+                ON CONFLICT (batch_id, item_id) DO UPDATE
+                    SET ledger_code = EXCLUDED.ledger_code,
+                        claim_version = EXCLUDED.claim_version,
+                        info = EXCLUDED.info,
+                        updated_at = now()
+                """,
+                (batch_id, item_id, ledger, int(claim_version or 0), json.dumps(info, ensure_ascii=False)),
+            )
+        conn.commit()
+    return True
+
+
+def resolve_upload_commit_watch(ledger, batch_id, item_id, timeout_ms=None):
+    """有界重新核對一筆提交不明項目：原交易終結後鎖列核對版本、業務紀錄與附件。
+
+    - committed：明細已是終態或可見資料，維持終態保護並清除 watch（不刪原件）
+    - rolled_back：確認無任何本次寫入 → 明細轉 failed（可重試）、清理本次專屬孤兒附件、清除 watch
+    - unknown：有界等待逾時或資料不一致保守保留，不宣稱已入帳、不可重試
+    """
+    ms = max(1, int(timeout_ms if timeout_ms is not None else UPLOAD_COMMIT_WATCH_LOCK_TIMEOUT_MS))
+    try:
+        pool = get_pool()
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    "SELECT claim_version, info FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s",
+                    (ledger, batch_id, item_id),
+                )
+                wrow = cur.fetchone()
+                if not wrow:
+                    return {"outcome": "none", "item": None, "batch": None}
+                cur.execute(f"SET LOCAL lock_timeout = '{int(ms)}ms'")
+                cur.execute(
+                    "SELECT info, claim_version FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s FOR UPDATE",
+                    (ledger, batch_id, item_id),
+                )
+                wrow = cur.fetchone()
+                if not wrow:
+                    return {"outcome": "none", "item": None, "batch": None}
+                info = wrow.get("info") or {}
+                watch_ver = int(wrow.get("claim_version") or info.get("claim_version") or 0)
+                cur.execute(
+                    f"SELECT {_ITEM_SELECT_COLS} FROM t_upload_batch_item WHERE ledger_code = %s AND batch_id = %s AND item_id = %s FOR UPDATE",
+                    (ledger, batch_id, item_id),
+                )
+                irow = cur.fetchone()
+                cur.execute(
+                    f"SELECT {_BATCH_SELECT_COLS} FROM t_upload_batch WHERE ledger_code = %s AND batch_id = %s",
+                    (ledger, batch_id),
+                )
+                brow = cur.fetchone()
+                cleanup_paths = [str(a[0]) for a in (info.get("created_attachments") or []) if a]
+                if not irow:
+                    cur.execute("DELETE FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s", (ledger, batch_id, item_id))
+                    conn.commit()
+                    _unlink_quiet(cleanup_paths)
+                    return {"outcome": "rolled_back", "item": None, "batch": _fmt_upload_batch_row(brow) if brow else None}
+                status = irow.get("status") or ""
+                final_ok = ("success", "duplicate", "needs_review")
+                if status in final_ok:
+                    cur.execute("DELETE FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s", (ledger, batch_id, item_id))
+                    batch_out = _recompute_upload_batch_stats_cur(
+                        cur, ledger, batch_id, mark_cancelled=False, keep_running=True
+                    )
+                    conn.commit()
+                    return {
+                        "outcome": "committed",
+                        "item": _fmt_upload_item_row(irow),
+                        "batch": batch_out or (_fmt_upload_batch_row(brow) if brow else None),
+                    }
+                cur_ver = int(irow.get("claim_version") or 0)
+                any_att = False
+                for a in (info.get("created_attachments") or []):
+                    tok = a[1] if len(a) > 1 else ""
+                    if not tok:
+                        continue
+                    cur.execute("SELECT 1 AS x FROM attachments WHERE ledger_code = %s AND token = %s LIMIT 1", (ledger, tok))
+                    if cur.fetchone():
+                        any_att = True
+                        break
+                rec_present = False
+                if not any_att:
+                    rec_present = _created_rows_present(cur, ledger, info.get("created_records") or {})
+                if any_att or rec_present:
+                    conn.rollback()
+                    return {"outcome": "unknown", "item": _fmt_upload_item_row(irow), "batch": _fmt_upload_batch_row(brow) if brow else None}
+                if cur_ver != watch_ver:
+                    cur.execute("DELETE FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s", (ledger, batch_id, item_id))
+                    batch_out = _recompute_upload_batch_stats_cur(
+                        cur, ledger, batch_id, mark_cancelled=False, keep_running=True
+                    )
+                    conn.commit()
+                    _unlink_quiet(cleanup_paths)
+                    return {
+                        "outcome": "rolled_back",
+                        "item": _fmt_upload_item_row(irow),
+                        "batch": batch_out or (_fmt_upload_batch_row(brow) if brow else None),
+                    }
+                if status == "running":
+                    msg = "ERR_COMMIT_UNKNOWN｜提交核對已確認原交易回滾，未寫入任何資料，可重新重試"
+                    hist = list(irow.get("attempt_history") or [])
+                    hist.append(_build_attempt_entry(irow.get("retry_count"), "failed", "writing", msg))
+                    if len(hist) > 20:
+                        hist = hist[-20:]
+                    watch_sha = str(info.get("file_sha256") or "")[:80]
+                    base = info.get("source_baseline") if isinstance(info.get("source_baseline"), dict) else {}
+                    base_sha = _valid_sha_hex(base.get("file_sha256"))
+                    base_fp = str(base.get("file_fingerprint") or "")[:128]
+                    use_base = bool(base_sha and base_fp)
+                    base_size = max(0, int(base.get("file_size") or 0))
+                    base_mtime = max(0, int(base.get("file_mtime_ms") or 0))
+                    eff_sha = base_sha or watch_sha
+                    cur.execute(
+                        f"""
+                        UPDATE t_upload_batch_item
+                        SET status = 'failed', stage = 'writing', error_message = %s,
+                            last_error = %s, last_error_at = now(), attempt_history = %s::jsonb,
+                            review_data = %s::jsonb, lease_expires_at = NULL, finished_at = now(), updated_at = now(),
+                            file_size = CASE WHEN %s THEN %s ELSE file_size END,
+                            file_mtime_ms = CASE WHEN %s THEN %s ELSE file_mtime_ms END,
+                            file_fingerprint = CASE WHEN %s THEN %s ELSE file_fingerprint END,
+                            file_sha256 = CASE WHEN %s <> '' THEN %s ELSE file_sha256 END
+                        WHERE ledger_code = %s AND batch_id = %s AND item_id = %s
+                        RETURNING {_ITEM_SELECT_COLS}
+                        """,
+                        (
+                            msg, msg, json.dumps(hist, ensure_ascii=False),
+                            json.dumps({"reason": "commit_confirmed_rollback", "message": msg}, ensure_ascii=False),
+                            use_base, base_size,
+                            use_base, base_mtime,
+                            use_base, base_fp,
+                            eff_sha, eff_sha,
+                            ledger, batch_id, item_id,
+                        ),
+                    )
+                    irow2 = cur.fetchone()
+                    _apply_batch_status_delta_cur(cur, ledger, batch_id, old_status="running", new_status="failed", keep_running=True)
+                    batch_out = _recompute_upload_batch_stats_cur(cur, ledger, batch_id, mark_cancelled=False, keep_running=True)
+                    cur.execute("DELETE FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s", (ledger, batch_id, item_id))
+                    conn.commit()
+                    _unlink_quiet(cleanup_paths)
+                    return {
+                        "outcome": "rolled_back",
+                        "item": _fmt_upload_item_row(irow2) if irow2 else _fmt_upload_item_row(irow),
+                        "batch": batch_out or (_fmt_upload_batch_row(brow) if brow else None),
+                    }
+                cur.execute("DELETE FROM t_upload_commit_watch WHERE ledger_code = %s AND batch_id = %s AND item_id = %s", (ledger, batch_id, item_id))
+                batch_out = _recompute_upload_batch_stats_cur(
+                    cur, ledger, batch_id, mark_cancelled=False, keep_running=True
+                )
+                conn.commit()
+                _unlink_quiet(cleanup_paths)
+                return {
+                    "outcome": "rolled_back",
+                    "item": _fmt_upload_item_row(irow),
+                    "batch": batch_out or (_fmt_upload_batch_row(brow) if brow else None),
+                }
+    except psycopg.errors.LockNotAvailable:
+        return {"outcome": "unknown", "item": None, "batch": None}
+    except Exception:
+        return {"outcome": "unknown", "item": None, "batch": None}
+
+
+def run_upload_item_transaction(ledger, batch_id, item_id, work_fn, claim_version=None, source_baseline=None):
+    """以單一原子 PostgreSQL 交易執行單檔入帳＋排他附件＋狀態更新。
+
+    - 呼叫端必須傳入 claim_version（與 claim 取得的 claim_version 一致），過期工作寫回即回滾；
+    - 提交前例外（明確回滾）：確定清理本次專屬排他建立的附件檔；
+    - commit() 階段例外（結果不明）：以有界等待重新核對 item、版本、業務紀錄與附件；
+      已提交直接視為成功；確認回滾則清理本次專屬檔並拋可重試錯誤；仍未知則寫入 watch 保留原件與識別，絕不刪除。
+    """
+    def _run():
+        pool = get_pool()
+        created_attachments = []
+        commit_started = False
+        tx = None
+        res = None
+        try:
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    _assert_single_ledger_write(cur, ledger)
+                    tx = _UploadItemTx(cur, ledger, batch_id, item_id, claim_version=claim_version)
+                    tx.source_baseline = source_baseline if isinstance(source_baseline, dict) else None
+                    created_attachments = tx.created_attachments
+                    res = work_fn(tx)
+                commit_started = True
+                conn.commit()
+            return res, tx.item_snapshot, tx.batch_snapshot
+        except Exception as exc:
+            if not commit_started:
+                _unlink_quiet([p for p, _t, _s in created_attachments])
+                raise
+            created_records = {str(k): list(v) for k, v in ((tx.created_records if tx else {}) or {}).items()}
+            business_keys = list((tx.last_business_keys if tx else []) or [])
+            target_table = (tx.last_target_table if tx else "") or ""
+            outcome, v_item, v_batch = _verify_upload_tx_after_commit_error(
+                ledger, batch_id, item_id, claim_version, created_attachments,
+                created_records=created_records,
+            )
+            if outcome == "committed":
+                return res, (v_item or (tx.item_snapshot if tx else None)), (v_batch or (tx.batch_snapshot if tx else None))
+            if outcome == "rolled_back":
+                _unlink_quiet([p for p, _t, _s in created_attachments])
+                raise CommitRolledBackError("提交結果經有界重新核對，已確認原交易回滾且未寫入任何資料，可重新重試") from exc
+            try:
+                _watch_upload_commit_unknown(
+                    ledger, batch_id, item_id, claim_version, created_attachments,
+                    created_records=created_records, business_keys=business_keys, target_table=target_table,
+                    file_sha256=(tx.source_file_sha256 if tx else ""),
+                    source_baseline=(tx.source_baseline if tx else None),
+                )
+            except Exception:
+                pass
+            raise CommitOutcomeUnknownError(f"資料庫提交回應逾時或連線中斷，已保留原件與待核對識別：{str(exc)[:160]}") from exc
+
+    return _retry_on_deadlock(_run)

@@ -11,6 +11,13 @@ CREATE TABLE IF NOT EXISTS ledgers (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 單帳套守衛：只允許存在一列，記錄目前唯一帳套代碼；由 _apply_schema 維護並供觸發器與即時寫入守衛使用。
+CREATE TABLE IF NOT EXISTS t_single_ledger_guard (
+    id          SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    ledger_code TEXT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS attachments (
     token        TEXT PRIMARY KEY,
     ledger_code  TEXT NOT NULL,
@@ -25,6 +32,8 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_rec ON attachments (ledger_code, table_name, record_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_sha ON attachments (sha256);
+CREATE INDEX IF NOT EXISTS idx_attachments_ledger_token ON attachments (ledger_code, token);
+CREATE INDEX IF NOT EXISTS idx_attachments_storage_path ON attachments (storage_path);
 
 -- ==================== 基礎維度主檔 ====================
 
@@ -156,6 +165,7 @@ CREATE TABLE IF NOT EXISTS t_10_settlement (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_t10_ledger_serial ON t_10_settlement (ledger_code, serial_no);
+CREATE INDEX IF NOT EXISTS idx_t10_ledger_acct_serial ON t_10_settlement (ledger_code, (COALESCE(fields->>'賣場帳號', '')), serial_no);
 CREATE INDEX IF NOT EXISTS idx_t10_ledger_seq ON t_10_settlement (ledger_code, seq);
 
 CREATE TABLE IF NOT EXISTS t_11_settlement_detail (
@@ -191,6 +201,7 @@ CREATE TABLE IF NOT EXISTS t_12_tax (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_t12_ledger_taxno ON t_12_tax (ledger_code, tax_no);
+CREATE INDEX IF NOT EXISTS idx_t12_ledger_fields_taxno ON t_12_tax (ledger_code, (fields->>'稅單號碼'));
 CREATE INDEX IF NOT EXISTS idx_t12_ledger_taxid ON t_12_tax (ledger_code, tax_id);
 CREATE INDEX IF NOT EXISTS idx_t12_ledger_ym ON t_12_tax (ledger_code, import_ym);
 CREATE INDEX IF NOT EXISTS idx_t12_ledger_check ON t_12_tax (ledger_code, check_result);
@@ -212,6 +223,7 @@ CREATE TABLE IF NOT EXISTS t_income_summary (
 );
 CREATE INDEX IF NOT EXISTS idx_tincsum_ledger_key ON t_income_summary (ledger_code, report_key);
 CREATE INDEX IF NOT EXISTS idx_tincsum_ledger_acct_ym ON t_income_summary (ledger_code, acct, ym_key);
+CREATE INDEX IF NOT EXISTS idx_tincsum_ledger_acct_start ON t_income_summary (ledger_code, acct, (COALESCE(fields->>'期間起', '')));
 
 CREATE TABLE IF NOT EXISTS t_income (
     record_id   TEXT PRIMARY KEY,
@@ -256,6 +268,7 @@ CREATE TABLE IF NOT EXISTS t_adjustment (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_tadj_ledger_rid ON t_adjustment (ledger_code, report_rid);
+CREATE INDEX IF NOT EXISTS idx_tadj_ledger_acct_start ON t_adjustment (ledger_code, (COALESCE(fields->>'賣家帳號', '')), (COALESCE(fields->>'期間起', '')));
 
 CREATE TABLE IF NOT EXISTS t_adjustment_detail (
     record_id   TEXT PRIMARY KEY,
@@ -270,6 +283,7 @@ CREATE TABLE IF NOT EXISTS t_adjustment_detail (
 );
 CREATE INDEX IF NOT EXISTS idx_tadjd_ledger_adjrid ON t_adjustment_detail (ledger_code, adj_rid);
 CREATE INDEX IF NOT EXISTS idx_tadjd_ledger_acct_ym ON t_adjustment_detail (ledger_code, acct, ym_key);
+CREATE INDEX IF NOT EXISTS idx_tadjd_ledger_ident ON t_adjustment_detail (ledger_code, (COALESCE(fields->>'識別', '')));
 
 -- ==================== 錢包報表、提領與雜支 ====================
 
@@ -286,6 +300,7 @@ CREATE TABLE IF NOT EXISTS t_wallet_report (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_twr_ledger_acct_ym ON t_wallet_report (ledger_code, acct, ym_key);
+CREATE INDEX IF NOT EXISTS idx_twr_ledger_acct_period ON t_wallet_report (ledger_code, acct, (COALESCE(fields->>'開始日期', '')), (COALESCE(fields->>'結束日期', '')));
 
 CREATE TABLE IF NOT EXISTS t_wallet_detail (
     record_id   TEXT PRIMARY KEY,
@@ -406,3 +421,104 @@ CREATE INDEX IF NOT EXISTS idx_exp_subitem_ledger_active
 CREATE UNIQUE INDEX IF NOT EXISTS uq_exp_subitem_ledger_norm_active
     ON t_expense_subitem (ledger_code, norm_name)
     WHERE is_active = TRUE;
+
+-- ==================== 報表批次上傳歷史與每檔明細持久化 ====================
+
+CREATE TABLE IF NOT EXISTS t_upload_batch (
+    batch_id          TEXT PRIMARY KEY,
+    ledger_code       TEXT NOT NULL,
+    source_mode       TEXT NOT NULL DEFAULT 'remote_http',
+    source_label      TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'running',
+    expected_total    INTEGER NOT NULL DEFAULT 0,
+    manifest_sealed   BOOLEAN NOT NULL DEFAULT FALSE,
+    total_files       INTEGER NOT NULL DEFAULT 0,
+    pending_count     INTEGER NOT NULL DEFAULT 0,
+    running_count     INTEGER NOT NULL DEFAULT 0,
+    success_count     INTEGER NOT NULL DEFAULT 0,
+    duplicate_count   INTEGER NOT NULL DEFAULT 0,
+    review_count      INTEGER NOT NULL DEFAULT 0,
+    failed_count      INTEGER NOT NULL DEFAULT 0,
+    interrupted_count INTEGER NOT NULL DEFAULT 0,
+    segment_size      INTEGER NOT NULL DEFAULT 200,
+    server_run_id     TEXT NOT NULL DEFAULT '',
+    cancel_requested  BOOLEAN NOT NULL DEFAULT FALSE,
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at       TIMESTAMPTZ
+);
+ALTER TABLE t_upload_batch ADD COLUMN IF NOT EXISTS expected_total INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE t_upload_batch ADD COLUMN IF NOT EXISTS manifest_sealed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE t_upload_batch ADD COLUMN IF NOT EXISTS review_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE t_upload_batch ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_upbatch_ledger_created
+    ON t_upload_batch (ledger_code, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_upbatch_ledger_status
+    ON t_upload_batch (ledger_code, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS t_upload_batch_item (
+    item_id           TEXT PRIMARY KEY,
+    batch_id          TEXT NOT NULL REFERENCES t_upload_batch(batch_id) ON DELETE CASCADE,
+    ledger_code       TEXT NOT NULL,
+    seq               BIGSERIAL,
+    relative_path     TEXT NOT NULL,
+    source_key        TEXT NOT NULL DEFAULT '',
+    file_name         TEXT NOT NULL,
+    file_size         BIGINT NOT NULL DEFAULT 0,
+    file_mtime_ms     BIGINT NOT NULL DEFAULT 0,
+    file_fingerprint  TEXT NOT NULL DEFAULT '',
+    file_sha256       TEXT NOT NULL DEFAULT '',
+    rebind_required   BOOLEAN NOT NULL DEFAULT FALSE,
+    report_kind       TEXT NOT NULL DEFAULT 'unknown',
+    stage             TEXT NOT NULL DEFAULT 'queued',
+    status            TEXT NOT NULL DEFAULT 'pending',
+    error_message     TEXT NOT NULL DEFAULT '',
+    last_error        TEXT NOT NULL DEFAULT '',
+    last_error_at     TIMESTAMPTZ,
+    attempt_history   JSONB NOT NULL DEFAULT '[]'::jsonb,
+    review_data       JSONB,
+    target_table      TEXT NOT NULL DEFAULT '',
+    target_record_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    business_keys     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    retry_count       INTEGER NOT NULL DEFAULT 0,
+    claim_version     INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at  TIMESTAMPTZ,
+    started_at        TIMESTAMPTZ,
+    finished_at       TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (batch_id, relative_path)
+);
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS source_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS file_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS rebind_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS last_error_at TIMESTAMPTZ;
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS attempt_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS review_data JSONB;
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS claim_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE t_upload_batch_item ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_upitem_batch_seq
+    ON t_upload_batch_item (ledger_code, batch_id, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_upitem_batch_status
+    ON t_upload_batch_item (ledger_code, batch_id, status, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_upitem_batch_relpath
+    ON t_upload_batch_item (ledger_code, batch_id, relative_path);
+CREATE INDEX IF NOT EXISTS idx_upitem_ledger_running_lease
+    ON t_upload_batch_item (ledger_code, status, lease_expires_at)
+    WHERE status = 'running';
+
+-- 提交結果不明（commit 例外／逾時）之待核對識別：保存本次專屬附件、created record ids 與版本，供後續有界重新核對
+CREATE TABLE IF NOT EXISTS t_upload_commit_watch (
+    batch_id      TEXT NOT NULL,
+    item_id       TEXT NOT NULL,
+    ledger_code   TEXT NOT NULL,
+    claim_version INTEGER NOT NULL DEFAULT 0,
+    info          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (batch_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_upwatch_ledger_batch
+    ON t_upload_commit_watch (ledger_code, batch_id, item_id);

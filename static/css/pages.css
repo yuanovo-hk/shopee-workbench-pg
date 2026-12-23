@@ -685,3 +685,37 @@ table.tight td{padding:7px 8px;font-size:13.5px}
   #expSubQuickName,#expSubQ,#expSubUsageFilter{width:100%;flex:1 1 100%}
   #v-expense-sub .filters .found{margin-left:0}
 }
+
+/* 上傳歷史（#v-upload-history）與窄螢幕 320/360/375px 防水平溢出 */
+#v-upload-history .top,
+#v-upload-history .card,
+#v-upload-history .card-h,
+#v-upload-history .filters{min-width:0;max-width:100%}
+#v-upload-history .top > div{min-width:0;max-width:100%}
+#v-upload-history .top .sp,
+#v-upload-history .uh-detail-acts,
+#v-upload-history .uh-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;max-width:100%}
+#v-upload-history .uh-bar input,
+#v-upload-history .uh-bar select{min-width:0;max-width:100%;box-sizing:border-box}
+#uhListQ,#uhItemQ{flex:1 1 220px;width:260px;max-width:100%;min-width:0}
+#uhListStatus,#uhItemStatus{flex:0 1 auto;max-width:100%;min-width:0}
+.uh-banner{padding:11px 16px;font-size:13px;border-bottom:1px solid var(--line2);display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:#FAFBFD;color:var(--ink2)}
+.uh-banner.ok{background:#F2FBF6;color:#0B6B49}
+.uh-banner.warn{background:#FFFBF0;color:#7D4E08}
+.uh-banner.err{background:#FFF6F5;color:#8A241A}
+.uh-rebind{padding:14px 16px;border-bottom:1px solid var(--line);background:#FAF9FE}
+.uh-rebind-h{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;font-size:13.5px;color:var(--ink)}
+.uh-rebind-tip{font-size:12.5px;color:var(--ink3);line-height:1.55;margin-bottom:10px}
+.uh-rebind-drop{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 14px;border:1.5px dashed #CFCBE8;border-radius:10px;background:#fff;font-size:13px;color:var(--ink2)}
+.uh-rebind-drop.drag{border-color:var(--brand);background:var(--brand-soft)}
+.uh-rebind-res{margin-top:10px;padding:10px 12px;border-radius:8px;background:#fff;border:1px solid var(--line);font-size:12.5px;color:var(--ink2);line-height:1.6}
+.uh-rebind-acts{margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.uh-path{display:block;font-weight:600;color:var(--ink);word-break:break-all}
+.uh-rel{display:block;font-size:11.5px;color:var(--ink3);font-family:var(--font-mono);word-break:break-all}
+.uh-err{max-width:340px;white-space:normal;overflow-wrap:anywhere;color:var(--red-ink);font-size:12.5px;line-height:1.45}
+.uh-link{max-width:220px;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:var(--ink2)}
+@media (max-width:540px){
+  #v-upload-history .top .sp{margin-left:0;width:100%}
+  #uhListQ,#uhItemQ,#uhListStatus,#uhItemStatus{width:100%;flex:1 1 100%}
+  #v-upload-history .filters .found{margin-left:0}
+}
