@@ -17,6 +17,7 @@ import wb_backup as BKP
 import wb_core as C
 import wb_tax_review as TR
 import wb_update as UPD
+import wb_upload_batch as UB
 import wb_xlsx_view as XV
 
 APP_VERSION = UPD.current_version()
@@ -760,139 +761,187 @@ def settlement_ingest(paths):
                 "error": "所有檔案的格式驗證都未通過，未寫入任何資料",
                 "precheck": pre, "skipped_files": bad_files}
 
-    # ② 一次讀取既有資料（去重 + 補主字段都用這份）
-    b = _B()
-    t_stl = _T("T_STL")
-    t_std = _T("T_STD")
-    sum_recs = V.all_records(b, t_stl)
-    det_recs = V.all_records(b, t_std)
-    before_ids = {r["record_id"] for r in sum_recs}
-    have_sum = {}
-    for r in sum_recs:
-        k = (V.s(r.get("賣場帳號")), V.s(r.get("銷帳序號")))
-        if k[0] and k[1]:
-            have_sum[k] = r["record_id"]
-    have_det = {V.s(r.get("訂單編號")) for r in det_recs if V.s(r.get("訂單編號"))}
-
-    # ③ 補既有記錄缺的主欄位「報表識別號」（主欄位不可空白）
-    ups = {}
-    for r in sum_recs:
-        if V.s(r.get("報表識別號")):
-            continue
-        acct, sn = V.s(r.get('賣場帳號')), V.s(r.get('銷帳序號'))
-        if acct:
-            ups[r["record_id"]] = {"報表識別號": f"STL-{acct}-{sn}".strip("-")}
-    primary_fill = {"ok": True, "fixed": 0, "items": []}
-    if ups:
-        try:
-            V.batch_update(b, t_stl, ups)
-            primary_fill = {"ok": True, "fixed": len(ups),
-                            "items": sorted(ups.values(), key=str)[:50]}
-        except DB.MultipleLedgersError:
-            raise
-        except Exception as e:
-            primary_fill = {"ok": False, "fixed": 0,
-                            "error": str(e)[:200]}
-
-    # ④ 寫彙總
-    # key_rid 記錄「帳號+銷帳序號 → 彙總 record_id」，既有的也會放進去，
-    # 讓重傳時新增的明細仍能連到正確的彙總（與舊版 pdf2base 行為一致）。
-    key_rid = dict(have_sum)
-    shop_map = _shop_map()
-    sum_payload, sum_keys = [], []
-    dup_sum = 0
-    for it in parsed:
-        f = it["fields"]
-        key = (str(f.get("賣場帳號") or ""), str(f.get("銷帳序號") or ""))
-        if key in key_rid:
-            dup_sum += 1
-            continue
-        fields = {k: v for k, v in f.items() if v is not None}
-        fields["來源檔案"] = it["name"]
-        # 2026-12-10：主欄位即識別號，只寫這一欄（舊的 對帳單號 已被取代）
-        fields["報表識別號"] = f"STL-{key[0]}-{key[1]}".strip("-")
-        if key[0] in shop_map:
-            fields["所屬賣場"] = [shop_map[key[0]]]
-        sum_payload.append({"fields": _filter_fields(fields, t_stl)})
-        sum_keys.append(key)
-        key_rid[key] = None  # 同批重複也只寫一次
-
-    new_sum_ids = []
-    sum_err = ""
-    if sum_payload:
-        try:
-            new_sum_ids = V.batch_create(b, t_stl, sum_payload)
-            for key, rid in zip(sum_keys, new_sum_ids):
-                key_rid[key] = rid
-        except DB.MultipleLedgersError:
-            raise
-        except Exception as e:
-            sum_err = str(e)[:250]
-
-    # ⑤ 寫明細（直接帶 link，省掉事後回填）
-    # 逐檔處理全部 parsed（含彙總重複者）：明細去重鍵是訂單編號，
-    # 彙總重複但明細有新增時仍要補寫並連到既有彙總。
-    det_payload = []
-    dup_det = 0
-    for it in parsed:
-        f = it["fields"]
-        key = (str(f.get("賣場帳號") or ""), str(f.get("銷帳序號") or ""))
-        rid = key_rid.get(key)
-        doc = {k: f.get(k) for k in _DETAIL_DOC_FIELDS if f.get(k) is not None}
-        for row in it["details"]:
-            no = str(row.get("訂單編號") or "").strip()
-            if not no or no in have_det:
-                dup_det += 1
-                continue
-            have_det.add(no)
-            fields = {k: v for k, v in row.items()
-                      if k in _DETAIL_ROW_FIELDS and v is not None}
-            fields.update(doc)
-            fields["來源檔案"] = it["name"]
-            if rid:
-                fields["對帳單彙總"] = [rid]
-            det_payload.append({"fields": _filter_fields(fields, t_std)})
-
-    det_err = ""
-    if det_payload:
-        try:
-            V.batch_create(b, t_std, det_payload)
-        except DB.MultipleLedgersError:
-            raise
-        except Exception as e:
-            det_err = str(e)[:250]
-
-    results = [
-        {"table": "10 對帳單彙總", "ok": not sum_err,
-         "to_create": len(new_sum_ids), "skipped_duplicate": dup_sum,
-         "warnings": [sum_err] if sum_err else []},
-        {"table": "11 對帳單明細", "ok": not det_err,
-         "to_create": len(det_payload), "skipped_duplicate": dup_det,
-         "warnings": [det_err] if det_err else []},
-    ]
-
-    # ⑥ 讀回本批彙總（一次讀取同時供給複驗與附件歸檔）
-    # 2026-12-10 處置定案：一律不刪。格式不合格的檔案已在寫入前擋掉，
-    # 這裡只做複驗與標記（資料庫端 檢核結果 = 待確認），保留可追溯性。
+    # ② 以索引批次預取既有資料（僅查本批出現之銷帳序號、賣場與訂單編號，不掃全表）
+    lock_ctx = None
+    _lk = []
+    for _it in parsed:
+        _f = _it['fields']
+        _acct = str(_f.get('賣場帳號') or '').strip()
+        _serial = str(_f.get('銷帳序號') or '').strip()
+        _lk.append(('settlement', f"{_acct}|{_serial}"))
+        _lk.append(('settlement_acct', _acct))
+        for _row in _it['details']:
+            _ono = str(_row.get('訂單編號') or '').strip()
+            if _ono:
+                _lk.append(('settlement_order', _ono))
+    if _lk:
+        lock_ctx = DB.business_locks(_B(), _lk)
+        lock_ctx.__enter__()
     try:
-        after_recs = V.all_records(b, t_stl)
-    except DB.MultipleLedgersError:
-        raise
-    except Exception:
-        after_recs = None
-    checks = _settlement_check_summary(before_ids, purge_bad=False, recs=after_recs)
-    # ⑦ 原件歸檔
-    atts = attach_settlements(before_ids, recs=after_recs)
+        b = _B()
+        t_stl = _T("T_STL")
+        t_std = _T("T_STD")
+        serials = [str(it["fields"].get("銷帳序號") or "").strip() for it in parsed]
+        accts = [str(it["fields"].get("賣場帳號") or "").strip() for it in parsed]
+        order_nos = [
+            str(row.get("訂單編號") or "").strip()
+            for it in parsed for row in it["details"]
+            if str(row.get("訂單編號") or "").strip()
+        ]
+        sum_recs = DB.find_settlements_by_serials(b, serials)
+        before_ids = {r["record_id"] for r in sum_recs}
+        have_sum = {}
+        for r in sum_recs:
+            k = (V.s(r.get("賣場帳號")), V.s(r.get("銷帳序號")))
+            if k[0] and k[1]:
+                have_sum[k] = r["record_id"]
+        have_det = DB.find_settlement_details_by_orders(b, order_nos)
+        details_full = DB.find_settlement_details_by_orders_full(b, order_nos)
+        conflict_map = {}
+        for it in parsed:
+            f = it["fields"]
+            key = (str(f.get("賣場帳號") or ""), str(f.get("銷帳序號") or ""))
+            cur_rid = have_sum.get(key)
+            bad = {}
+            for row in it["details"]:
+                no = str(row.get("訂單編號") or "").strip()
+                if not no:
+                    continue
+                parents = details_full.get(no)
+                if not parents:
+                    continue
+                if cur_rid and parents <= {cur_rid}:
+                    continue
+                bad[no] = sorted(x for x in parents if x)
+            if bad:
+                conflict_map[key] = {"acct": key[0], "serial": key[1], "file": it["name"], "orders": bad}
 
-    _cache_clear("settlements")
-    if not sum_err and not det_err:
-        _cleanup_uploads(paths)      # 已寫入並歸檔，清掉上傳暫存
-    return {"ok": not sum_err and not det_err,
-            "results": results, "precheck": pre,
-            "skipped_files": bad_files, "primary_fill": primary_fill,
-            "checks": checks, "attachments": atts}
+        # ③ 補命中紀錄缺的主欄位「報表識別號」（主欄位不可空白）
+        ups = {}
+        for r in sum_recs:
+            if V.s(r.get("報表識別號")):
+                continue
+            acct, sn = V.s(r.get('賣場帳號')), V.s(r.get('銷帳序號'))
+            if acct:
+                ups[r["record_id"]] = {"報表識別號": f"STL-{acct}-{sn}".strip("-")}
+        primary_fill = {"ok": True, "fixed": 0, "items": []}
+        if ups:
+            try:
+                V.batch_update(b, t_stl, ups)
+                primary_fill = {"ok": True, "fixed": len(ups),
+                                "items": sorted(ups.values(), key=str)[:50]}
+            except DB.MultipleLedgersError:
+                raise
+            except Exception as e:
+                primary_fill = {"ok": False, "fixed": 0,
+                                "error": str(e)[:200]}
+
+        # ④ 寫彙總
+        # key_rid 記錄「帳號+銷帳序號 → 彙總 record_id」，既有的也會放進去，
+        # 讓重傳時新增的明細仍能連到正確的彙總（與舊版行為一致）。
+        key_rid = dict(have_sum)
+        shop_map = DB.find_shops_by_accts(b, accts)
+        sum_payload, sum_keys = [], []
+        dup_sum = 0
+        for it in parsed:
+            f = it["fields"]
+            key = (str(f.get("賣場帳號") or ""), str(f.get("銷帳序號") or ""))
+            if key in conflict_map:
+                continue
+            if key in key_rid:
+                dup_sum += 1
+                continue
+            fields = {k: v for k, v in f.items() if v is not None}
+            fields["來源檔案"] = it["name"]
+            # 2026-12-10：主欄位即識別號，只寫這一欄（舊的 對帳單號 已被取代）
+            fields["報表識別號"] = f"STL-{key[0]}-{key[1]}".strip("-")
+            if key[0] in shop_map:
+                fields["所屬賣場"] = [shop_map[key[0]]]
+            sum_payload.append({"fields": _filter_fields(fields, t_stl)})
+            sum_keys.append(key)
+            key_rid[key] = None  # 同批重複也只寫一次
+
+        new_sum_ids = []
+        sum_err = ""
+        if sum_payload:
+            try:
+                new_sum_ids = V.batch_create(b, t_stl, sum_payload)
+                for key, rid in zip(sum_keys, new_sum_ids):
+                    key_rid[key] = rid
+            except DB.MultipleLedgersError:
+                raise
+            except Exception as e:
+                sum_err = str(e)[:250]
+
+        # ⑤ 寫明細（直接帶 link，省掉事後回填）
+        # 逐檔處理全部 parsed（含彙總重複者）：明細去重鍵是訂單編號，
+        # 彙總重複但明細有新增時仍要補寫並連到既有彙總。
+        det_payload = []
+        dup_det = 0
+        for it in parsed:
+            f = it["fields"]
+            key = (str(f.get("賣場帳號") or ""), str(f.get("銷帳序號") or ""))
+            if key in conflict_map:
+                continue
+            rid = key_rid.get(key)
+            doc = {k: f.get(k) for k in _DETAIL_DOC_FIELDS if f.get(k) is not None}
+            for row in it["details"]:
+                no = str(row.get("訂單編號") or "").strip()
+                if not no or no in have_det:
+                    dup_det += 1
+                    continue
+                have_det.add(no)
+                fields = {k: v for k, v in row.items()
+                          if k in _DETAIL_ROW_FIELDS and v is not None}
+                fields.update(doc)
+                fields["來源檔案"] = it["name"]
+                if rid:
+                    fields["對帳單彙總"] = [rid]
+                det_payload.append({"fields": _filter_fields(fields, t_std)})
+
+        det_err = ""
+        if det_payload:
+            try:
+                V.batch_create(b, t_std, det_payload)
+            except DB.MultipleLedgersError:
+                raise
+            except Exception as e:
+                det_err = str(e)[:250]
+
+        results = [
+            {"table": "10 對帳單彙總", "ok": not sum_err,
+             "to_create": len(new_sum_ids), "skipped_duplicate": dup_sum,
+             "warnings": [sum_err] if sum_err else []},
+            {"table": "11 對帳單明細", "ok": not det_err,
+             "to_create": len(det_payload), "skipped_duplicate": dup_det,
+             "warnings": [det_err] if det_err else []},
+        ]
+
+        # ⑥ 僅讀回本批新增彙總（走主鍵索引，不掃全表）
+        try:
+            after_recs = DB.get_records_by_ids(b, t_stl, new_sum_ids) if new_sum_ids else []
+        except DB.MultipleLedgersError:
+            raise
+        except Exception:
+            after_recs = None
+        checks = _settlement_check_summary(before_ids, purge_bad=False, recs=after_recs)
+        # ⑦ 原件歸檔
+        atts = attach_settlements(before_ids, recs=after_recs)
+
+        _cache_clear("settlements")
+        if not sum_err and not det_err and not conflict_map:
+            _cleanup_uploads(paths)      # 已寫入並歸檔，清掉上傳暫存
+        return {"ok": not sum_err and not det_err,
+                "results": results, "precheck": pre,
+                "cross_sell_conflicts": list(conflict_map.values()),
+                "skipped_files": bad_files, "primary_fill": primary_fill,
+                "checks": checks, "attachments": atts}
 
 
+
+    finally:
+        if lock_ctx is not None:
+            lock_ctx.__exit__(None, None, None)
 
 # ---------- 對帳單檢核 ----------
 def _settlement_check_summary(before_ids, purge_bad=False, recs=None):
@@ -1057,227 +1106,231 @@ def fetch_attachment(table_id, record_id, file_token, name):
 def xlsx_ingest(paths, commit=False):
     """xlsx 報表（錢包／進帳）→ Transaction Report+Detail / Summary+Income
 
-    刻意複用既有資產，不重寫解析：
-      - 類型辨識：inbox_scan.scan_xlsx（已能認 Transaction Report / Summary）
-      - 錢包解析：v3_build_wallet_report.parse / collect（照蝦皮原始 9 欄）
-      - 進帳解析：v3_import_income.parse / collect（Summary 明細欄位）
-      - 來源檔案：commit 後 attach_file 存成本機資料庫附件（給「開啟」用）
-
-    preview 與 commit 走同一套 collect，保證「看到的」等於「寫入的」。
-    commit 後清空全部快取（清單與明細都要失效）。
+    單程解析最佳化：每份 xlsx 僅開啟 openpyxl workbook 一次，同時完成類型辨識與全部 sheet 解析，
+    並搭配 PostgreSQL 索引批次預取去重（徹底消除重複開檔與全表掃描）。
     """
-    import inbox_scan
     import v3_build_wallet_report as WR
     import v3_import_income as II
     import income_sheets as IS
 
-    wal, inc, unk = [], [], []
+    wal, wal_parsed = [], []
+    inc, inc_sum_parsed, inc_sh_parsed = [], [], []
+    unk, parse_bad = [], []
     for p in paths:
-        try:
-            info = inbox_scan.scan_xlsx(p)
-        except Exception as e:
-            unk.append({"file": _disp_name(p), "type": "無法辨識", "note": str(e)[:80]})
-            continue
-        t = info.get("type") or "未識別"
-        if t == "錢包報表":
-            wal.append(p)
-        elif t == "進帳報表":
-            inc.append(p)
+        kind, payload, perr = UB.parse_xlsx_single_pass(p)
+        if kind == "wallet":
+            if perr or payload is None:
+                parse_bad.append({"file": _disp_name(p), "err": perr or "解析失敗"})
+            else:
+                wal.append(p)
+                wal_parsed.append(payload)
+        elif kind == "income":
+            if perr or payload is None:
+                parse_bad.append({"file": _disp_name(p), "err": perr or "解析失敗"})
+            else:
+                inc.append(p)
+                inc_sum_parsed.append(payload["summary"])
+                inc_sh_parsed.append(payload["sheets"])
         else:
-            unk.append({"file": _disp_name(p), "type": t,
-                        "note": "不是錢包報表也不是進帳報表"})
+            unk.append({"file": _disp_name(p), "type": "無法辨識",
+                        "note": perr or "不是錢包報表也不是進帳報表"})
 
-    b = _B()
-    t_shop = _T("T_SHOP")
-    t_incsum = _T("T_INCSUM")
-    t_income = _T("T_INCOME")
-    t_fee = _T("T_FEE")
-    t_adj = _T("T_ADJ")
-    t_adjd = _T("T_ADJD")
-    t_tr = _T("T_TR")
-    TI = {"05 賣場": t_shop, "Summary": t_incsum}
+    lock_ctx = None
+    if commit:
+        lock_keys = []
+        import v3_build_wallet_report as _WR
+        for _d in wal_parsed:
+            _ck = _WR.content_key(_d.get('賣家帳號'), _d.get('開始日期'), _d.get('結束日期'))
+            lock_keys.append(('wallet_report', f"{_ck[0]}|{_ck[1]}|{_ck[2]}"))
+            lock_keys.append(('wallet_acct_ym', f"{V.s(_d.get('賣家帳號'))}|{_WR.ymkey(_d.get('開始日期'))}"))
+        for _srow in inc_sum_parsed:
+            _acct = V.s(_srow.get('賣場帳號'))
+            lock_keys.append(('income_report', f"{_acct}|{_srow.get('期間起') or ''}"))
+            lock_keys.append(('income_acct', _acct))
+        if lock_keys:
+            lock_ctx = DB.business_locks(_B(), lock_keys)
+            lock_ctx.__enter__()
+    try:
+        b = _B()
+        t_shop = _T("T_SHOP")
+        t_incsum = _T("T_INCSUM")
+        t_income = _T("T_INCOME")
+        t_fee = _T("T_FEE")
+        t_adj = _T("T_ADJ")
+        t_adjd = _T("T_ADJD")
+        t_tr = _T("T_TR")
+        TI = {"05 賣場": t_shop, "Summary": t_incsum}
 
-    out = {"ok": True, "wallet": [], "income": [], "bad": [], "unknown": unk,
-           "new_wd": 0, "new_inc": 0, "dup_wd": 0, "dup_inc": 0,
-           "months": [], "written": False}
+        out = {"ok": True, "wallet": [], "income": [], "bad": list(parse_bad), "unknown": unk,
+               "new_wd": 0, "new_inc": 0, "dup_wd": 0, "dup_inc": 0,
+               "months": [], "written": False}
 
-    new_inc = []
-    wal_meta, inc_meta = {}, {}
-    if wal:
-        ok, bad, n_new, n_dup = WR.collect(wal, commit=commit, base=b)
-        out["dup_wd"] = n_dup
-        out["new_wd"] = n_new
-        for d in ok:
-            ck_tup = (d["賣家帳號"], d["開始日期"], d["結束日期"])
-            wal_meta[d["檔名"]] = ck_tup
-            wal_meta[_disp_name(d["檔名"])] = ck_tup
-            out["wallet"].append({
-                "file": _disp_name(d["檔名"]), "acct": d["賣家帳號"],
-                "period": f"{d['開始日期']}~{d['結束日期']}",
-                "ym": d["結算年月KEY"], "batch": d["批次"],
-                "total_exp": d["支出總計"], "rows": d["rows"],
-                "new": d["new"], "dup": d["dup"],
-                "head_new": d.get("head_new", True),
-                "full_month": bool(d.get("整月")),
-                "mix": d.get("混用"),
-                "n_exp": d.get("支出筆數", 0),
-            })
-        out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in bad]
-        # 2026-12-11：整月與分批混用 → 金額重複計算，整理成警告清單
-        seen, mix = set(), []
-        for w in out["wallet"]:
-            m = w.get("mix")
-            if not m:
-                continue
-            k = (m["acct"], m["ym"])
-            if k in seen:
-                continue
-            seen.add(k)
-            mix.append({"acct": m["acct"], "ym": m["ym"],
-                        "full": m["full"], "part": m["part"]})
-        out["mix_warn"] = mix
+        new_inc = []
+        wal_meta, inc_meta = {}, {}
+        if wal:
+            ok, bad, n_new, n_dup = WR.collect(wal, commit=commit, base=b, preparsed=wal_parsed)
+            out["dup_wd"] = n_dup
+            out["new_wd"] = n_new
+            for d in ok:
+                ck_tup = (d["賣家帳號"], d["開始日期"], d["結束日期"])
+                wal_meta[d["檔名"]] = ck_tup
+                wal_meta[_disp_name(d["檔名"])] = ck_tup
+                out["wallet"].append({
+                    "file": _disp_name(d["檔名"]), "acct": d["賣家帳號"],
+                    "period": f"{d['開始日期']}~{d['結束日期']}",
+                    "ym": d["結算年月KEY"], "batch": d["批次"],
+                    "total_exp": d["支出總計"], "rows": d["rows"],
+                    "new": d["new"], "dup": d["dup"],
+                    "head_new": d.get("head_new", True),
+                    "full_month": bool(d.get("整月")),
+                    "mix": d.get("混用"),
+                    "n_exp": d.get("支出筆數", 0),
+                })
+            out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in bad]
+            seen, mix = set(), []
+            for w in out["wallet"]:
+                m = w.get("mix")
+                if not m:
+                    continue
+                k = (m["acct"], m["ym"])
+                if k in seen:
+                    continue
+                seen.add(k)
+                mix.append({"acct": m["acct"], "ym": m["ym"],
+                            "full": m["full"], "part": m["part"]})
+            out["mix_warn"] = mix
 
-    if inc:
-        ok, bad, new, dup = II.collect(inc, b, TI)
-        out["dup_inc"] = dup
-        for d in ok:
-            inc_meta[d["_file"]] = (d["賣場帳號"], d["結算年月KEY"])
-            out["income"].append({
-                "file": _disp_name(d["_file"]), "acct": d["賣場帳號"],
-                "ym": d["結算年月KEY"], "start": d["期間起"], "end": d["期間迄"],
-                "indiv": d["營業額總計(個)"], "corp": d["全部入帳金額(公)"],
-                "cost": d["總花費"], "dup": bool(d.get("_dup")),
-                "new": 0 if d.get("_dup") else 1,
-            })
-            if not d.get("_dup"):
-                new_inc.append(d["_row"])
-        out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in bad]
-        if commit and new_inc:
-            V.batch_create(b, t_incsum, new_inc)
+        if inc:
+            ok, bad, new, dup = II.collect(inc, b, TI, preparsed=inc_sum_parsed)
+            out["dup_inc"] = dup
+            for d in ok:
+                inc_meta[d["_file"]] = (d["賣場帳號"], d["結算年月KEY"])
+                out["income"].append({
+                    "file": _disp_name(d["_file"]), "acct": d["賣場帳號"],
+                    "ym": d["結算年月KEY"], "start": d["期間起"], "end": d["期間迄"],
+                    "indiv": d["營業額總計(個)"], "corp": d["全部入帳金額(公)"],
+                    "cost": d["總花費"], "dup": bool(d.get("_dup")),
+                    "new": 0 if d.get("_dup") else 1,
+                })
+                if not d.get("_dup"):
+                    new_inc.append(d["_row"])
+            out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in bad]
+            if commit and new_inc:
+                V.batch_create(b, t_incsum, new_inc)
 
-    # Income / Service Fee / Adjustment(+Detail)
-    TIS = {"Summary": t_incsum, "Income": t_income, "Service Fee Details": t_fee,
-           "Adjustment": t_adj, "Adjustment Detail": t_adjd}
-    if inc:
-        is_ok, is_bad, is_st = IS.collect(inc, b, TIS, commit=commit)
-        out["sheets"] = is_st
-        out["sheet_rows"] = [{"acct": x["acct"], "start": x["start"],
-                              "inc": len(x["income"]), "inc_new": x["_inc_new"],
-                              "inc_dup": x["_inc_dup"],
-                              "fee": len(x["fee"]), "fee_new": x["_fee_new"],
-                              "fee_dup": x["_fee_dup"],
-                              "det": len(x["adj_rows"]), "det_new": x["_det_new"],
-                              "det_dup": x["_det_dup"],
-                              "adj_total": x["adj_total"]} for x in is_ok]
-        out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in is_bad]
+        # Income / Service Fee / Adjustment(+Detail)（複用單程解析結果，不再重複開檔）
+        TIS = {"Summary": t_incsum, "Income": t_income, "Service Fee Details": t_fee,
+               "Adjustment": t_adj, "Adjustment Detail": t_adjd}
+        if inc:
+            is_ok, is_bad, is_st = IS.collect(inc, b, TIS, commit=commit, preparsed=inc_sh_parsed)
+            out["sheets"] = is_st
+            out["sheet_rows"] = [{"acct": x["acct"], "start": x["start"],
+                                  "inc": len(x["income"]), "inc_new": x["_inc_new"],
+                                  "inc_dup": x["_inc_dup"],
+                                  "fee": len(x["fee"]), "fee_new": x["_fee_new"],
+                                  "fee_dup": x["_fee_dup"],
+                                  "det": len(x["adj_rows"]), "det_new": x["_det_new"],
+                                  "det_dup": x["_det_dup"],
+                                  "adj_total": x["adj_total"]} for x in is_ok]
+            out["bad"] += [{"file": _disp_name(f), "err": e} for f, e in is_bad]
 
-    out["new_inc"] = len(new_inc)
-    out["months"] = sorted({d["ym"] for d in out["wallet"] if d["ym"]} |
-                           {d.get("ym") for d in out["income"] if d.get("ym")})
+        out["new_inc"] = len(new_inc)
+        out["months"] = sorted({d["ym"] for d in out["wallet"] if d["ym"]} |
+                               {d.get("ym") for d in out["income"] if d.get("ym")})
 
-    if not commit:
+        if not commit:
+            return out
+
+        att = out.setdefault("att", {"ok": 0, "skip": 0, "fail": []})
+        att_root = os.path.join(HERE, "_v3")
+        os.makedirs(att_root, exist_ok=True)
+
+        def _attach(table_id, rec, path, label):
+            """以原始檔名上傳附件（落地檔可能帶 __N 尾碼，用獨立暫存子目錄避免併發撞檔）。"""
+            disp = _disp_name(path)
+            src = path
+            tmp_dir = None
+            try:
+                if os.path.basename(path) != disp:
+                    tmp_dir = tempfile.mkdtemp(prefix="att_", dir=att_root)
+                    src = os.path.join(tmp_dir, disp)
+                    shutil.copyfile(path, src)
+                ok, info = attach_file(table_id, rec["record_id"], "來源檔案", src)
+            finally:
+                if tmp_dir and os.path.isdir(tmp_dir):
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            if ok:
+                att["ok"] += 1
+            else:
+                att["fail"].append({"file": disp, "err": str(info)[:160]})
+
+        try:
+            if inc:
+                inc_accts = list(dict.fromkeys(m[0] for m in inc_meta.values() if m and m[0]))
+                reps = {(V.s(r.get("賣場帳號")), V.s(r.get("結算年月KEY"))): r
+                        for r in DB.find_income_summaries_by_accts(b, inc_accts)}
+                for p in inc:
+                    meta = inc_meta.get(os.path.basename(p))
+                    if meta is None:
+                        att["fail"].append({"file": _disp_name(p), "err": "缺少進帳報表識別資訊"})
+                        continue
+                    r = reps.get(meta)
+                    if not r:
+                        att["fail"].append({"file": _disp_name(p),
+                                            "err": f"找不到進帳表頭：{meta[0]}／{meta[1]}"})
+                        continue
+                    if r.get("來源檔案"):
+                        att["skip"] += 1
+                        continue
+                    _attach(t_incsum, r, p, "進帳")
+
+            if wal:
+                wal_accts = list(dict.fromkeys(m[0] for m in wal_meta.values() if m and m[0]))
+                trs = {}
+                for r in DB.find_wallet_reports_by_accts(b, wal_accts):
+                    k = WR.content_key(V.s(r.get("賣家帳號")),
+                                       r.get("開始日期"), r.get("結束日期"))
+                    if k[0] and k[1]:
+                        trs.setdefault(k, r)
+                for p in wal:
+                    meta = wal_meta.get(os.path.basename(p))
+                    if meta is None:
+                        att["fail"].append({"file": _disp_name(p), "err": "缺少錢包報表識別資訊"})
+                        continue
+                    ck = WR.content_key(meta[0], meta[1], meta[2])
+                    r = trs.get(ck)
+                    if not r:
+                        att["fail"].append({
+                            "file": _disp_name(p),
+                            "err": f"找不到錢包表頭：{meta[0]}／{meta[1]}~{meta[2]}"})
+                        continue
+                    if r.get("來源檔案"):
+                        att["skip"] += 1
+                        continue
+                    _attach(t_tr, r, p, "錢包")
+        except DB.MultipleLedgersError:
+            raise
+        except Exception as e:
+            out.setdefault("att_err", []).append(str(e)[:160])
+
+        out["months"] = sorted(set(out["months"]) |
+                               {x.get("結算年月KEY") for x in new_inc if x.get("結算年月KEY")})
+        out["written"] = True
+        # 清全部快取：清單（inclist/wltlist）與明細（income:<rid>/wallet:<rid>）都要失效
+        _cache_clear()
+        # 2026-12-11：附件有失敗就保留 uploads，使用者可在同一頁重試；
+        # 全部成功（或只是已存在）才清掉，避免本機堆積。
+        if out.get("written") and not att["fail"] and not out.get("att_err"):
+            _cleanup_uploads(paths)
+        else:
+            out["kept_uploads"] = [_disp_name(p) for p in paths]
         return out
 
-    # 來源檔案存成本機附件（給「預覽」用）；已附則跳過
-    # 2026-12-11 修：原本這段有四個問題 —
-    #   ① 比對不到表頭時靜默 continue，使用者只看到「新增 0」不知道原因
-    #   ② attach_file 失敗的訊息被丟掉
-    #   ③ 落地檔名帶 __N 尾碼，附件名變成「錢包報表__1.xlsx」而不是原檔名
-    #   ④ 附件失敗仍無條件清掉 uploads，使用者無法重試
-    att = out.setdefault("att", {"ok": 0, "skip": 0, "fail": []})
-    att_root = os.path.join(HERE, "_v3")
-    os.makedirs(att_root, exist_ok=True)
-
-    def _attach(table_id, rec, path, label):
-        """以原始檔名上傳附件（落地檔可能帶 __N 尾碼，用獨立暫存子目錄避免併發撞檔）。"""
-        disp = _disp_name(path)
-        src = path
-        tmp_dir = None
-        try:
-            if os.path.basename(path) != disp:
-                tmp_dir = tempfile.mkdtemp(prefix="att_", dir=att_root)
-                src = os.path.join(tmp_dir, disp)
-                shutil.copyfile(path, src)
-            ok, info = attach_file(table_id, rec["record_id"], "來源檔案", src)
-        finally:
-            if tmp_dir and os.path.isdir(tmp_dir):
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-        if ok:
-            att["ok"] += 1
-        else:
-            att["fail"].append({"file": disp, "err": str(info)[:160]})
-
-    try:
-        if inc:
-            # 用 結算年月KEY 直接比對，不由期間起推導：
-            # Summary 期間起是 03/01，但明細是 02/28，推導會得到不同月份。
-            reps = {(V.s(r.get("賣場帳號")), V.s(r.get("結算年月KEY"))): r
-                    for r in V.all_records(b, t_incsum)}
-            for p in inc:
-                meta = inc_meta.get(os.path.basename(p))
-                if meta is None:
-                    d, err = II.parse(p)
-                    if err:
-                        att["fail"].append({"file": _disp_name(p), "err": f"解析失敗：{err}"})
-                        continue
-                    meta = (d["賣場帳號"], d["結算年月KEY"])
-                r = reps.get(meta)
-                if not r:
-                    att["fail"].append({"file": _disp_name(p),
-                                        "err": f"找不到進帳表頭：{meta[0]}／{meta[1]}"})
-                    continue
-                if r.get("來源檔案"):
-                    att["skip"] += 1
-                    continue
-                _attach(t_incsum, r, p, "進帳")
-
-        if wal:
-            # 2026-12-10：改用內容比對（帳號＋開始＋結束）。原本用「帳號_開始日期」
-            # 是改名前的舊識別號格式，永遠查不到 → 錢包原件從來沒成功歸檔過。
-            trs = {}
-            for r in V.all_records(b, t_tr):
-                k = WR.content_key(V.s(r.get("賣家帳號")),
-                                   r.get("開始日期"), r.get("結束日期"))
-                if k[0] and k[1]:
-                    trs.setdefault(k, r)
-            for p in wal:
-                meta = wal_meta.get(os.path.basename(p))
-                if meta is None:
-                    d, err = WR.parse(p)
-                    if err:
-                        att["fail"].append({"file": _disp_name(p), "err": f"解析失敗：{err}"})
-                        continue
-                    meta = (d["賣家帳號"], d["開始日期"], d["結束日期"])
-                ck = WR.content_key(meta[0], meta[1], meta[2])
-                r = trs.get(ck)
-                if not r:
-                    att["fail"].append({
-                        "file": _disp_name(p),
-                        "err": f"找不到錢包表頭：{meta[0]}／{meta[1]}~{meta[2]}"})
-                    continue
-                if r.get("來源檔案"):
-                    att["skip"] += 1
-                    continue
-                _attach(t_tr, r, p, "錢包")
-    except DB.MultipleLedgersError:
-        raise
-    except Exception as e:
-        out.setdefault("att_err", []).append(str(e)[:160])
-
-    out["months"] = sorted(set(out["months"]) |
-                           {x.get("結算年月KEY") for x in new_inc if x.get("結算年月KEY")})
-    out["written"] = True
-    # 清全部快取：清單（inclist/wltlist）與明細（income:<rid>/wallet:<rid>）都要失效
-    _cache_clear()
-    # 2026-12-11：附件有失敗就保留 uploads，使用者可在同一頁重試；
-    # 全部成功（或只是已存在）才清掉，避免本機堆積。
-    if out.get("written") and not att["fail"] and not out.get("att_err"):
-        _cleanup_uploads(paths)
-    else:
-        out["kept_uploads"] = [_disp_name(p) for p in paths]
-    return out
 
 
+    finally:
+        if lock_ctx is not None:
+            lock_ctx.__exit__(None, None, None)
 
 # ---------- 稅單寫入與驗證 ----------
 _tax_lock = threading.Lock()
@@ -1386,6 +1439,16 @@ def tax_create_record(filename, pdf_path=None):
         return _tax_create_locked(filename, pdf_path)
 
 
+def _tax_lookup_number(base, tax_no):
+    """依索引 (ledger_code, tax_no) 查詢單一稅單號碼，消除每檔重讀全表 O(N²) 瓶頸。"""
+    hits = DB.find_tax_by_numbers(base, [tax_no]).get(tax_no) or []
+    if not hits:
+        return False, None
+    if len(hits) > 1:
+        return True, None
+    return True, TR.snapshot(hits[0])
+
+
 def _tax_create_locked(filename, pdf_path=None):
     import tax_parse
 
@@ -1400,95 +1463,94 @@ def _tax_create_locked(filename, pdf_path=None):
     if not re.fullmatch(r"A[A-Z]I[0-9A-Z]{11}", no):
         _cleanup_uploads([pdf_path])
         return {"ok": False, "file": filename, "error": "稅單號碼缺失或格式不符，無法判斷是否重複，未寫入"}
-    existing = _tax_existing_nos()
-    if no in existing and (existing[no] or {}).get("new_upload"):
-        _cache_clear("tax_nos")
-        existing = _tax_existing_nos()
-        if no not in existing:
-            existing[no] = None
-    if no in existing:
-        try:
-            row = existing[no]
-            if not row:
-                return {"ok": False, "file": filename, "error": "稅單號碼重複或原紀錄未確認，未更新"}
-            base = _B()
-            item = TR.compare(base, row, _tax_company_index(base), parsed, filename=filename,
-                              personal_companies=TR.personal_company_index(base))
-            if item.get("error"):
-                return {"ok": False, "file": filename, "error": item["error"] + "，未更新"}
-            if item.get("ticket"):
-                return {"ok": True, "file": filename, "skipped": True,
-                        "reason": "有差異，待確認", "review": item}
+    base = _B()
+
+    def _duplicate_result(row):
+        item = TR.compare(base, row, _tax_company_index(base), parsed, filename=filename,
+                          personal_companies=TR.personal_company_index(base))
+        if item.get("error"):
+            return {"ok": False, "file": filename, "error": item["error"] + "，未更新"}
+        if item.get("ticket"):
             return {"ok": True, "file": filename, "skipped": True,
-                    "reason": f"稅單號碼 {no} 已存在，兩欄一致，略過"}
-        finally:
-            _cleanup_uploads([pdf_path])
+                    "reason": "有差異，待確認", "review": item}
+        return {"ok": True, "file": filename, "skipped": True,
+                "reason": f"稅單號碼 {no} 已存在，兩欄一致，略過"}
 
-    # 新稅單沿用建立記錄和附加原件流程。
-    parsed["稅單號碼"] = no
-    fields = {k: v for k, v in parsed.items()
-              if not k.startswith("_") and v is not None}
-    # 2026-12-10 S5：統一識別號 {TYPE}-{主體}-{YYYYMM}
-    # 主欄位名是「報表識別號」（四表統一），不是「稅單識別號」——
-    # 用錯名字會讓整個 batch-create 回 800030201 not_found，整筆寫不進去。
-    if parsed.get("稅單號碼"):
-        _ym = re.sub(r"[^0-9]", "", parsed.get("進口年月") or "")[:6]
-        fields["報表識別號"] = (f"TAX-{parsed['稅單號碼']}-{_ym}" if _ym
-                                else f"TAX-{parsed['稅單號碼']}")
-    # 白名單：只送表上真的存在的欄位。解析端的欄位名若與表不同（改過 schema、
-    # 舊欄位名殘留），先過濾未知欄位以免污染資料。
-    _valid = _tax_valid_fields()
-    _dropped = sorted(k for k in fields if k not in _valid)
-    if _dropped:
-        fields = {k: v for k, v in fields.items() if k in _valid}
+    # 與新批次共用同一把資料庫業務鍵鎖：鎖後才查重、寫入、附加原件，避免新舊入口交錯重帳
+    with DB.business_locks(base, [("tax", no)]):
+        existed, row = _tax_lookup_number(base, no)
+        if existed:
+            try:
+                if not row:
+                    return {"ok": False, "file": filename, "error": "稅單號碼重複或原紀錄未確認，未更新"}
+                return _duplicate_result(row)
+            finally:
+                _cleanup_uploads([pdf_path])
 
-    try:
-        name = _resolve_taxpayer(parsed)
-        if "納稅義務人" not in _valid:
-            raise ValueError("稅單表缺少「納稅義務人」欄位")
-    except ValueError as exc:
-        _cleanup_uploads([pdf_path])
-        return {"ok": False, "file": filename, "error": f"{exc}，未寫入"}
-    parsed["納稅義務人"] = fields["納稅義務人"] = name
-    # 若為自然人遮罩身分證字號（如 F******936），於寫入前嘗試依「01 公司」唯一匹配並還原為完整身分證字號
-    if "*" in V.s(fields.get("統一編號")):
-        unmasked_pid = TR.resolve_personal_id(fields.get("統一編號"), name, TR.personal_company_index(_B()))
-        if unmasked_pid:
-            parsed["統一編號"] = fields["統一編號"] = unmasked_pid
-    t_tax = _T("T_TAX")
-    try:
-        rids = DB.batch_create(_B(), t_tax, [fields])
-    except DB.MultipleLedgersError:
-        _cleanup_uploads([pdf_path])
-        raise
-    except Exception as e:
-        _cleanup_uploads([pdf_path])
-        return {"ok": False, "file": filename, "error": f"寫入失敗：{str(e)[:200]}"}
-    existing[no] = None
-    attached, aerr = False, None
-    if pdf_path and rids:
-        attached, info = attach_file(t_tax, rids[0], "稅單PDF", pdf_path)
-        if not attached:
-            aerr = info
-    if rids:
-        existing[no] = TR.snapshot(dict(fields, record_id=rids[0]))
-        existing[no]["new_upload"] = True
-    ok, errs = (True, [])
-    if parsed is not None:
+        # 新稅單沿用建立記錄和附加原件流程。
+        parsed["稅單號碼"] = no
+        fields = {k: v for k, v in parsed.items()
+                  if not k.startswith("_") and v is not None}
+        if parsed.get("稅單號碼"):
+            _ym = re.sub(r"[^0-9]", "", parsed.get("進口年月") or "")[:6]
+            fields["報表識別號"] = (f"TAX-{parsed['稅單號碼']}-{_ym}" if _ym
+                                    else f"TAX-{parsed['稅單號碼']}")
+        _valid = _tax_valid_fields()
+        _dropped = sorted(k for k in fields if k not in _valid)
+        if _dropped:
+            fields = {k: v for k, v in fields.items() if k in _valid}
+
         try:
-            ok, errs = tax_parse.validate(parsed)
+            name = _resolve_taxpayer(parsed)
+            if "納稅義務人" not in _valid:
+                raise ValueError("稅單表缺少「納稅義務人」欄位")
+        except ValueError as exc:
+            _cleanup_uploads([pdf_path])
+            return {"ok": False, "file": filename, "error": f"{exc}，未寫入"}
+        parsed["納稅義務人"] = fields["納稅義務人"] = name
+        if "*" in V.s(fields.get("統一編號")):
+            unmasked_pid = TR.resolve_personal_id(fields.get("統一編號"), name, TR.personal_company_index(base))
+            if unmasked_pid:
+                parsed["統一編號"] = fields["統一編號"] = unmasked_pid
+        t_tax = _T("T_TAX")
+        try:
+            rids = DB.batch_create(base, t_tax, [fields])
+        except DB.MultipleLedgersError:
+            _cleanup_uploads([pdf_path])
+            raise
         except Exception as e:
-            ok, errs = False, [f"驗證失敗：{str(e)[:120]}"]
-    if not pdf_path or attached:
-        _cleanup_uploads([pdf_path])
-    return {"ok": True, "file": filename,
-            "record_ids": rids,
-            "parsed": parsed, "check_ok": ok, "check_errs": errs,
-            "attached": attached, "attach_err": aerr,
-            "engine": engine}
+            _cleanup_uploads([pdf_path])
+            if getattr(e, "sqlstate", None) == "23505":
+                # 舊庫已有重複鍵／併發競爭：不重複寫入，重查後回正常重複或待核對
+                existed2, row2 = _tax_lookup_number(base, no)
+                if existed2 and row2:
+                    return _duplicate_result(row2)
+                if existed2:
+                    return {"ok": False, "file": filename, "error": "稅單號碼重複或原紀錄未確認，未更新"}
+                return {"ok": False, "file": filename, "error": "稅單號碼重複衝突，未寫入"}
+            return {"ok": False, "file": filename, "error": f"寫入失敗：{str(e)[:200]}"}
+        attached, aerr = False, None
+        if pdf_path and rids:
+            attached, info = attach_file(t_tax, rids[0], "稅單PDF", pdf_path)
+            if not attached:
+                aerr = info
+        ok, errs = (True, [])
+        if parsed is not None:
+            try:
+                ok, errs = tax_parse.validate(parsed)
+            except Exception as e:
+                ok, errs = False, [f"驗證失敗：{str(e)[:120]}"]
+        if not pdf_path or attached:
+            _cleanup_uploads([pdf_path])
+        return {"ok": True, "file": filename,
+                "record_ids": rids,
+                "parsed": parsed, "check_ok": ok, "check_errs": errs,
+                "attached": attached, "attach_err": aerr,
+                "engine": engine}
 
 
 # ---------- 工作台原生資料夾選擇（僅接受本機工作台發起的選取） ----------
+_UPLOAD_BODY_ADMISSION = threading.BoundedSemaphore(max(1, min(8, int(os.environ.get('SHOPEE_UPLOAD_CONCURRENCY', '4') or 4))))
 _picker_lock = threading.Lock()
 _folder_lock = threading.Lock()
 _folder_files = OrderedDict()
@@ -1517,58 +1579,12 @@ finally:
 
 
 def _folder_listing(folder):
-    import secrets
-    import stat
-    root = os.path.realpath(folder)
-    base = os.path.basename(root) or "報表"
-    entries, selected = [], {}
-    expires = time.monotonic() + _FOLDER_TTL
-    # 僅阻擋真正的符號連結與掛載點，避免誤殺 OneDrive / NAS 隨選檔案的雲端佔位重解析點。
-    link_tags = {
-        getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
-        getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
-    }
-
-    def visit(parent, prefix):
-        try:
-            with os.scandir(parent) as stream:
-                children = sorted(stream, key=lambda entry: entry.name.casefold())
-        except OSError:
-            entries.append({"unreadable": prefix})
-            return
-        for child in children:
-            relative = prefix + "/" + child.name
-            try:
-                meta = child.stat(follow_symlinks=False)
-                if child.is_symlink() or getattr(meta, "st_reparse_tag", 0) in link_tags:
-                    entries.append({"unreadable": relative})
-                    continue
-                if stat.S_ISDIR(meta.st_mode):
-                    visit(child.path, relative)
-                    continue
-                if not stat.S_ISREG(meta.st_mode):
-                    continue
-                item = {"name": child.name, "webkitRelativePath": relative,
-                        "size": meta.st_size, "lastModified": meta.st_mtime_ns // 1000000}
-                if (child.name.lower().endswith((".pdf", ".xlsx", ".xls"))
-                        and _valid_upload_name(child.name) and 0 < meta.st_size <= MAX_UPLOAD):
-                    key = secrets.token_urlsafe(24)
-                    selected[key] = (expires, child.path, meta.st_size, meta.st_mtime_ns)
-                    item["folderKey"] = key
-                entries.append(item)
-            except OSError:
-                entries.append({"unreadable": relative})
-
-    visit(root, base)
-    with _folder_lock:
-        now = time.monotonic()
-        for key in [k for k, row in _folder_files.items() if row[0] <= now]:
-            del _folder_files[key]
-        for key, row in selected.items():
-            _folder_files[key] = row
-        while len(_folder_files) > _FOLDER_MAX_FILES:
-            _folder_files.popitem(last=False)
-    return {"ok": True, "files": entries}
+    """以分段會話掃描本機資料夾（無 50,000 鍵上限，段末才發當段授權鍵，防止整批鍵過期）。"""
+    info = UB.FOLDER_SESSIONS.create_session(folder)
+    seg = UB.FOLDER_SESSIONS.get_segment(info["session_id"], offset=0, limit=UB.UPLOAD_DEFAULT_SEGMENT_SIZE)
+    info["preview_items"] = seg["items"]
+    info["has_more"] = seg["has_more"]
+    return info
 
 
 def _upload_bytes(body):
@@ -2013,11 +2029,83 @@ class H(BaseHTTPRequestHandler):
                     tax_id=qs.get("tax_id", [""])[0],
                     date_from=qs.get("from", [""])[0],
                     date_to=qs.get("to", [""])[0]))
+            elif p == "/api/upload-folder/segment":
+                qs = parse_qs(u.query)
+                sid = qs.get("session_id", [""])[0]
+                try:
+                    self._send(UB.FOLDER_SESSIONS.get_segment(
+                        sid,
+                        offset=_qint("offset", 0, 0, 10_000_000),
+                        limit=_qint("limit", UB.UPLOAD_DEFAULT_SEGMENT_SIZE, 1, UB.UPLOAD_MAX_SEGMENT_SIZE),
+                    ))
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches":
+                qs = parse_qs(u.query)
+                self._send(DB.list_upload_batches(
+                    _B(),
+                    limit=_qint("limit", 20, 1, 200),
+                    offset=_qint("offset", 0, 0, 10_000_000),
+                    status=qs.get("status", [""])[0],
+                    q=qs.get("q", [""])[0],
+                    current_run_id=UB.SERVER_RUN_ID,
+                ))
+            elif p == "/api/upload-batches/detail":
+                qs = parse_qs(u.query)
+                bid = qs.get("batch_id", [""])[0]
+                try:
+                    self._send(DB.get_upload_batch_detail(
+                        _B(),
+                        bid,
+                        limit=_qint("limit", 50, 1, 500),
+                        offset=_qint("offset", 0, 0, 10_000_000),
+                        status=qs.get("status", [""])[0],
+                        q=qs.get("q", [""])[0],
+                        current_run_id=UB.SERVER_RUN_ID,
+                    ))
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches/export-failed":
+                qs = parse_qs(u.query)
+                bid = qs.get("batch_id", [""])[0]
+                exp_path = None
+                try:
+                    exp_path, fname, _cnt = UB.export_failed_items_xlsx(_B(), bid)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    self.send_header("Content-Length", str(os.path.getsize(exp_path)))
+                    self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(fname)}")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    with open(exp_path, "rb") as fp:
+                        while True:
+                            chunk = fp.read(65536)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+                finally:
+                    if exp_path:
+                        try:
+                            os.unlink(exp_path)
+                            parent = os.path.dirname(exp_path)
+                            if os.path.basename(parent).startswith("upexp_"):
+                                os.rmdir(parent)
+                        except OSError:
+                            pass
             elif p == "/health":
                 _B()
                 self._send({"ok": True, "service": "workbench-pg-v1", "engine": "postgresql",
                             "version": APP_VERSION, "port": PORT,
-                            "local_desktop": _has_local_desktop()})
+                            "local_desktop": _has_local_desktop(),
+                            "unbuilt_unique_indexes": DB.get_unbuilt_unique_indexes()})
             else:
                 self._send(api_err("not found", "ERR_NOT_FOUND"), 404)
         except DB.MultipleLedgersError as e:
@@ -2047,6 +2135,19 @@ class H(BaseHTTPRequestHandler):
 
 
     def _do_POST(self):
+        p = urlparse(self.path).path
+        if p == "/api/upload-batches/process-item":
+            # 大型上傳請求在讀取 body 前先限流，避免排隊請求同時在記憶體持有原文與位元組
+            if not _UPLOAD_BODY_ADMISSION.acquire(blocking=False):
+                self._send(api_err("伺服器正在處理其他大型上傳，請稍後重試", "ERR_TOO_MANY_UPLOADS"), 429)
+                return
+            try:
+                return self._do_POST_inner()
+            finally:
+                _UPLOAD_BODY_ADMISSION.release()
+        return self._do_POST_inner()
+
+    def _do_POST_inner(self):
         p = urlparse(self.path).path
         req_origin = (self.headers.get("Origin") or "").strip()
         if req_origin and not self._allowed_origin():
@@ -2272,7 +2373,14 @@ class H(BaseHTTPRequestHandler):
                 if not paths:
                     self._send(api_err("找不到已上傳的檔案", "ERR_BAD_REQUEST"), 400)
                     return
-                self._send(xlsx_ingest(paths, commit=True))
+                try:
+                    self._send(xlsx_ingest(paths, commit=True))
+                except Exception as _exc:
+                    if getattr(_exc, "sqlstate", None) == "23505":
+                        self._send({"ok": False, "error": "資料與既有紀錄重複，未重複入帳（請重新整理確認）",
+                                    "duplicate_conflict": True, "code": "ERR_DUPLICATE_KEY"})
+                    else:
+                        raise
 
             elif p == "/api/upload-commit":
                 if not body or not body.get("files"):
@@ -2399,6 +2507,304 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:
                     self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
 
+            elif p == "/api/upload-batches/create":
+                b_in = body or {}
+                ledger = _B()
+                sid = str(b_in.get("session_id") or "").strip()
+                try:
+                    if sid:
+                        batch = UB.register_local_session_to_batch(
+                            ledger,
+                            sid,
+                            segment_size=b_in.get("segment_size") or UB.UPLOAD_DEFAULT_SEGMENT_SIZE,
+                            note=b_in.get("note") or "",
+                        )
+                    else:
+                        batch = DB.create_upload_batch(
+                            ledger,
+                            source_mode=b_in.get("source_mode") or "remote_http",
+                            source_label=b_in.get("source_label") or "",
+                            segment_size=b_in.get("segment_size") or UB.UPLOAD_DEFAULT_SEGMENT_SIZE,
+                            server_run_id=UB.SERVER_RUN_ID,
+                            note=b_in.get("note") or "",
+                            expected_total=int(b_in.get("expected_total") or 0),
+                            manifest_sealed=False,
+                        )
+                    self._send({"ok": True, "batch": batch})
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/register-segment":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                raw_items = b_in.get("items") or []
+                if not bid or not isinstance(raw_items, list):
+                    self._send(api_err("缺少 batch_id 或 items", "ERR_BAD_REQUEST"), 400); return
+                if len(raw_items) > UB.UPLOAD_MAX_SEGMENT_SIZE * 2:
+                    self._send(api_err(f"單段註冊筆數不可超過 {UB.UPLOAD_MAX_SEGMENT_SIZE * 2}", "ERR_BAD_REQUEST"), 400); return
+                norm_items = []
+                seen_invalid_rel = {}
+                for it in raw_items:
+                    if not isinstance(it, dict):
+                        continue
+                    fname_raw = str(it.get("file_name") or it.get("name") or "")
+                    safe_fname = UB._safe_display_name(fname_raw or "未命名檔案")
+                    raw_rel = it.get("relative_path") or it.get("webkitRelativePath") or fname_raw
+                    size_v = max(0, int(it.get("file_size") if it.get("file_size") is not None else (it.get("size") or 0)))
+                    mtime_v = max(0, int(it.get("file_mtime_ms") if it.get("file_mtime_ms") is not None else (it.get("lastModified") or 0)))
+                    try:
+                        rel = UB.normalize_relative_path(raw_rel, fname_raw)
+                        fname = os.path.basename(rel)
+                        if not C._valid_upload_name(fname):
+                            raise ValueError("檔名含不支援字元或格式不符")
+                    except ValueError as ve:
+                        # 逐檔隔離：無效路徑僅記錄安全顯示名與掃描錯誤，不讓整段 400 吃掉其他有效檔
+                        base_rel = UB._safe_display_rel(raw_rel or fname_raw)
+                        rel = base_rel
+                        n = seen_invalid_rel.get(base_rel, 0) + 1
+                        seen_invalid_rel[base_rel] = n
+                        if n > 1:
+                            rel = f"{base_rel} ({n})"
+                        norm_items.append({
+                            "relative_path": rel,
+                            "file_name": safe_fname,
+                            "file_size": size_v,
+                            "file_mtime_ms": mtime_v,
+                            "file_fingerprint": str(it.get("file_fingerprint") or f"{size_v}:{mtime_v}")[:128],
+                            "report_kind": "unknown",
+                            "status": "failed",
+                            "stage": "scanning",
+                            "error_message": f"ERR_SCAN_FAILED｜{safe_fname}｜{UB.sanitize_error_message(ve)}",
+                        })
+                        continue
+                    req_status = str(it.get("status") or "pending")
+                    if req_status == "failed":
+                        reason = UB.sanitize_error_message(it.get("error_message") or "掃描失敗")
+                        norm_items.append({
+                            "relative_path": rel,
+                            "file_name": fname,
+                            "file_size": size_v,
+                            "file_mtime_ms": mtime_v,
+                            "file_fingerprint": str(it.get("file_fingerprint") or f"{size_v}:{mtime_v}")[:128],
+                            "file_sha256": str(it.get("file_sha256") or "")[:80],
+                            "report_kind": str(it.get("report_kind") or UB.detect_report_kind_by_name(fname)),
+                            "status": "failed",
+                            "stage": str(it.get("stage") or "scanning")[:32],
+                            "error_message": f"ERR_SCAN_FAILED｜{fname}｜{reason}",
+                        })
+                    else:
+                        norm_items.append({
+                            "relative_path": rel,
+                            "file_name": fname,
+                            "file_size": size_v,
+                            "file_mtime_ms": mtime_v,
+                            "file_fingerprint": str(it.get("file_fingerprint") or f"{size_v}:{mtime_v}")[:128],
+                            "file_sha256": str(it.get("file_sha256") or "")[:80],
+                            "report_kind": str(it.get("report_kind") or UB.detect_report_kind_by_name(fname)),
+                            "status": "pending",
+                            "stage": "queued",
+                            "error_message": "",
+                        })
+                try:
+                    res = DB.register_upload_batch_items(_B(), bid, norm_items, server_run_id=UB.SERVER_RUN_ID)
+                    self._send({"ok": True, **res})
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/process-item":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                iid = str(b_in.get("item_id") or "").strip()
+                if not (bid and iid):
+                    self._send(api_err("缺少 batch_id 或 item_id", "ERR_BAD_REQUEST"), 400); return
+                raw_b64 = b_in.get("data")
+                if isinstance(body, dict):
+                    body.pop("data", None)
+                try:
+                    res = UB.process_upload_item(
+                        _B(),
+                        bid,
+                        iid,
+                        raw_b64=raw_b64,
+                        lease_id=str(b_in.get("lease_id") or ""),
+                        lease_token=str(b_in.get("lease_token") or ""),
+                        is_retry=bool(b_in.get("is_retry")),
+                        allow_changed=bool(b_in.get("allow_changed")),
+                        confirm_token=str(b_in.get("confirm_token") or ""),
+                        confirm_sha256=str(b_in.get("confirm_sha256") or ""),
+                        confirm_meta={
+                            "file_size": b_in.get("file_size"),
+                            "file_mtime_ms": b_in.get("file_mtime_ms"),
+                            "file_fingerprint": str(b_in.get("file_fingerprint") or ""),
+                        },
+                        rebind_id=str(b_in.get("rebind_id") or ""),
+                    )
+                    self._send(res, 200)
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/process-local-segment":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                sid = str(b_in.get("session_id") or "").strip()
+                if not (bid and sid):
+                    self._send(api_err("缺少 batch_id 或 session_id", "ERR_BAD_REQUEST"), 400); return
+                statuses = b_in.get("statuses") or (["failed", "interrupted", "pending"] if b_in.get("retry_only") else ["pending"])
+                rel_map = b_in.get("rel_map") if isinstance(b_in.get("rel_map"), dict) else None
+                try:
+                    res = UB.process_local_batch_segment(
+                        _B(),
+                        bid,
+                        sid,
+                        segment_size=b_in.get("segment_size") or UB.UPLOAD_DEFAULT_SEGMENT_SIZE,
+                        statuses=tuple(statuses),
+                        is_retry=bool(b_in.get("retry_only")),
+                        max_workers=b_in.get("concurrency") or UB.UPLOAD_MAX_CONCURRENCY,
+                        rel_map=rel_map,
+                        after_seq=int(b_in.get("after_seq") or 0),
+                        rebind_id=str(b_in.get("rebind_id") or ""),
+                        allow_changed=bool(b_in.get("allow_changed")),
+                        confirm_tokens=b_in.get("confirm_tokens") if isinstance(b_in.get("confirm_tokens"), dict) else {},
+                    )
+                    self._send(res)
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/cancel":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                try:
+                    batch = DB.finalize_upload_batch(_B(), bid, mark_cancelled=True)
+                    self._send({"ok": True, "batch": batch})
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/finalize":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                try:
+                    batch = DB.finalize_upload_batch(_B(), bid, mark_cancelled=bool(b_in.get("cancelled")))
+                    self._send({"ok": True, "batch": batch})
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/retry-begin":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                if not bid:
+                    self._send(api_err("缺少 batch_id", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    batch = DB.begin_upload_retry_round(_B(), bid)
+                    self._send({"ok": True, "batch": batch})
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-batches/rebind-open":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                if not bid:
+                    self._send(api_err("缺少 batch_id", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    self._send(UB.create_rebind_browser_session(_B(), bid))
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches/rebind-candidates":
+                b_in = body or {}
+                rid = str(b_in.get("rebind_id") or "").strip()
+                bid = str(b_in.get("batch_id") or "").strip()
+                cands = b_in.get("candidates") or []
+                if not rid or not isinstance(cands, list):
+                    self._send(api_err("缺少 rebind_id 或 candidates", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    self._send(UB.append_rebind_browser_candidates(rid, bid, cands, complete=bool(b_in.get("complete"))))
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches/rebind-match":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                sid = str(b_in.get("session_id") or "").strip()
+                rid = str(b_in.get("rebind_id") or "").strip()
+                if not bid:
+                    self._send(api_err("缺少 batch_id", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    off = int(b_in.get("offset") or 0)
+                    lim = b_in.get("limit")
+                    lim = 200 if lim is None else int(lim)
+                    kw = {}
+                    for src, dst in (
+                        ("changed_offset", "changed_offset"), ("changed_limit", "changed_limit"),
+                        ("unregistered_offset", "unregistered_offset"), ("unregistered_limit", "unregistered_limit"),
+                    ):
+                        if b_in.get(dst) is not None:
+                            kw[src] = int(b_in.get(dst))
+                    if sid:
+                        res = UB.match_rebound_local_session(_B(), bid, sid, offset=off, limit=lim, rebind_id=rid, **kw)
+                    elif rid:
+                        res = UB.match_rebind_browser_session(_B(), bid, rid, offset=off, limit=lim, **kw)
+                    else:
+                        res = UB.match_rebound_candidates(_B(), bid, b_in.get("candidates") or [], offset=off, limit=lim, **kw)
+                    self._send(res)
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches/rebind-confirm":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                rid = str(b_in.get("rebind_id") or "").strip()
+                paths = b_in.get("paths") or []
+                if not (bid and rid and isinstance(paths, list)):
+                    self._send(api_err("缺少 batch_id、rebind_id 或 paths", "ERR_BAD_REQUEST"), 400); return
+                confs = b_in.get("confirmations")
+                if paths and not isinstance(confs, dict):
+                    self._send(api_err("缺少原確認摘要，請重新勾選確認來源核對", "ERR_CONFIRM_REQUIRED"), 400); return
+                try:
+                    self._send(UB.register_rebind_missing(_B(), bid, rid, paths, confirmations=confs))
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+            elif p == "/api/upload-batches/rebind-close":
+                b_in = body or {}
+                rid = str(b_in.get("rebind_id") or "").strip()
+                if not rid:
+                    self._send(api_err("缺少 rebind_id", "ERR_BAD_REQUEST"), 400); return
+                self._send(UB.close_rebind_session(rid))
+            elif p == "/api/upload-batches/seal":
+                b_in = body or {}
+                bid = str(b_in.get("batch_id") or "").strip()
+                if not bid:
+                    self._send(api_err("缺少 batch_id", "ERR_BAD_REQUEST"), 400); return
+                try:
+                    exp = b_in.get("expected_total")
+                    batch = DB.seal_upload_batch_manifest(
+                        _B(), bid, expected_total=(int(exp) if exp is not None else None)
+                    )
+                    self._send({"ok": True, "batch": batch})
+                except LookupError as e:
+                    self._send(api_err(str(e), "ERR_NOT_FOUND"), 404)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/upload-folder/close":
+                b_in = body or {}
+                UB.FOLDER_SESSIONS.close_session(b_in.get("session_id") or "")
+                self._send({"ok": True})
+
             elif p == "/api/backup/run":
                 b = body or {}
                 res = BKP.run_backup(ledger=_B(), operator=b.get("operator") or "管理者")
@@ -2520,6 +2926,12 @@ if __name__ == "__main__":
     except DB.MultipleLedgersError as e:
         print(f"[啟動中止] {e}", file=sys.stderr)
         sys.exit(2)
+    try:
+        recovered_batches = DB.recover_stale_upload_batches(single_ledger, UB.SERVER_RUN_ID)
+        if recovered_batches:
+            print(f"  已將 {recovered_batches} 個上次未完成的批次標記為「已中斷（待恢復重試）」")
+    except Exception as _rec_err:
+        print(f"  [警告] 恢復未完成批次檢查略過：{_rec_err}", file=sys.stderr)
     lan_list = _lan_ips()
     print(f"蝦皮帳務工作台（PostgreSQL 單帳套版 {APP_VERSION}）啟動")
     print(f"  本機網址: http://127.0.0.1:{PORT}")

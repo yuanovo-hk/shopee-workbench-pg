@@ -355,6 +355,16 @@ class TestExpenseSubitemsStandalonePG(unittest.TestCase):
         )
         self.assertTrue(rid_ok)
 
+        # 本測試模擬「既有舊庫已含多帳套」的遷移相容情境：暫時停用單帳套觸發器並清空守衛列，
+        # 驗證應用層仍會即時全庫偵測 MultipleLedgersError 並回滾（正式庫由觸發器直接從源頭阻擋）。
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                for _tbl in ("t_17_expense", "t_02_person", "t_01_company"):
+                    cur.execute(f"ALTER TABLE {_tbl} DISABLE TRIGGER trg_single_ledger_guard")
+                cur.execute("DELETE FROM t_single_ledger_guard")
+            conn.commit()
+        DB.reset_single_ledger_cache()
+
         # ---------- 時序 ①：連線 1 插入未提交 2024 EOLD(202412, 888)；連線 2 UPSERT 等鎖後提交 ----------
         box1 = {}
         with psycopg.connect(self.iso_dsn, autocommit=False, row_factory=dict_row) as c1:
@@ -575,6 +585,13 @@ class TestExpenseSubitemsStandalonePG(unittest.TestCase):
                 self.assertIsNone(DB.get_attachment_path("att_stl_dup", ledger="2024"))
 
                 # 僅在 attachments 表插入第二個 ledger_code='2024'
+                # 模擬既有舊庫已含多帳套：停用觸發器並清除守衛，驗證應用層仍即時偵測
+                with self.pool.connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("ALTER TABLE attachments DISABLE TRIGGER trg_single_ledger_guard")
+                        cur.execute("DELETE FROM t_single_ledger_guard")
+                    conn.commit()
+                DB.reset_single_ledger_cache()
                 with self.pool.connection() as conn:
                     with conn.cursor() as cur:
                         cur.execute(
@@ -609,7 +626,7 @@ class TestExpenseSubitemsStandalonePG(unittest.TestCase):
         with self.pool.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("ALTER TABLE t_wallet_report ADD COLUMN seq BIGSERIAL")
-                cur.execute("ALTER TABLE t_wallet_report DROP COLUMN ledger_code")
+                cur.execute("ALTER TABLE t_wallet_report DROP COLUMN ledger_code CASCADE")
             conn.commit()
         with self.assertRaises(RuntimeError) as cm_lc:
             WR.build()

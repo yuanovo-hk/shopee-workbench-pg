@@ -263,12 +263,14 @@ function go(v){
     if(v==="withdraw")renderWdKpis(wdFiltered());
   }catch(e){console.warn("kpi pre-render",e);}
   // 切到稅單相關頁時自動取最新（15 秒快取內不重讀，不會卡）
+  const refreshingUpload=typeof refreshUploadedReportsForView==="function"&&refreshUploadedReportsForView(v);
   if(v==="overview"){renderOverview();if(!OV_BATCH)loadOverviewBatch(false);loadFundAlerts(false);}
-  if(v==="tax")loadTax();
+  if(v==="upload-history"&&typeof loadUploadHistory==="function")loadUploadHistory(false);
+  if(v==="tax"&&!refreshingUpload)loadTax();
   if(v==="taxstat")loadTaxStat();
-  if(v==="taxquery")loadTax();
-  if(v==="inc")loadIncomeList(false);    // 切頁先走快取（由背景刷新），避免每次重拉全表
-  if(v==="wlt")loadWalletList(false);
+  if(v==="taxquery"&&!refreshingUpload)loadTax();
+  if(v==="inc"&&!refreshingUpload)loadIncomeList(false);    // 切頁先走快取（由背景刷新），避免每次重拉全表
+  if(v==="wlt"&&!refreshingUpload)loadWalletList(false);
   if(v==="batch")loadBatchWithdraw(false);
   if(v==="withdraw")loadWithdrawList(false);
   if(v==="expense")loadExpenses(false);

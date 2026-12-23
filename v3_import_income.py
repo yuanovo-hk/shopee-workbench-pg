@@ -20,6 +20,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import openpyxl
+import pg_db as DB
 import v3_common as V
 import wb_core
 from xlsx_summary import read_meta, read_text_meta, AMOUNT_MAP
@@ -116,30 +117,36 @@ def parse(path):
         wb.close()
 
 
-def collect(paths, B, T):
-    """解析→對映→去重。preview 與 commit 共用，保證兩者結果一致。
+def collect(paths, B, T, preparsed=None):
+    """解析→對映→去重（以索引批次預取取代全表掃描）。preview 與 commit 共用，保證兩者結果一致。"""
+    parsed_list = []
+    ok, bad, new, dup = [], [], [], 0
+    if preparsed is not None:
+        parsed_list = [dict(d) for d in preparsed]
+    else:
+        for p in paths:
+            d, err = parse(p)
+            if err:
+                bad.append((os.path.basename(p), err))
+                continue
+            d["_file"] = os.path.basename(p)
+            parsed_list.append(d)
+    if not parsed_list:
+        return ok, bad, new, dup
 
-    Summary 已改為「明細欄存值 + 總計用公式」，所以：
-      - 去重鍵改用 賣場帳號 + 期間起（報表識別欄已移除）
-      - 只寫 Summary 實際存在的欄位，總計欄（formula）不寫
-    """
-    shops = {V.s(r.get("賣場帳號")): r["record_id"]
-             for r in V.all_records(B, T["05 賣場"])}
+    accts = list(dict.fromkeys(d["賣場帳號"] for d in parsed_list if d.get("賣場帳號")))
+    shops = DB.find_shops_by_accts(B, accts)
     ro = {"formula", "lookup", "auto_number", "created_time", "modified_time"}
     cols = {f["name"] for f in V.field_list(B, T["Summary"])
             if str(f.get("type") or "").lower() not in ro and f.get("type") != 20}
     existing = {(V.s(r.get("賣場帳號")), V.s(r.get("期間起"))[:10].replace("-", "/"))
-                for r in V.all_records(B, T["Summary"])}
+                for r in DB.find_income_summaries_by_accts(B, accts)}
 
-    ok, bad, new, dup = [], [], [], 0
-    for p in paths:
-        d, err = parse(p)
-        if err:
-            bad.append((os.path.basename(p), err)); continue
+    for d in parsed_list:
+        fname = d.get("_file") or ""
         if d["賣場帳號"] not in shops:
-            bad.append((os.path.basename(p),
+            bad.append((fname,
                         f"賣家帳號「{d['賣場帳號']}」在「05 賣場」主檔查無此賣場帳號，請先至「賣場」頁面新增")); continue
-        d["_file"] = os.path.basename(p)
         d["_rid"] = d["報表識別號"]
         if (d["賣場帳號"], d["期間起"]) in existing:
             d["_dup"] = True

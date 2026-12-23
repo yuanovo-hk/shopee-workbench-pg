@@ -458,37 +458,32 @@ def main():
     print(f"失敗 {len(bad)} 份")
 
 
-def collect(paths, commit=False, base=None):
-    """供工作台呼叫：解析一批錢包報表並（可選）寫入兩張表。
+def collect(paths, commit=False, base=None, preparsed=None):
+    """供工作台呼叫：解析一批錢包報表並（可選）寫入兩張表（以索引批次預取取代全表掃描）。
 
     回傳 (ok_list, bad_list, new_count, dup_count)
       ok_list 每筆：{檔名, 賣家帳號, 開始日期, 結束日期, 批次, 支出總計, rows, new, dup}
-
-    2026-12-10 改動：
-      1. 表頭去重鍵由「帳號+年月」改為「帳號+開始日期+結束日期」（內容比對）。
-         同名檔（檔名一樣、期間不同）不再互相覆蓋或被跳過。
-      2. 批次改為自適應：同一帳號同一年月內依開始日期排序，第 N 份就是第 N 批。
-         線上既有表頭的批次若因新增較早的批次而位移，會一併更新。
-      3. 新表頭的識別號格式改為 WLT-{帳號}-{開始日期}，舊資料不動。
     """
     base_tok = base or wb_core.get_base()
     tbl = wb_core.list_base_tables(base_tok)
     rep, det = tbl["Transaction Report"], tbl["Transaction Detail"]
-    shop_tid = tbl["05 賣場"]
-
-    shops = {V.s(r.get("賣場帳號")): r["record_id"] for r in V.all_records(base_tok, shop_tid)}
 
     ok, bad, parsed = [], [], []
-    for p in paths:
-        d, err = parse(p)
-        if err:
-            bad.append((os.path.basename(p), err))
-            continue
-        parsed.append(d)
+    if preparsed is not None:
+        parsed = list(preparsed)
+    else:
+        for p in paths:
+            d, err = parse(p)
+            if err:
+                bad.append((os.path.basename(p), err))
+                continue
+            parsed.append(d)
     if not parsed:
         return ok, bad, 0, 0
 
-    heads = V.all_records(base_tok, rep)
+    accts = list(dict.fromkeys(d["賣家帳號"] for d in parsed if d.get("賣家帳號")))
+    shops = DB.find_shops_by_accts(base_tok, accts)
+    heads = DB.find_wallet_reports_by_accts(base_tok, accts)
     exist_rid, exist_batch, exist_no = {}, {}, set()
     for r in heads:
         ck = content_key(V.s(r.get("賣家帳號")), r.get("開始日期"), r.get("結束日期"))
@@ -499,14 +494,14 @@ def collect(paths, commit=False, base=None):
         if no:
             exist_no.add(no)
 
-    # 批次排名：線上既有表頭 + 這次要匯入的，一起依開始日期排序
+    # 批次排名：線上既有表頭（同帳號） + 這次要匯入的，一起依開始日期排序
     items = [{"賣家帳號": V.s(r.get("賣家帳號")), "開始日期": r.get("開始日期"),
               "結束日期": r.get("結束日期")} for r in heads]
     items += [{"賣家帳號": d["賣家帳號"], "開始日期": d["開始日期"],
                "結束日期": d["結束日期"]} for d in parsed]
     rank = rank_batches(items)
 
-    # 2026-12-11：整月與分批混用 → 金額重複計算，標記起來讓前端警告
+    # 整月與分批混用 → 金額重複計算，標記起來讓前端警告
     conflicts = find_mix_conflicts(items)
     conflict_map = {(c["acct"], c["ym"]): c for c in conflicts}
 
@@ -518,8 +513,14 @@ def collect(paths, commit=False, base=None):
         if want and V.s(r.get("批次")) != want:
             upd_rep[r["record_id"]] = {"批次": want}
 
-    all_dets = V.all_records(base_tok, det)
-    exist_det = {V.s(r.get("交易識別")) for r in all_dets}
+    # 僅依本批出現之交易識別走索引預取，避免掃描全表百萬筆錢包明細
+    all_tx_keys = []
+    for d in parsed:
+        for x in d["rows"]:
+            all_tx_keys.append(
+                f"{d['賣家帳號']}_{x['交易日期'].replace('/', '').replace(':', '').replace(' ', '')}_{int(x['金額'] or 0)}"
+            )
+    exist_det = DB.find_wallet_details_by_txids(base_tok, all_tx_keys)
     seen_ck = set(exist_rid.keys())
 
     new_rep, new_det, rid_map = [], [], {}
@@ -569,7 +570,7 @@ def collect(paths, commit=False, base=None):
                    "結算年月KEY": d["結算年月KEY"]}
             if d["賣家帳號"] in shops:
                 row["關聯：賣場"] = [shops[d["賣家帳號"]]]
-            new_rep.append(row)
+            new_rep.append((ck, row))
         elif ck in exist_rid:
             rid_map[ck] = exist_rid[ck]
 
@@ -578,13 +579,16 @@ def collect(paths, commit=False, base=None):
     if not commit:
         return ok, bad, len(new_det), sum(x["dup"] for x in ok)
 
+    rid_by_ck = dict(exist_rid)
     if new_rep:
-        V.batch_create(base_tok, rep, new_rep)
+        created_ids = V.batch_create(base_tok, rep, [row for _, row in new_rep])
+        for (ck, _), rid in zip(new_rep, created_ids):
+            rid_by_ck[ck] = rid
     if upd_rep:
         V.batch_update(base_tok, rep, upd_rep)
-        # 同步更新已存在明細列的「批次」，避免表頭與既有明細不同步
+        # 僅依受位移影響的表頭走索引讀取對應明細，不掃全表
         upd_det = {}
-        for r in all_dets:
+        for r in DB.find_wallet_details_by_report_rids(base_tok, list(upd_rep.keys())):
             link = r.get("關聯：Transaction Report")
             lids = [x.get("id") if isinstance(x, dict) else x
                     for x in (link if isinstance(link, list) else [])]
@@ -596,11 +600,7 @@ def collect(paths, commit=False, base=None):
                     break
         if upd_det:
             V.batch_update(base_tok, det, upd_det)
-    rid_by_ck = {}
-    for r in V.all_records(base_tok, rep):
-        ck = content_key(V.s(r.get("賣家帳號")), r.get("開始日期"), r.get("結束日期"))
-        if ck[0] and ck[1]:
-            rid_by_ck.setdefault(ck, r["record_id"])
+
     rows = []
     for ck, row in new_det:
         rid = rid_by_ck.get(ck)

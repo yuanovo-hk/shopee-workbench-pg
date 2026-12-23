@@ -28,6 +28,10 @@
     <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 11V3M5 6l3-3 3 3M2.5 11v2.5h11V11"/></svg>
     <span class="nav-t">上傳報表</span>
   </button>
+  <button class="nav" data-view="upload-history" data-group="資料匯入" title="上傳歷史">
+    <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+    <span class="nav-t">上傳歷史</span>
+  </button>
 
   <div class="nav-label">海關進口快遞貨物稅費繳納證明</div>
   <button class="nav" data-view="tax" data-group="海關稅費證明" title="稅單明細">
@@ -337,7 +341,11 @@
     <div class="card" id="upPreview" style="display:none">
       <div class="card-h"><h2>處理與寫入進度</h2>
         <span class="sub" id="upPrevSub">—</span>
-        <button class="btn pri" id="upTaxReview" hidden>查看差異</button></div>
+        <div class="sp" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button class="btn sm" id="btnCancelUpload" hidden>中斷上傳</button>
+          <button class="btn sm" id="btnGoUploadHistory" hidden>查看上傳歷史 →</button>
+          <button class="btn pri" id="upTaxReview" hidden>查看差異</button>
+        </div></div>
       <div style="padding:14px 16px">
         <div class="up-prog" id="upProg">
           <div class="up-prog-top"><span id="upProgTxt">準備處理…</span><span id="upProgPct">0%</span></div>
@@ -372,7 +380,166 @@
 
     <div class="hint">由本機服務解析檔案並寫入 PostgreSQL，同時將原件歸檔至本機檔案庫。
       四類報表皆為單一步驟：上傳即解析並逐欄位驗證，通過後寫入並自動刷新畫面；
-      寫入後再由勾稽公式複核，未通過者標記「待確認」。</div>
+      寫入後再由勾稽公式複核，未通過者標記「待確認」。每次上傳均持久記錄於「上傳歷史」，支援十萬檔分段處理、中斷恢復與僅重試失敗檔案。</div>
+  </section>
+
+  <!-- ============ 上傳歷史 ============ -->
+  <section class="view" id="v-upload-history">
+    <div class="top">
+      <div>
+        <h1>上傳歷史</h1>
+        <p>持久保存於 PostgreSQL 之每次批次上傳與逐檔明細，支援分頁查詢、匯出失敗清單 Excel、中斷恢復與僅重試失敗檔案。</p>
+      </div>
+      <div class="sp">
+        <button type="button" class="btn" id="uhRefreshBtn">重新整理</button>
+        <button type="button" class="btn pri" data-go="upload">＋ 上傳報表</button>
+      </div>
+    </div>
+
+    <div class="kpis kbx" id="uhKpis"></div>
+
+    <div class="card" id="uhListCard">
+      <div class="card-h">
+        <h2>批次紀錄</h2>
+        <span class="sub" id="uhListSub">載入中…</span>
+      </div>
+      <div class="filters uh-bar">
+        <input id="uhListQ" type="search" placeholder="搜尋批次 ID 或來源資料夾名稱…">
+        <select id="uhListStatus" aria-label="依批次狀態篩選">
+          <option value="">全部狀態</option>
+          <option value="has_issues">含失敗／中斷／待重試</option>
+          <option value="running">執行中</option>
+          <option value="completed">全部完成</option>
+          <option value="completed_with_warnings">含待核對項目</option>
+          <option value="partial_failed">部分失敗</option>
+          <option value="failed">全部失敗</option>
+          <option value="interrupted">已中斷</option>
+          <option value="cancelled">已取消</option>
+        </select>
+        <button type="button" class="reset" id="uhListReset">清除篩選</button>
+        <span class="found" id="uhListFound"></span>
+      </div>
+      <div class="tw">
+        <table class="tight">
+          <thead>
+            <tr>
+              <th>批次編號</th>
+              <th>來源模式與名稱</th>
+              <th>批次狀態</th>
+              <th class="num">總檔數</th>
+              <th class="num">成功</th>
+              <th class="num">重複</th>
+              <th class="num">失敗</th>
+              <th class="num">未完成／中斷</th>
+              <th>建立時間</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="tbUhList"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="emUhList" style="display:none">尚無符合條件的上傳歷史批次</div>
+      <div class="filters" id="uhListPager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="uhListPrev">← 上一頁</button>
+        <span class="found" id="uhListPage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="uhListNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="uhListSize">
+          <option value="20">20 筆</option>
+          <option value="50">50 筆</option>
+          <option value="100">100 筆</option>
+        </select>
+        <span class="found" id="uhListRange"></span>
+      </div>
+    </div>
+
+    <div class="card" id="uhDetailCard" style="display:none">
+      <div class="card-h">
+        <div>
+          <h2 id="uhDetailTitle">批次詳情</h2>
+          <span class="sub" id="uhDetailSub">—</span>
+        </div>
+        <div class="sp uh-detail-acts">
+          <button type="button" class="btn sm" id="uhExportFailedBtn" hidden>⬇ 匯出失敗清單 (.xlsx)</button>
+          <button type="button" class="btn pri sm" id="uhRetryOpenBtn" hidden>↻ 恢復／僅重試失敗</button>
+          <button type="button" class="btn sm" id="uhResettleBtn" hidden>↻ 重新查詢／結算</button>
+          <button type="button" class="btn sm" id="uhCloseDetailBtn">關閉詳情</button>
+        </div>
+      </div>
+
+      <div id="uhDetailBanner" class="uh-banner"></div>
+
+      <!-- 來源失效重新選取與核對重試面板 -->
+      <div id="uhRebindBox" class="uh-rebind" style="display:none">
+        <div class="uh-rebind-h">
+          <b>重新選取來源資料夾或檔案進行核對（僅重試失敗／未完成項目，已入帳自動略過）</b>
+          <button type="button" class="btn sm" id="uhRebindClose">收合</button>
+        </div>
+        <div class="uh-rebind-tip">若頁面重整、服務重啟或電腦重啟導致原始檔案存取權失效，請重新選取原資料夾或檔案；系統會依相對路徑與檔案特徵核對，僅重試待補項目並防重複入帳。</div>
+        <div class="uh-rebind-drop" id="uhRebindDrop">
+          <span>拖放原資料夾／檔案到此處，或選擇：</span>
+          <button type="button" class="btn sm" id="uhRebindPickLocal">選擇資料夾核對</button>
+          <button type="button" class="btn sm" id="uhRebindPickFiles">選擇檔案核對</button>
+          <input type="file" id="uhRebindFolderInput" webkitdirectory directory multiple style="display:none">
+          <input type="file" id="uhRebindFileInput" multiple accept=".pdf,.xlsx,.xls" style="display:none">
+        </div>
+        <div id="uhRebindResult" class="uh-rebind-res" style="display:none"></div>
+        <div class="uh-rebind-acts" id="uhRebindActs" style="display:none">
+          <button type="button" class="btn pri sm" id="uhRebindStartBtn" disabled>開始僅重試已匹配檔案</button>
+          <button type="button" class="btn sm" id="uhRebindCancelBtn" hidden>中斷重試</button>
+          <span class="sub" id="uhRebindProgTxt"></span>
+        </div>
+      </div>
+
+      <div class="filters uh-bar">
+        <input id="uhItemQ" type="search" placeholder="搜尋相對路徑／檔名／錯誤原因／入帳單號…">
+        <select id="uhItemStatus" aria-label="依檔案狀態篩選">
+          <option value="">全部檔案狀態</option>
+          <option value="retryable">全部待重試（失敗＋中斷＋待處理）</option>
+          <option value="has_error_history">曾有錯誤或待核對（含重試成功）</option>
+          <option value="failed">失敗</option>
+          <option value="interrupted">已中斷</option>
+          <option value="pending">待處理</option>
+          <option value="running">處理中</option>
+          <option value="success">成功</option>
+          <option value="duplicate">重複略過</option>
+          <option value="needs_review">待核對</option>
+        </select>
+        <button type="button" class="reset" id="uhItemReset">清除篩選</button>
+        <span class="found" id="uhItemFound"></span>
+      </div>
+
+      <div class="tw">
+        <table class="tight">
+          <thead>
+            <tr>
+              <th>相對路徑與檔名</th>
+              <th>報表類型</th>
+              <th>階段</th>
+              <th>狀態</th>
+              <th>入帳關聯</th>
+              <th>錯誤原因（已脫敏）</th>
+              <th class="num">重試次數</th>
+              <th>完成時間</th>
+            </tr>
+          </thead>
+          <tbody id="tbUhItems"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="emUhItems" style="display:none">沒有符合條件的檔案明細</div>
+      <div class="filters" id="uhItemPager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="uhItemPrev">← 上一頁</button>
+        <span class="found" id="uhItemPage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="uhItemNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="uhItemSize">
+          <option value="20">20 筆</option>
+          <option value="50" selected>50 筆</option>
+          <option value="100">100 筆</option>
+        </select>
+        <span class="found" id="uhItemRange"></span>
+      </div>
+    </div>
   </section>
 
   <!-- ============ 稅單明細 ============ -->
@@ -1630,6 +1797,7 @@
 <script src="/static/js/pages/batch.js"></script>
 <script src="/static/js/pages/income_wallet.js"></script>
 <script src="/static/js/pages/upload.js"></script>
+<script src="/static/js/pages/upload_history.js"></script>
 <script src="/static/js/pages/tax.js"></script>
 <script src="/static/js/pages/withdraw.js"></script>
 <script src="/static/js/pages/expense.js"></script>
