@@ -12,6 +12,7 @@ import math
 import os
 import re
 import secrets
+import select
 import shutil
 import threading
 import time
@@ -206,6 +207,11 @@ _SCHEMA_READY = False
 _SERVER_RUN_LOCK_GUARD = threading.Lock()
 _SERVER_RUN_LOCK_CONN = None
 _SERVER_RUN_LOCK_KEY: tuple[str, str] | None = None
+_SERVER_RUN_LOCK_META: tuple[str, str] | None = None
+_SERVER_RUN_LOCK_LAST_PROBE_TS: float = 0.0
+_SERVER_RUN_LOCK_LAST_HEAL_TS: float = 0.0
+_SERVER_RUN_LOCK_PROBE_INTERVAL_SEC: float = 15.0
+_SERVER_RUN_LOCK_HEAL_INTERVAL_SEC: float = 5.0
 
 
 def load_config():
@@ -247,25 +253,51 @@ def _server_run_lock_key(ledger: str, run_id: str) -> tuple[str, str]:
     return (f"server_run:{str(ledger or '').strip()}", str(run_id or "").strip())
 
 
+def _is_conn_socket_readable(conn) -> bool:
+    """非阻塞檢查閒置長連線 socket 是否有未讀事件（如 PG 主動送出 FATAL 57P01 或 EOF）。"""
+    fileno_fn = getattr(conn, "fileno", None)
+    if not callable(fileno_fn):
+        return False
+    try:
+        fd = fileno_fn()
+        if fd is None or fd < 0:
+            return True
+        rlist, _, _ = select.select([fd], [], [], 0.0)
+        return bool(rlist)
+    except Exception:
+        return False
+
+
 def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
-    """以獨立長連線持有行程專屬 PostgreSQL session 諮詢鎖（不經連線池、不隨連線池關閉釋放）。"""
-    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY
+    """以獨立長連線持有行程專屬 PostgreSQL session 諮詢鎖（啟用 TCP keepalive、不經連線池、不隨連線池關閉釋放）。"""
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY, _SERVER_RUN_LOCK_META, _SERVER_RUN_LOCK_LAST_PROBE_TS
+    led = str(ledger or "").strip()
     rid = str(run_id or "").strip()
     if not rid:
         return False
-    lock_key = _server_run_lock_key(ledger, rid)
+    lock_key = _server_run_lock_key(led, rid)
     with _SERVER_RUN_LOCK_GUARD:
+        _SERVER_RUN_LOCK_META = (led, rid)
         if _SERVER_RUN_LOCK_CONN is not None and not getattr(_SERVER_RUN_LOCK_CONN, "closed", True):
             if _SERVER_RUN_LOCK_KEY == lock_key:
                 try:
                     with _SERVER_RUN_LOCK_CONN.cursor() as cur:
                         cur.execute("SELECT 1")
                         cur.fetchone()
+                    _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
                     return True
                 except Exception:
                     pass
-            _release_server_run_lock_locked()
-        conn = psycopg.connect(pg_dsn(), autocommit=True, row_factory=dict_row)
+            _release_server_run_lock_locked(clear_meta=False)
+        conn = psycopg.connect(
+            pg_dsn(),
+            autocommit=True,
+            row_factory=dict_row,
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=3,
+        )
         try:
             with conn.cursor() as cur:
                 cur.execute(
@@ -277,6 +309,7 @@ def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
             if acquired:
                 _SERVER_RUN_LOCK_CONN = conn
                 _SERVER_RUN_LOCK_KEY = lock_key
+                _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
                 return True
         except Exception:
             try:
@@ -291,12 +324,17 @@ def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
         return False
 
 
-def _release_server_run_lock_locked() -> None:
-    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY
+def _release_server_run_lock_locked(clear_meta: bool = True) -> None:
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY, _SERVER_RUN_LOCK_META
+    global _SERVER_RUN_LOCK_LAST_PROBE_TS, _SERVER_RUN_LOCK_LAST_HEAL_TS
     conn = _SERVER_RUN_LOCK_CONN
     lock_key = _SERVER_RUN_LOCK_KEY
     _SERVER_RUN_LOCK_CONN = None
     _SERVER_RUN_LOCK_KEY = None
+    if clear_meta:
+        _SERVER_RUN_LOCK_META = None
+        _SERVER_RUN_LOCK_LAST_PROBE_TS = 0.0
+        _SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
     if conn is None:
         return
     try:
@@ -318,11 +356,55 @@ def _release_server_run_lock_locked() -> None:
 def release_server_run_lock() -> None:
     """關閉伺服器時釋放行程 session 諮詢鎖並關閉獨立長連線。"""
     with _SERVER_RUN_LOCK_GUARD:
-        _release_server_run_lock_locked()
+        _release_server_run_lock_locked(clear_meta=True)
+
+
+def _maybe_heal_server_run_lock(ledger: str, run_id: str = "") -> bool:
+    """認領或續約時節流檢查行程諮詢鎖長連線，若已中斷則自動重連並重取同一個 server_run_id 鎖。"""
+    global _SERVER_RUN_LOCK_LAST_PROBE_TS, _SERVER_RUN_LOCK_LAST_HEAL_TS
+    meta = _SERVER_RUN_LOCK_META
+    if meta is None:
+        return False
+    meta_ledger, meta_run_id = meta
+    led = str(ledger or "").strip()
+    rid = str(run_id or "").strip()
+    if led != meta_ledger or (rid and rid != meta_run_id):
+        return False
+
+    now = time.monotonic()
+    with _SERVER_RUN_LOCK_GUARD:
+        if _SERVER_RUN_LOCK_META != meta:
+            return False
+        conn = _SERVER_RUN_LOCK_CONN
+        dead = conn is None or bool(getattr(conn, "closed", True))
+        if not dead:
+            need_probe = _is_conn_socket_readable(conn) or (
+                (now - _SERVER_RUN_LOCK_LAST_PROBE_TS) >= _SERVER_RUN_LOCK_PROBE_INTERVAL_SEC
+            )
+            if not need_probe:
+                return True
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                _SERVER_RUN_LOCK_LAST_PROBE_TS = now
+                return True
+            except Exception:
+                _release_server_run_lock_locked(clear_meta=False)
+                dead = True
+        if dead:
+            if (now - _SERVER_RUN_LOCK_LAST_HEAL_TS) < _SERVER_RUN_LOCK_HEAL_INTERVAL_SEC:
+                return False
+            _SERVER_RUN_LOCK_LAST_HEAL_TS = now
+
+    try:
+        return acquire_server_run_lock(meta_ledger, meta_run_id)
+    except Exception:
+        return False
 
 
 def is_server_run_alive(cur, ledger: str, target_run_id: str, current_run_id: str = "") -> bool:
-    """以非阻塞 session 諮詢鎖探測目標 server_run_id 是否存活；取得檢查後立即釋放。"""
+    """以非阻塞交易級諮詢鎖探測目標 server_run_id 是否存活（單次往返，隨交易 COMMIT/ROLLBACK 自動釋放，絕不洩漏）。"""
     target = str(target_run_id or "").strip()
     if not target:
         return False
@@ -330,21 +412,11 @@ def is_server_run_alive(cur, ledger: str, target_run_id: str, current_run_id: st
         return True
     lock_key = _server_run_lock_key(ledger, target)
     cur.execute(
-        "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS acquired",
+        "SELECT pg_try_advisory_xact_lock(hashtext(%s), hashtext(%s)) AS acquired",
         lock_key,
     )
     row = cur.fetchone() or {}
-    acquired = bool(row.get("acquired"))
-    if acquired:
-        try:
-            cur.execute(
-                "SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))",
-                lock_key,
-            )
-        except Exception:
-            pass
-        return False
-    return True
+    return not bool(row.get("acquired"))
 
 
 def close_pool():
@@ -4621,7 +4693,7 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
                         alive_cache[key] = is_server_run_alive(cur, ledger, key, current_run_id=run_id)
                     return alive_cache[key]
 
-                # 1) 查出不同 run 殘留 running 批次（僅回收原行程已無鎖存活者）
+                # 1) 查出不同 run 殘留 running 批次（僅回收原行程已無鎖存活且無任何有效未過期租約之批次）
                 cur.execute(
                     """
                     SELECT batch_id, COALESCE(server_run_id, '') AS server_run_id
@@ -4629,6 +4701,14 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
                     WHERE ledger_code = %s
                       AND status = 'running'
                       AND COALESCE(server_run_id, '') <> %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i_live
+                          WHERE i_live.ledger_code = t_upload_batch.ledger_code
+                            AND i_live.batch_id = t_upload_batch.batch_id
+                            AND i_live.status = 'running'
+                            AND i_live.lease_expires_at IS NOT NULL
+                            AND i_live.lease_expires_at > now()
+                      )
                       AND EXISTS (
                           SELECT 1 FROM t_upload_batch_item i
                           WHERE i.ledger_code = t_upload_batch.ledger_code
@@ -4785,8 +4865,22 @@ def _recover_interrupt_items_batch(ledger, bid, stale=True, current_run_id=""):
                         return "skip"
                     owner_run_id = str(brow.get("server_run_id") or "").strip()
                     owner_alive = is_server_run_alive(cur, ledger, owner_run_id, current_run_id=current_run_id)
+                    cur.execute(
+                        """
+                        SELECT 1 AS ok
+                        FROM t_upload_batch_item
+                        WHERE ledger_code = %s
+                          AND batch_id = %s
+                          AND status = 'running'
+                          AND lease_expires_at IS NOT NULL
+                          AND lease_expires_at > now()
+                        LIMIT 1
+                        """,
+                        (ledger, bid),
+                    )
+                    has_active_lease = cur.fetchone() is not None
                     if stale:
-                        if owner_alive:
+                        if owner_alive or has_active_lease:
                             conn.rollback()
                             return "skip"
                         cur.execute(
@@ -4851,7 +4945,8 @@ def _recover_interrupt_items_batch(ledger, bid, stale=True, current_run_id=""):
                             (ledger, bid),
                         )
                     batch = _recompute_upload_batch_stats_cur(
-                        cur, ledger, bid, mark_cancelled=False, keep_running=bool((not stale) and owner_alive)
+                        cur, ledger, bid, mark_cancelled=False,
+                        keep_running=bool((not stale) and (owner_alive or has_active_lease)),
                     )
                 conn.commit()
                 return "done" if batch is not None else "skip"
@@ -5428,6 +5523,8 @@ def claim_upload_batch_item(ledger, batch_id, item_id, server_run_id="", is_retr
     lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
     if not (bid and iid):
         raise ValueError("缺少 batch_id 或 item_id")
+    if run_id:
+        _maybe_heal_server_run_lock(ledger, run_id)
 
     def _run():
         pool = get_pool()
@@ -5544,7 +5641,8 @@ def begin_upload_retry_round(ledger, batch_id):
 
 
 def renew_upload_item_lease(ledger, batch_id, item_id, claim_version, lease_seconds=UPLOAD_LEASE_SECONDS):
-    """為進行中工作續約，避免長檔解析被誤判租約過期。"""
+    """為進行中工作續約，避免長檔解析被誤判租約過期，並於續約時節流檢查／自癒行程諮詢鎖。"""
+    _maybe_heal_server_run_lock(ledger)
     pool = get_pool()
     lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
     with pool.connection() as conn:

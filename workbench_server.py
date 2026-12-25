@@ -2954,8 +2954,19 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """停用 SO_REUSEADDR（Windows 並啟用 SO_EXCLUSIVEADDRUSE），防止同埠雙開分流或略過綁埠防護。"""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def run_workbench_server() -> None:
-    """啟動工作台：先綁定連接埠並持有行程 session 諮詢鎖，確認成功後才執行啟動復原。"""
+    """啟動工作台：先獨占綁定連接埠並持有行程 session 諮詢鎖，確認成功後才執行啟動復原。"""
     global _HTTP_SRV
     DB.get_pool()
     try:
@@ -2964,8 +2975,8 @@ def run_workbench_server() -> None:
         print(f"[啟動中止] {e}", file=sys.stderr)
         sys.exit(2)
 
-    # 先成功綁埠再持有行程諮詢鎖與執行啟動復原，防止誤開第二視窗在綁埠失敗前誤殺進行中批次
-    srv = ThreadingHTTPServer((BIND_HOST, PORT), H)
+    # 先成功獨占綁埠再持有行程諮詢鎖與執行啟動復原，防止誤開第二視窗在綁埠失敗前誤殺進行中批次
+    srv = ExclusiveThreadingHTTPServer((BIND_HOST, PORT), H)
     _HTTP_SRV = srv
     try:
         with srv:

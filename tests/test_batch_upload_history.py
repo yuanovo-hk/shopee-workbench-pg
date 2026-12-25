@@ -299,7 +299,7 @@ class TestBatchUploadPureUnit(unittest.TestCase):
         # 1) 綁埠失敗時，不可呼叫 acquire_server_run_lock 或 recover_stale_upload_batches
         with mock.patch.object(DB, "get_pool"), \
              mock.patch.object(SRV, "_B", return_value="main"), \
-             mock.patch.object(SRV, "ThreadingHTTPServer", side_effect=OSError("Address already in use")), \
+             mock.patch.object(SRV, "ExclusiveThreadingHTTPServer", side_effect=OSError("Address already in use")), \
              mock.patch.object(DB, "acquire_server_run_lock") as m_acq, \
              mock.patch.object(DB, "recover_stale_upload_batches") as m_rec:
             with self.assertRaises(OSError):
@@ -326,14 +326,14 @@ class TestBatchUploadPureUnit(unittest.TestCase):
 
         with mock.patch.object(DB, "get_pool"), \
              mock.patch.object(SRV, "_B", return_value="main"), \
-             mock.patch.object(SRV, "ThreadingHTTPServer", side_effect=_fake_bind), \
+             mock.patch.object(SRV, "ExclusiveThreadingHTTPServer", side_effect=_fake_bind), \
              mock.patch.object(DB, "acquire_server_run_lock", side_effect=lambda l, r: order.append("lock") or True), \
              mock.patch.object(DB, "recover_stale_upload_batches", side_effect=lambda l, r: order.append("recover") or 0), \
              mock.patch.object(DB, "release_server_run_lock", side_effect=lambda: order.append("release")):
             SRV.run_workbench_server()
         self.assertEqual(order, ["bind", "lock", "recover", "serve", "release"])
 
-        # 3) 獨立長連線諮詢鎖不經連線池、不隨 close_pool 釋放；is_server_run_alive 取得後立即解鎖
+        # 3) 獨立長連線諮詢鎖啟用 TCP keepalive、不經連線池、不隨 close_pool 釋放；is_server_run_alive 用 xact 鎖單次往返
         fake_calls = []
 
         class _FakeCur:
@@ -349,7 +349,7 @@ class TestBatchUploadPureUnit(unittest.TestCase):
 
             def execute(self, sql, params=None):
                 fake_calls.append((sql.strip(), params))
-                if "pg_try_advisory_lock" in sql:
+                if "pg_try_advisory" in sql:
                     self._last = {"acquired": self.acquire_result}
                 else:
                     self._last = {"ok": 1}
@@ -374,6 +374,7 @@ class TestBatchUploadPureUnit(unittest.TestCase):
                 self.assertTrue(DB.acquire_server_run_lock("main", "run_proc_a"))
                 self.assertEqual(m_conn.call_count, 1)
                 self.assertTrue(m_conn.call_args.kwargs.get("autocommit"))
+                self.assertEqual(m_conn.call_args.kwargs.get("keepalives"), 1)
                 DB.close_pool()
                 self.assertFalse(fake_conn.closed, "close_pool 不得關閉獨立的行程諮詢鎖長連線")
             DB.release_server_run_lock()
@@ -382,14 +383,15 @@ class TestBatchUploadPureUnit(unittest.TestCase):
         finally:
             DB.release_server_run_lock()
 
-        # is_server_run_alive: locked elsewhere -> alive (True); acquirable -> immediately unlocked & dead (False)
+        # is_server_run_alive: 採單次 pg_try_advisory_xact_lock（絕不殘留 session 鎖）
         fake_calls.clear()
         self.assertTrue(DB.is_server_run_alive(_FakeCur(acquire_result=False), "main", "run_a", current_run_id="run_b"))
+        self.assertTrue(any("pg_try_advisory_xact_lock" in sql for sql, _ in fake_calls))
         self.assertFalse(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
         fake_calls.clear()
         self.assertFalse(DB.is_server_run_alive(_FakeCur(acquire_result=True), "main", "run_dead", current_run_id="run_b"))
-        self.assertTrue(any("pg_try_advisory_lock" in sql for sql, _ in fake_calls))
-        self.assertTrue(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
+        self.assertTrue(any("pg_try_advisory_xact_lock" in sql for sql, _ in fake_calls))
+        self.assertFalse(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
         self.assertTrue(DB.is_server_run_alive(_FakeCur(acquire_result=True), "main", "run_b", current_run_id="run_b"))
 
         # 4) _recover_stale_upload_batches_full：行程 A 存活時，行程 B 不得標記其 running 批次為 stale
@@ -810,6 +812,60 @@ class TestBatchUploadPureUnit(unittest.TestCase):
         self.assertFalse(hasattr(DB, "_FAST_LEDGER_CONFLICT_SQL"))
         self.assertFalse(hasattr(DB, "_FAST_LEDGER_PARAM_COUNT"))
         self.assertTrue(callable(DB._supports_fast_ledger_probe))
+
+    def test_v10_01_exclusive_http_server_rejects_same_port_double_bind(self):
+        import workbench_server as SRV
+
+        self.assertFalse(SRV.ExclusiveThreadingHTTPServer.allow_reuse_address)
+        srv1 = SRV.ExclusiveThreadingHTTPServer(("127.0.0.1", 0), SRV.H)
+        try:
+            port = srv1.server_address[1]
+            with self.assertRaises(OSError):
+                srv2 = SRV.ExclusiveThreadingHTTPServer(("127.0.0.1", port), SRV.H)
+                srv2.server_close()
+        finally:
+            srv1.server_close()
+
+    def test_v10_01_server_run_lock_self_heal_and_throttle(self):
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                pass
+
+            def fetchone(self):
+                return {"acquired": True}
+
+        class _Conn:
+            def __init__(self):
+                self.closed = False
+
+            def cursor(self):
+                return _Cur()
+
+            def close(self):
+                self.closed = True
+
+        DB.release_server_run_lock()
+        self.addCleanup(DB.release_server_run_lock)
+        c1, c2 = _Conn(), _Conn()
+        with mock.patch.object(DB.psycopg, "connect", side_effect=[c1, OSError("pg down"), c2]) as m_conn:
+            self.assertTrue(DB.acquire_server_run_lock("main", "run_heal"))
+            # 模擬長連線已關閉；第一次自癒嘗試失敗，節流期間內第二次不得重複重連
+            c1.closed = True
+            self.assertFalse(DB._maybe_heal_server_run_lock("main", "run_heal"))
+            self.assertEqual(m_conn.call_count, 2)
+            self.assertFalse(DB._maybe_heal_server_run_lock("main", "run_heal"))
+            self.assertEqual(m_conn.call_count, 2, "節流視窗內不應發生重連風暴")
+            # 超過節流間隔後重試成功自癒
+            DB._SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+            self.assertTrue(DB._maybe_heal_server_run_lock("main", "run_heal"))
+            self.assertEqual(m_conn.call_count, 3)
+            self.assertIs(DB._SERVER_RUN_LOCK_CONN, c2)
 
 
 if __name__ == "__main__":

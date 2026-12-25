@@ -631,19 +631,32 @@ class TestBatchUploadHistoryStandalonePG(unittest.TestCase):
         self.assertFalse(c_after["claimed"])
         self.assertTrue(c_after.get("cancelled"))
 
-        # 舊 run 殘留 running 經 recover 回收（保留原因）
+        # 舊 run 殘留 running：尚有有效未過期租約時不得遭 stale 誤殺；租約到期後經 recover 回收（保留原因）
         rb = self._new_batch(1, True, "recover")
         rids, _ = self._register(rb, [{"relative_path": "r/1.xlsx", "file_name": "1.xlsx", "file_size": 1, "file_mtime_ms": 1}])
         DB.claim_upload_batch_item(self.ledger, rb, rids["r/1.xlsx"], server_run_id="run_old_stale")
         rec_n = DB.recover_stale_upload_batches(self.ledger, "run_new_fresh")
         self.assertGreaterEqual(rec_n, 1)
+        # 尚有有效租約之 rb 不被誤中斷，而僅剩 pending 的舊 bid 仍被安全回收
+        rdet_live = DB.get_upload_batch_detail(self.ledger, rb, limit=5)
+        self.assertEqual(rdet_live["batch"]["status"], "running")
+        self.assertEqual(rdet_live["items"][0]["status"], "running")
+        det_old = DB.get_upload_batch_detail(self.ledger, bid, limit=10)
+        self.assertEqual(det_old["batch"]["status"], "interrupted")
+        # 租約到期後，recover 正確將 rb 回收為 interrupted 並保留原因
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE t_upload_batch_item SET lease_expires_at = now() - interval '1 second' WHERE item_id = %s",
+                    (rids["r/1.xlsx"],),
+                )
+            conn.commit()
+        rec_n2 = DB.recover_stale_upload_batches(self.ledger, "run_new_fresh")
+        self.assertGreaterEqual(rec_n2, 1)
         rdet = DB.get_upload_batch_detail(self.ledger, rb, limit=5)
         self.assertEqual(rdet["batch"]["status"], "interrupted")
         self.assertEqual(rdet["items"][0]["status"], "interrupted")
         self.assertTrue(rdet["items"][0]["last_error"])
-        # 同 run 的殘留 running 批次也被一併安全轉為 interrupted（不是只處理單一批次）
-        det_old = DB.get_upload_batch_detail(self.ledger, bid, limit=10)
-        self.assertEqual(det_old["batch"]["status"], "interrupted")
 
     # ---------- 5) 附件：同名不同路徑不覆寫、提交結果不明不誤刪、回滾清理、重試補件 ----------
     def test_5_attachment_exclusive_commit_unknown_rollback_and_readability_repair(self):

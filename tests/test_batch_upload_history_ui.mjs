@@ -2623,3 +2623,91 @@ test("v09 V09-07: overview refreshes loadOverviewBatch(true), loadTax returns nu
   await new Promise(r => setTimeout(r, 15));
   assert.equal(sb.refreshUploadedReportsForView("tax"), false);
 });
+
+test("v10 V10-03: overview rapid view-switch does not duplicate loadOverviewBatch(true) and stale response cannot overwrite OV_BATCH", async () => {
+  // 1) loadIncomeList(true) 尚未返回期間快速切離再切回 overview，僅觸發 1 次 loadOverviewBatch(true)
+  const sb = createUploadSandbox(async () => ({ ok: true }));
+  const calls = [];
+  let resolveIncome;
+  sb.loadIncomeList = async force => {
+    calls.push(["inc_start", force]);
+    await new Promise(r => { resolveIncome = r; });
+    calls.push(["inc_end", force]);
+    return { ok: true };
+  };
+  sb.loadOverviewBatch = async force => {
+    calls.push(["ov", force]);
+    return { ok: true };
+  };
+
+  sb.refreshAffectedPagesAfterUpload(new Set(["income"]));
+  const ovView = sb._getEl("v-overview");
+  ovView.classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  // loadIncomeList 仍在途時快速切離再切回 overview
+  ovView.classList.remove("on");
+  ovView.classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 10));
+  // 讓第一趟 loadIncomeList 完成，不應再次觸發第二趟 loadOverviewBatch(true)
+  resolveIncome();
+  await new Promise(r => setTimeout(r, 15));
+  const ovCalls = calls.filter(x => x[0] === "ov");
+  assert.equal(ovCalls.length, 1, "快速切頁不應重複觸發兩次併發 loadOverviewBatch(true): " + JSON.stringify(calls));
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), false);
+
+  // 2) overview.js loadOverviewBatch 單調請求序號守衛：慢回的舊回應或舊失敗不可覆蓋較新的 OV_BATCH
+  const ovEls = new Map();
+  const getOvEl = id => {
+    if (!ovEls.has(id)) {
+      const el = makeEl(id);
+      el.addEventListener = () => {};
+      ovEls.set(id, el);
+    }
+    return ovEls.get(id);
+  };
+  const resolvers = [];
+  const savedCache = [];
+  const ovSandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, Error, Promise, encodeURIComponent,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    API_BASE: "http://127.0.0.1:8766",
+    document: { getElementById: getOvEl, querySelector: () => null, querySelectorAll: () => [] },
+    cacheLoad: () => null,
+    cacheSave: (k, d) => savedCache.push([k, d.tag]),
+    esc: s => String(s ?? ""),
+    ymLabel: y => String(y || ""),
+    _fmtInt: n => String(n || 0),
+    fetch: () => new Promise((res, rej) => { resolvers.push({ res, rej }); }),
+  };
+  vm.createContext(ovSandbox);
+  const ovSrc = fs.readFileSync(path.join(ROOT, "static/js/pages/overview.js"), "utf8").replace(/\bboot\(\);/, "");
+  vm.runInContext(ovSrc, ovSandbox, { filename: "overview.js" });
+  // 屏蔽與本測無關的圖表 DOM 渲染細節
+  vm.runInContext("renderOverview = () => {};", ovSandbox);
+
+  const p1 = ovSandbox.loadOverviewBatch(true, "202611");
+  const p2 = ovSandbox.loadOverviewBatch(true, "202612");
+  assert.equal(resolvers.length, 2);
+  // 較新的請求 2 先返回
+  resolvers[1].res({ async json() { return { ok: true, tag: "new", yms: ["202612"], total: {} }; } });
+  const r2 = await p2;
+  assert.equal(r2.tag, "new");
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "new");
+  // 較舊的請求 1 遲到返回，不得覆蓋 OV_BATCH 或快取
+  resolvers[0].res({ async json() { return { ok: true, tag: "old", yms: ["202611"], total: {} }; } });
+  await p1;
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "new");
+  assert.deepEqual(savedCache, [["ov-batch-202612", "new"]]);
+
+  // 較舊的請求 3 失敗於較新請求 4 之後，不得覆寫 OV_BATCH 亦不得回傳 null 誤觸重試
+  const p3 = ovSandbox.loadOverviewBatch(true, "202610");
+  const p4 = ovSandbox.loadOverviewBatch(true, "202612");
+  resolvers[3].res({ async json() { return { ok: true, tag: "newest", yms: ["202612"], total: {} }; } });
+  await p4;
+  resolvers[2].rej(new Error("stale network error"));
+  const r3 = await p3;
+  assert.notEqual(r3, null, "遲到舊請求失敗不應回傳 null 觸發誤重試");
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "newest");
+});

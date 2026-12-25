@@ -884,6 +884,9 @@ function refreshAffectedPagesAfterUpload(kinds) {
 
 function refreshUploadedReportsForView(view) {
   const kinds = { tax: "tax", taxquery: "tax", stl: "settlement", std: "settlement", inc: "income", wlt: "wallet" };
+  if (view === "overview" && (pendingUploadReports.has("income") || pendingUploadReports.has("wallet"))) {
+    pendingUploadReports.add("overview_batch");
+  }
   const needed = view === "overview" ? Array.from(pendingUploadReports) : [kinds[view]];
   if (!needed.some(k => pendingUploadReports.has(k))) return false;
   const loaders = {
@@ -913,11 +916,8 @@ function refreshUploadedReportsForView(view) {
       }
     }
     if (view === "overview" && needOverviewBatch && typeof loadOverviewBatch === "function") {
-      if (!uq("v-overview")?.classList.contains("on")) {
-        pendingUploadReports.add("overview_batch");
-        return;
-      }
-      pendingUploadReports.delete("overview_batch");
+      if (!uq("v-overview")?.classList.contains("on")) return;
+      if (!pendingUploadReports.delete("overview_batch")) return;
       try {
         if (await loadOverviewBatch(true) === null) pendingUploadReports.add("overview_batch");
       } catch (err) {

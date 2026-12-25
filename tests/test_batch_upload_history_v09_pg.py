@@ -320,6 +320,100 @@ class TestBatchUploadV09PG(unittest.TestCase):
         lst_bs = DB.list_upload_batches(self.ledger, q="dir\\x")
         self.assertEqual([x["batch_id"] for x in lst_bs["items"]], [b1])
 
+    def test_v10_01_pg_terminated_lock_conn_protected_by_active_lease_and_self_heals(self):
+        import time
+
+        self._seed_master()
+        run_a = "run_v10_A_" + secrets.token_hex(4)
+        run_b = "run_v10_B_" + secrets.token_hex(4)
+        self.addCleanup(DB.release_server_run_lock)
+
+        self.assertTrue(DB.acquire_server_run_lock(self.ledger, run_a))
+        with DB._SERVER_RUN_LOCK_CONN.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid() AS pid")
+            lock_pid_1 = int(cur.fetchone()["pid"])
+
+        bid = self._batch(3, "v1001-lock-drop")
+        reg = DB.register_upload_batch_items(
+            self.ledger,
+            bid,
+            [
+                {"relative_path": f"v10/f{i}.pdf", "file_name": f"f{i}.pdf", "file_size": 100 + i, "file_mtime_ms": 1 + i, "report_kind": "tax"}
+                for i in range(3)
+            ],
+            server_run_id=run_a,
+        )
+        DB.seal_upload_batch_manifest(self.ledger, bid, expected_total=3)
+        ids = {r["relative_path"]: r["item_id"] for r in reg["registered"]}
+        c0 = DB.claim_upload_batch_item(self.ledger, bid, ids["v10/f0.pdf"], server_run_id=run_a, lease_seconds=120)
+        self.assertTrue(c0["claimed"])
+        cv0 = c0["item"]["claim_version"]
+
+        # 刻意以 pg_terminate_backend 切斷行程 A 的諮詢鎖長連線（模擬 PG 閃斷）
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s)", (lock_pid_1,))
+            conn.commit()
+        time.sleep(0.15)
+
+        # 1) 即使鎖連線已斷，行程 A 仍有有效 120s 租約，行程 B 執行啟動復原絕不可誤殺活躍批次與 pending
+        rec_b = DB.recover_stale_upload_batches(self.ledger, run_b)
+        self.assertEqual(rec_b, 0)
+        det1 = DB.get_upload_batch_detail(self.ledger, bid, limit=10)
+        by_rel1 = {x["relative_path"]: x["status"] for x in det1["items"]}
+        self.assertEqual(det1["batch"]["status"], "running")
+        self.assertEqual(by_rel1["v10/f0.pdf"], "running")
+        self.assertEqual(by_rel1["v10/f1.pdf"], "pending")
+        self.assertEqual(by_rel1["v10/f2.pdf"], "pending")
+
+        # 2) 行程 A 呼叫 renew_upload_item_lease 時自動偵測斷線並自癒重取同一 run_a 諮詢鎖
+        self.assertTrue(DB.renew_upload_item_lease(self.ledger, bid, ids["v10/f0.pdf"], cv0))
+        self.assertIsNotNone(DB._SERVER_RUN_LOCK_CONN)
+        with DB._SERVER_RUN_LOCK_CONN.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid() AS pid")
+            lock_pid_2 = int(cur.fetchone()["pid"])
+        self.assertNotEqual(lock_pid_2, lock_pid_1, "續約後應已建立全新長連線並重取鎖")
+
+        # 行程 A 完成 f0（暫時無 running 明細，僅剩 pending），因鎖已自癒，行程 B 仍不得誤中斷
+        DB.mark_upload_batch_item_result(
+            self.ledger, bid, ids["v10/f0.pdf"], status="success", stage="done", claim_version=cv0, file_sha256="a" * 64,
+        )
+        self.assertEqual(DB.recover_stale_upload_batches(self.ledger, run_b), 0)
+
+        # 3) 再次切斷鎖連線並重置節流時間，驗證 claim_upload_batch_item 亦可自癒重取鎖
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s)", (lock_pid_2,))
+            conn.commit()
+        time.sleep(0.15)
+        DB._SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+        c1 = DB.claim_upload_batch_item(self.ledger, bid, ids["v10/f1.pdf"], server_run_id=run_a, lease_seconds=120)
+        self.assertTrue(c1["claimed"])
+        with DB._SERVER_RUN_LOCK_CONN.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid() AS pid")
+            lock_pid_3 = int(cur.fetchone()["pid"])
+        self.assertNotEqual(lock_pid_3, lock_pid_2, "認領後應已自癒重連並重取諮詢鎖")
+
+    def test_v10_02_pg_is_server_run_alive_xact_lock_zero_leak_after_rollback(self):
+        dead_run = "run_dead_xact_" + secrets.token_hex(4)
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                alive = DB.is_server_run_alive(cur, self.ledger, dead_run, current_run_id="run_probe_caller")
+                self.assertFalse(alive)
+            conn.rollback()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c
+                    FROM pg_locks
+                    WHERE pid = pg_backend_pid()
+                      AND locktype = 'advisory'
+                    """
+                )
+                leaked = int(cur.fetchone()["c"])
+            conn.rollback()
+        self.assertEqual(leaked, 0, "pg_try_advisory_xact_lock 於 rollback 後必須零殘留")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
