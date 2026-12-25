@@ -2862,3 +2862,72 @@ test("v09 V09-06: cancel during multi-segment browser upload stops immediately w
     assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), files.map(f => f.name));
   }
 });
+
+test("v11 V0906-R1 & V0906-R2: create-error during cancel avoids empty batch id and unsealed zero-retryable shows seal guidance", async () => {
+  // V0906-R1: /api/upload-batches/create 飛行中按取消且請求拋錯 → upScanMsg 不得出現空批次號「批次 」
+  {
+    let rejectCreate;
+    const sb = createUploadSandbox(async (_, p) => {
+      if (p.endsWith("/create")) {
+        return await new Promise((_, reject) => {
+          rejectCreate = () => reject(new Error("連線中斷"));
+        });
+      }
+      return { ok: true };
+    });
+    const files = [
+      { name: "a.pdf", webkitRelativePath: "d/a.pdf", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" },
+      { name: "b.pdf", webkitRelativePath: "d/b.pdf", size: 11, lastModified: 2, _mockBlob: true, _mockBase64: "Yg==" },
+    ];
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    sb._getEl("btnCancelUpload").onclick();
+    rejectCreate();
+    await runP;
+
+    const msg = sb._getEl("upScanMsg").textContent;
+    assert.ok(!/批次\s*[，,。]/.test(msg), "建立失敗且無 batch_id 時不可顯示空批次號: " + msg);
+    assert.ok(msg.includes("尚未建立"), msg);
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), ["a.pdf", "b.pdf"]);
+  }
+
+  // V0906-R2: 最後幾筆剛好全部成功時按取消（retryable_count === 0、manifest_sealed === false）→ 顯示補封存引導而非「尚有 0 份待重試」
+  {
+    let procCount = 0;
+    const batchDoneUnsealed = {
+      batch_id: "ub_v0906_r2", status: "cancelled", expected_total: 2, total_files: 2,
+      manifest_sealed: false, success_count: 2, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 0, pending_count: 0, running_count: 0,
+      unregistered_count: 0, retryable_count: 0, has_issues: true,
+    };
+    let sb;
+    sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...batchDoneUnsealed, status: "running", total_files: 0, success_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        return {
+          ok: true,
+          batch: { ...batchDoneUnsealed, status: "running", pending_count: 2, success_count: 0 },
+          registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+        };
+      }
+      if (p.endsWith("/process-item")) {
+        procCount++;
+        if (procCount === 2) sb._getEl("btnCancelUpload").onclick();
+        return { ok: true, status: "success", report_kind: "settlement", batch: { ...batchDoneUnsealed, status: "running", success_count: procCount } };
+      }
+      if (p.endsWith("/cancel")) return { ok: true, batch: batchDoneUnsealed };
+      return { ok: true, batch: batchDoneUnsealed };
+    });
+    const files = [
+      { name: "x1.pdf", webkitRelativePath: "d/x1.pdf", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" },
+      { name: "x2.pdf", webkitRelativePath: "d/x2.pdf", size: 11, lastModified: 2, _mockBlob: true, _mockBase64: "Yg==" },
+    ];
+    await sb.addFiles(files);
+    await sb.analyze();
+
+    const msg = sb._getEl("upScanMsg").textContent;
+    assert.ok(msg.includes("清單尚未封存") && msg.includes("上傳歷史") && msg.includes("補封存"), msg);
+    assert.ok(!msg.includes("0 份待重試"), "不應出現「尚有 0 份待重試檔案」: " + msg);
+  }
+});

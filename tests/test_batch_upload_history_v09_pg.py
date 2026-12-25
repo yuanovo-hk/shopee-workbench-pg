@@ -414,6 +414,46 @@ class TestBatchUploadV09PG(unittest.TestCase):
             conn.rollback()
         self.assertEqual(leaked, 0, "pg_try_advisory_xact_lock 於 rollback 後必須零殘留")
 
+    def test_v11_01_pg_create_upload_batch_heals_after_startup_blip_and_protects_pending(self):
+        self._seed_master()
+        run_a = "run_v11_A_" + secrets.token_hex(4)
+        run_b = "run_v11_B_" + secrets.token_hex(4)
+        DB.release_server_run_lock()
+        self.addCleanup(DB.release_server_run_lock)
+
+        # 模擬啟動時取得諮詢鎖短暫失敗（meta 已記住 run_a，但 _SERVER_RUN_LOCK_CONN 為 None）
+        with mock.patch.object(DB.psycopg, "connect", side_effect=OSError("startup pg blip")):
+            with self.assertRaises(OSError):
+                DB.acquire_server_run_lock(self.ledger, run_a)
+        self.assertIsNone(DB._SERVER_RUN_LOCK_CONN)
+
+        # 呼叫 create_upload_batch 即自癒取得真實 PG16 諮詢鎖，保護尚未 claim 的純 pending 批次
+        DB._SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+        b = DB.create_upload_batch(
+            self.ledger,
+            source_mode="remote_http",
+            source_label="v1101-pending",
+            expected_total=2,
+            manifest_sealed=False,
+            server_run_id=run_a,
+        )
+        self.assertIsNotNone(DB._SERVER_RUN_LOCK_CONN)
+        self.assertFalse(DB._SERVER_RUN_LOCK_CONN.closed)
+        DB.register_upload_batch_items(
+            self.ledger,
+            b["batch_id"],
+            [
+                {"relative_path": "p/1.pdf", "file_name": "1.pdf", "file_size": 10, "file_mtime_ms": 1, "report_kind": "tax"},
+                {"relative_path": "p/2.pdf", "file_name": "2.pdf", "file_size": 10, "file_mtime_ms": 2, "report_kind": "tax"},
+            ],
+            server_run_id=run_a,
+        )
+        # 行程 B 執行復原：因 create_upload_batch 已補鎖，純 pending 批次不可被誤中斷
+        self.assertEqual(DB.recover_stale_upload_batches(self.ledger, run_b), 0)
+        det = DB.get_upload_batch_detail(self.ledger, b["batch_id"], limit=10)
+        self.assertEqual(det["batch"]["status"], "running")
+        self.assertEqual([x["status"] for x in det["items"]], ["pending", "pending"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

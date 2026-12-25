@@ -265,7 +265,61 @@ def _is_conn_socket_readable(conn) -> bool:
         rlist, _, _ = select.select([fd], [], [], 0.0)
         return bool(rlist)
     except Exception:
-        return False
+        return True
+
+
+def _close_server_run_lock_conn(conn, lock_key: tuple[str, str] | None = None) -> None:
+    if conn is None:
+        return
+    try:
+        if lock_key and not getattr(conn, "closed", True):
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))",
+                    lock_key,
+                )
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _open_server_run_lock_conn(lock_key: tuple[str, str]):
+    """建立獨立長連線（含 connect_timeout 與 TCP keepalive）並嘗試取得 session 諮詢鎖。"""
+    conn = psycopg.connect(
+        pg_dsn(),
+        autocommit=True,
+        row_factory=dict_row,
+        connect_timeout=5,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS acquired",
+                lock_key,
+            )
+            row = cur.fetchone() or {}
+            acquired = bool(row.get("acquired"))
+        if acquired:
+            return conn
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return None
 
 
 def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
@@ -289,38 +343,12 @@ def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
                 except Exception:
                     pass
             _release_server_run_lock_locked(clear_meta=False)
-        conn = psycopg.connect(
-            pg_dsn(),
-            autocommit=True,
-            row_factory=dict_row,
-            keepalives=1,
-            keepalives_idle=30,
-            keepalives_interval=10,
-            keepalives_count=3,
-        )
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS acquired",
-                    lock_key,
-                )
-                row = cur.fetchone() or {}
-                acquired = bool(row.get("acquired"))
-            if acquired:
-                _SERVER_RUN_LOCK_CONN = conn
-                _SERVER_RUN_LOCK_KEY = lock_key
-                _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
-                return True
-        except Exception:
-            try:
-                conn.close()
-            except Exception:
-                pass
-            raise
-        try:
-            conn.close()
-        except Exception:
-            pass
+        conn = _open_server_run_lock_conn(lock_key)
+        if conn is not None:
+            _SERVER_RUN_LOCK_CONN = conn
+            _SERVER_RUN_LOCK_KEY = lock_key
+            _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
+            return True
         return False
 
 
@@ -335,22 +363,7 @@ def _release_server_run_lock_locked(clear_meta: bool = True) -> None:
         _SERVER_RUN_LOCK_META = None
         _SERVER_RUN_LOCK_LAST_PROBE_TS = 0.0
         _SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
-    if conn is None:
-        return
-    try:
-        if lock_key and not getattr(conn, "closed", True):
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))",
-                    lock_key,
-                )
-    except Exception:
-        pass
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+    _close_server_run_lock_conn(conn, lock_key)
 
 
 def release_server_run_lock() -> None:
@@ -360,20 +373,19 @@ def release_server_run_lock() -> None:
 
 
 def _maybe_heal_server_run_lock(ledger: str, run_id: str = "") -> bool:
-    """認領或續約時節流檢查行程諮詢鎖長連線，若已中斷則自動重連並重取同一個 server_run_id 鎖。"""
+    """建批、認領或續約時節流檢查行程諮詢鎖長連線；若已中斷則重連並重驗 meta 避免與關機交錯殘留。"""
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY
     global _SERVER_RUN_LOCK_LAST_PROBE_TS, _SERVER_RUN_LOCK_LAST_HEAL_TS
-    meta = _SERVER_RUN_LOCK_META
-    if meta is None:
-        return False
-    meta_ledger, meta_run_id = meta
     led = str(ledger or "").strip()
     rid = str(run_id or "").strip()
-    if led != meta_ledger or (rid and rid != meta_run_id):
-        return False
 
     now = time.monotonic()
     with _SERVER_RUN_LOCK_GUARD:
-        if _SERVER_RUN_LOCK_META != meta:
+        meta = _SERVER_RUN_LOCK_META
+        if meta is None:
+            return False
+        meta_ledger, meta_run_id = meta
+        if led != meta_ledger or (rid and rid != meta_run_id):
             return False
         conn = _SERVER_RUN_LOCK_CONN
         dead = conn is None or bool(getattr(conn, "closed", True))
@@ -392,15 +404,34 @@ def _maybe_heal_server_run_lock(ledger: str, run_id: str = "") -> bool:
             except Exception:
                 _release_server_run_lock_locked(clear_meta=False)
                 dead = True
-        if dead:
-            if (now - _SERVER_RUN_LOCK_LAST_HEAL_TS) < _SERVER_RUN_LOCK_HEAL_INTERVAL_SEC:
-                return False
-            _SERVER_RUN_LOCK_LAST_HEAL_TS = now
+        if not dead:
+            return True
+        if (now - _SERVER_RUN_LOCK_LAST_HEAL_TS) < _SERVER_RUN_LOCK_HEAL_INTERVAL_SEC:
+            return False
+        _SERVER_RUN_LOCK_LAST_HEAL_TS = now
+        lock_key = _server_run_lock_key(meta_ledger, meta_run_id)
 
+    # 重連前與安裝前皆重驗 _SERVER_RUN_LOCK_META == meta，防止關機期間交錯重建長連線
+    if _SERVER_RUN_LOCK_META != meta:
+        return False
     try:
-        return acquire_server_run_lock(meta_ledger, meta_run_id)
+        new_conn = _open_server_run_lock_conn(lock_key)
     except Exception:
         return False
+    if new_conn is None:
+        return False
+
+    with _SERVER_RUN_LOCK_GUARD:
+        if _SERVER_RUN_LOCK_META != meta:
+            _close_server_run_lock_conn(new_conn, lock_key)
+            return False
+        if _SERVER_RUN_LOCK_CONN is not None and not getattr(_SERVER_RUN_LOCK_CONN, "closed", True):
+            _close_server_run_lock_conn(new_conn, lock_key)
+            return True
+        _SERVER_RUN_LOCK_CONN = new_conn
+        _SERVER_RUN_LOCK_KEY = lock_key
+        _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
+        return True
 
 
 def is_server_run_alive(cur, ledger: str, target_run_id: str, current_run_id: str = "") -> bool:
@@ -5039,6 +5070,9 @@ def create_upload_batch(
     seg_size = max(1, min(1000, int(segment_size or 200)))
     exp_tot = max(0, int(expected_total or 0))
     sealed = bool(manifest_sealed)
+    run_id = str(server_run_id or "").strip()
+    if run_id:
+        _maybe_heal_server_run_lock(ledger, run_id)
     bid = "ub_" + secrets.token_hex(8)
     pool = get_pool()
     with pool.connection() as conn:

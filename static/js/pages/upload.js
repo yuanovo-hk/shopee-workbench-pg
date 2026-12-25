@@ -958,6 +958,7 @@ async function analyze() {
   if (btnA) { btnA.disabled = true; btnA.textContent = "分段處理中…"; }
   let finalBatch = null;
   let sealFailureText = "";
+  let analyzeFailed = false;
   const affectedReports = new Set();
   const resultIcon = st => st === "success" ? '<span class="ok">✓</span>'
     : (st === "duplicate" ? '<span class="warn">＝</span>'
@@ -1271,6 +1272,7 @@ async function analyze() {
     showUploadLog("upPre", log.snapshot());
     if (uq("btnGoUploadHistory")) uq("btnGoUploadHistory").hidden = false;
   } catch (e) {
+    analyzeFailed = true;
     // 斷線或登記失敗時，只保留未收到 item_id 的來源，順序不變。
     upFiles = upFiles.filter(Boolean);
     upScanFailures = upScanFailures.filter(Boolean);
@@ -1299,10 +1301,20 @@ async function analyze() {
     renderUpFiles();
     upLock(false);
     if (activeUploadBatchId && affectedReports.size) refreshAffectedPagesAfterUpload(affectedReports);
-    if (uploadCancelRequested && !isLocal && (upFiles.length + upScanFailures.length) > 0) {
+    if (uploadCancelRequested && !isLocal && !analyzeFailed && activeUploadBatchId && (upFiles.length + upScanFailures.length) > 0) {
       upMessage(`已立即停止並取消批次 ${activeUploadBatchId}，尚餘 ${upNum(upFiles.length + upScanFailures.length)} 份未登記檔案已保留於待上傳清單，可稍後至「上傳歷史」重新核對補列。`);
+    } else if (analyzeFailed && !activeUploadBatchId) {
+      upMessage(
+        uploadCancelRequested
+          ? "已取消上傳（批次尚未建立），待上傳檔案已原序保留於清單。"
+          : "批次建立失敗，待上傳檔案已原序保留於清單，請稍後重試。"
+      );
     } else if (finalBatch && finalBatch.has_issues) {
-      upMessage(`批次 ${finalBatch.batch_id} 尚有 ${upNum(finalBatch.retryable_count)} 份待重試檔案，已完整保留於「上傳歷史」。`);
+      if (Number(finalBatch.retryable_count || 0) === 0 && finalBatch.manifest_sealed === false) {
+        upMessage(`批次 ${finalBatch.batch_id} 清單尚未封存，請至「上傳歷史」核對後補封存。`);
+      } else {
+        upMessage(`批次 ${finalBatch.batch_id} 尚有 ${upNum(finalBatch.retryable_count)} 份待重試檔案，已完整保留於「上傳歷史」。`);
+      }
     }
   }
 }

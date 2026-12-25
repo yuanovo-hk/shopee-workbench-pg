@@ -867,6 +867,164 @@ class TestBatchUploadPureUnit(unittest.TestCase):
             self.assertEqual(m_conn.call_count, 3)
             self.assertIs(DB._SERVER_RUN_LOCK_CONN, c2)
 
+    def test_v11_01_create_batch_heals_lock_and_release_race_never_leaks_conn(self):
+        import threading
+
+        class _Cur:
+            def __init__(self, log):
+                self._log = log
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                self._log.append(sql.strip())
+
+            def fetchone(self):
+                return {"acquired": True}
+
+        class _Conn:
+            def __init__(self):
+                self.closed = False
+                self.sqls = []
+
+            def cursor(self):
+                return _Cur(self.sqls)
+
+            def close(self):
+                self.closed = True
+
+        DB.release_server_run_lock()
+        self.addCleanup(DB.release_server_run_lock)
+
+        # 1) 啟動上鎖閃斷失敗後，呼叫 create_upload_batch 即觸發補鎖（消除首次 claim 前純 pending 空窗）
+        healed_conn = _Conn()
+        with mock.patch.object(DB.psycopg, "connect", side_effect=OSError("transient startup blip")):
+            with self.assertRaises(OSError):
+                DB.acquire_server_run_lock("main", "run_v11_create")
+        self.assertIsNone(DB._SERVER_RUN_LOCK_CONN)
+
+        class _BatchCur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                pass
+
+            def fetchone(self):
+                return {
+                    "batch_id": "ub_v11", "ledger_code": "main", "source_mode": "remote_http",
+                    "source_label": "lbl", "status": "running", "total_files": 0,
+                    "expected_total": 10, "manifest_sealed": False, "segment_size": 200,
+                    "pending_count": 0, "running_count": 0, "success_count": 0,
+                    "duplicate_count": 0, "review_count": 0, "failed_count": 0,
+                    "interrupted_count": 0, "cancel_requested": False, "note": "",
+                    "created_at": None, "updated_at": None, "finished_at": None,
+                }
+
+        class _BatchConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _BatchCur()
+
+            def commit(self):
+                pass
+
+        class _BatchPool:
+            def connection(self):
+                return _BatchConn()
+
+        DB._SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+        with mock.patch.object(DB.psycopg, "connect", return_value=healed_conn), \
+             mock.patch.object(DB, "get_pool", return_value=_BatchPool()), \
+             mock.patch.object(DB, "_assert_single_ledger_write"):
+            b = DB.create_upload_batch("main", server_run_id="run_v11_create", expected_total=10)
+        self.assertEqual(b["batch_id"], "ub_v11")
+        self.assertIs(DB._SERVER_RUN_LOCK_CONN, healed_conn)
+
+        # 2) 關機 release_server_run_lock() 與並發自癒重連交錯：新連上的臨時連線須立即解鎖並關閉，絕不殘留
+        healed_conn.closed = True
+        DB._SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+        in_connect = threading.Event()
+        allow_connect_return = threading.Event()
+        late_conn = _Conn()
+        heal_result = {}
+
+        def slow_connect(*args, **kwargs):
+            in_connect.set()
+            allow_connect_return.wait(timeout=3.0)
+            return late_conn
+
+        def run_heal():
+            heal_result["ok"] = DB._maybe_heal_server_run_lock("main", "run_v11_create")
+
+        with mock.patch.object(DB.psycopg, "connect", side_effect=slow_connect):
+            th = threading.Thread(target=run_heal)
+            th.start()
+            self.assertTrue(in_connect.wait(timeout=3.0))
+            DB.release_server_run_lock()
+            allow_connect_return.set()
+            th.join(timeout=5.0)
+
+        self.assertFalse(heal_result.get("ok"))
+        self.assertIsNone(DB._SERVER_RUN_LOCK_CONN)
+        self.assertIsNone(DB._SERVER_RUN_LOCK_META)
+        self.assertTrue(late_conn.closed, "關機後遲到的自癒連線必須立即關閉不殘留")
+        self.assertTrue(any("pg_advisory_unlock" in s for s in late_conn.sqls))
+
+    def test_v11_02_connect_timeout_and_invalid_fd_readable(self):
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                pass
+
+            def fetchone(self):
+                return {"acquired": True}
+
+        class _Conn:
+            def __init__(self):
+                self.closed = False
+
+            def cursor(self):
+                return _Cur()
+
+            def close(self):
+                self.closed = True
+
+        DB.release_server_run_lock()
+        self.addCleanup(DB.release_server_run_lock)
+        with mock.patch.object(DB.psycopg, "connect", return_value=_Conn()) as m_conn:
+            self.assertTrue(DB.acquire_server_run_lock("main", "run_v11_timeout"))
+            self.assertEqual(m_conn.call_args.kwargs.get("connect_timeout"), 5)
+
+        class _BrokenFilenoConn:
+            def fileno(self):
+                raise OSError("bad file descriptor")
+
+        class _BadSelectConn:
+            def fileno(self):
+                return 99999
+
+        self.assertTrue(DB._is_conn_socket_readable(_BrokenFilenoConn()))
+        with mock.patch.object(DB.select, "select", side_effect=OSError("EBADF")):
+            self.assertTrue(DB._is_conn_socket_readable(_BadSelectConn()))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
