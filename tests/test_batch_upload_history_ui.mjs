@@ -2711,3 +2711,154 @@ test("v10 V10-03: overview rapid view-switch does not duplicate loadOverviewBatc
   assert.notEqual(r3, null, "遲到舊請求失敗不應回傳 null 觸發誤重試");
   assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "newest");
 });
+
+test("v09 V09-06: cancel during multi-segment browser upload stops immediately without registering remaining segments or sealing", async () => {
+  const makeFiles = count => Array.from({ length: count }, (_, i) => ({
+    name: `f${String(i).padStart(3, "0")}.pdf`,
+    webkitRelativePath: `dir/f${String(i).padStart(3, "0")}.pdf`,
+    size: 10 + i,
+    lastModified: 1000 + i,
+    _mockBlob: true,
+    _mockBase64: "YQ==",
+  }));
+
+  // 情境 1：第 1 段處理 process-item 期間按中斷 → 後續分段不再呼叫 register-segment、不呼叫 seal、250 檔原序留存
+  {
+    const regCalls = [];
+    const procCalls = [];
+    let cancelCalled = 0;
+    let sealCalled = 0;
+    const baseBatch = {
+      batch_id: "ub_v0906_s1", status: "running", expected_total: 450, total_files: 200,
+      manifest_sealed: false, success_count: 1, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 199, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 199, has_issues: true,
+    };
+    let sb;
+    sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...baseBatch, total_files: 0, success_count: 0, interrupted_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        regCalls.push(body.items.length);
+        return {
+          ok: true,
+          batch: { ...baseBatch, total_files: 200, pending_count: 200, interrupted_count: 0 },
+          registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+        };
+      }
+      if (p.endsWith("/process-item")) {
+        procCalls.push(body.item_id);
+        if (procCalls.length === 1) sb._getEl("btnCancelUpload").onclick();
+        return { ok: true, status: "success", report_kind: "settlement", batch: { ...baseBatch, success_count: procCalls.length } };
+      }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: { ...baseBatch, status: "cancelled" } }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(450);
+    await sb.addFiles(files);
+    await sb.analyze();
+
+    assert.deepEqual(regCalls, [200], "第 1 段中斷後絕不可續送第 2、3 段 register-segment");
+    assert.equal(sealCalled, 0, "中斷後不可呼叫 seal，批次須維持 manifest_sealed=false");
+    assert.equal(cancelCalled, 1, "中斷後須呼叫 cancel 結束已登記段落");
+    assert.deepEqual(
+      Array.from(sb.getUpFiles(), f => f.name),
+      files.slice(200).map(f => f.name),
+      "未登記尾段 250 檔須原序保留於 upFiles",
+    );
+    const progTxt = sb._getEl("upProgTxt").textContent;
+    const prevSub = sb._getEl("upPrevSub").textContent;
+    const scanMsg = sb._getEl("upScanMsg").textContent;
+    assert.ok(progTxt.includes("已立即停止") && progTxt.includes("250") && progTxt.includes("上傳歷史"), progTxt);
+    assert.ok(prevSub.includes("已立即停止") && prevSub.includes("250"), prevSub);
+    assert.ok(scanMsg.includes("已立即停止") && scanMsg.includes("250") && scanMsg.includes("上傳歷史"), scanMsg);
+    assert.ok(sb._toasts.some(t => t.err && t.msg.includes("已立即停止") && t.msg.includes("250") && t.msg.includes("上傳歷史")));
+  }
+
+  // 情境 2：第 1 段 register-segment 飛行中按中斷 → 返回後立即 break，不處理檔案、不送後續分段、不封存
+  {
+    const regCalls = [];
+    let procCalled = 0;
+    let cancelCalled = 0;
+    let sealCalled = 0;
+    let resolveReg;
+    const baseBatch = {
+      batch_id: "ub_v0906_s2", status: "running", expected_total: 450, total_files: 200,
+      manifest_sealed: false, success_count: 0, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 200, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 200, has_issues: true,
+    };
+    const sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...baseBatch, total_files: 0, interrupted_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        regCalls.push(body.items.length);
+        return await new Promise(resolve => {
+          resolveReg = () => resolve({
+            ok: true,
+            batch: { ...baseBatch, pending_count: 200, interrupted_count: 0 },
+            registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+          });
+        });
+      }
+      if (p.endsWith("/process-item")) { procCalled++; return { ok: true, status: "success", batch: baseBatch }; }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: { ...baseBatch, status: "cancelled" } }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(450);
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(regCalls.length, 1, "第 1 段 register-segment 應已在飛行中");
+    sb._getEl("btnCancelUpload").onclick();
+    resolveReg();
+    await runP;
+
+    assert.deepEqual(regCalls, [200], "register-segment 飛行中取消，返回後立即 break 不續送後續分段");
+    assert.equal(procCalled, 0, "飛行中取消不應啟動本段 process-item");
+    assert.equal(sealCalled, 0, "不可呼叫 seal");
+    assert.equal(cancelCalled, 1, "應呼叫 cancel 處理已登記段");
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), files.slice(200).map(f => f.name));
+    assert.ok(sb._getEl("upProgTxt").textContent.includes("已立即停止") && sb._getEl("upProgTxt").textContent.includes("250"));
+  }
+
+  // 情境 3：create 飛行中按中斷 → 0 次 register-segment、0 次 seal、全部 250 檔原序留存
+  {
+    let regCalled = 0;
+    let sealCalled = 0;
+    let cancelCalled = 0;
+    let resolveCreate;
+    const baseBatch = {
+      batch_id: "ub_v0906_s3", status: "cancelled", expected_total: 250, total_files: 0,
+      manifest_sealed: false, success_count: 0, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 0, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 0, has_issues: true,
+    };
+    const sb = createUploadSandbox(async (_, p) => {
+      if (p.endsWith("/create")) {
+        return await new Promise(resolve => {
+          resolveCreate = () => resolve({ ok: true, batch: { ...baseBatch, status: "running" } });
+        });
+      }
+      if (p.endsWith("/register-segment")) { regCalled++; return { ok: true, batch: baseBatch, registered: [] }; }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: baseBatch }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(250);
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    sb._getEl("btnCancelUpload").onclick();
+    resolveCreate();
+    await runP;
+
+    assert.equal(regCalled, 0, "create 飛行中取消應完全不送任何 register-segment");
+    assert.equal(sealCalled, 0);
+    assert.equal(cancelCalled, 1);
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), files.map(f => f.name));
+  }
+});
