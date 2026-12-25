@@ -278,6 +278,16 @@ def collect(paths, base, tables, commit=False, preparsed=None):
     fee_cols = _cols(base, tables["Service Fee Details"])
     adj_cols = _cols(base, tables["Adjustment"])
     det_cols = _cols(base, tables["Adjustment Detail"])
+    if commit:
+        DB.assert_required_upload_tables(
+            {
+                tables["Income"]: inc_cols,
+                tables["Service Fee Details"]: fee_cols,
+                tables["Adjustment"]: adj_cols,
+                tables["Adjustment Detail"]: det_cols,
+            },
+            ledger=base,
+        )
 
     sum_idx = {(V.s(r.get("賣場帳號")), d10(r.get("期間起"))): r["record_id"]
                for r in DB.find_income_summaries_by_accts(base, accts)}

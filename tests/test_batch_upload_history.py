@@ -293,6 +293,524 @@ class TestBatchUploadPureUnit(unittest.TestCase):
         self.assertEqual(m2["index"], 1)
         self.assertEqual(m2["file_fingerprint"], "9:8")
 
+    def test_v09_01_server_bind_before_recovery_and_advisory_lock_liveness(self):
+        import workbench_server as SRV
+
+        # 1) 綁埠失敗時，不可呼叫 acquire_server_run_lock 或 recover_stale_upload_batches
+        with mock.patch.object(DB, "get_pool"), \
+             mock.patch.object(SRV, "_B", return_value="main"), \
+             mock.patch.object(SRV, "ThreadingHTTPServer", side_effect=OSError("Address already in use")), \
+             mock.patch.object(DB, "acquire_server_run_lock") as m_acq, \
+             mock.patch.object(DB, "recover_stale_upload_batches") as m_rec:
+            with self.assertRaises(OSError):
+                SRV.run_workbench_server()
+            m_acq.assert_not_called()
+            m_rec.assert_not_called()
+
+        # 2) 綁埠成功後，依序：綁埠 → 取得獨立長連線諮詢鎖 → 啟動復原 → serve_forever → finally 釋放鎖
+        order = []
+
+        class _FakeServer:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def serve_forever(self):
+                order.append("serve")
+
+        def _fake_bind(addr, handler):
+            order.append("bind")
+            return _FakeServer()
+
+        with mock.patch.object(DB, "get_pool"), \
+             mock.patch.object(SRV, "_B", return_value="main"), \
+             mock.patch.object(SRV, "ThreadingHTTPServer", side_effect=_fake_bind), \
+             mock.patch.object(DB, "acquire_server_run_lock", side_effect=lambda l, r: order.append("lock") or True), \
+             mock.patch.object(DB, "recover_stale_upload_batches", side_effect=lambda l, r: order.append("recover") or 0), \
+             mock.patch.object(DB, "release_server_run_lock", side_effect=lambda: order.append("release")):
+            SRV.run_workbench_server()
+        self.assertEqual(order, ["bind", "lock", "recover", "serve", "release"])
+
+        # 3) 獨立長連線諮詢鎖不經連線池、不隨 close_pool 釋放；is_server_run_alive 取得後立即解鎖
+        fake_calls = []
+
+        class _FakeCur:
+            def __init__(self, acquire_result=True):
+                self.acquire_result = acquire_result
+                self._last = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                fake_calls.append((sql.strip(), params))
+                if "pg_try_advisory_lock" in sql:
+                    self._last = {"acquired": self.acquire_result}
+                else:
+                    self._last = {"ok": 1}
+
+            def fetchone(self):
+                return self._last
+
+        class _FakeConn:
+            def __init__(self):
+                self.closed = False
+
+            def cursor(self):
+                return _FakeCur(acquire_result=True)
+
+            def close(self):
+                self.closed = True
+
+        fake_conn = _FakeConn()
+        DB.release_server_run_lock()
+        try:
+            with mock.patch.object(DB.psycopg, "connect", return_value=fake_conn) as m_conn:
+                self.assertTrue(DB.acquire_server_run_lock("main", "run_proc_a"))
+                self.assertEqual(m_conn.call_count, 1)
+                self.assertTrue(m_conn.call_args.kwargs.get("autocommit"))
+                DB.close_pool()
+                self.assertFalse(fake_conn.closed, "close_pool 不得關閉獨立的行程諮詢鎖長連線")
+            DB.release_server_run_lock()
+            self.assertTrue(fake_conn.closed)
+            self.assertTrue(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
+        finally:
+            DB.release_server_run_lock()
+
+        # is_server_run_alive: locked elsewhere -> alive (True); acquirable -> immediately unlocked & dead (False)
+        fake_calls.clear()
+        self.assertTrue(DB.is_server_run_alive(_FakeCur(acquire_result=False), "main", "run_a", current_run_id="run_b"))
+        self.assertFalse(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
+        fake_calls.clear()
+        self.assertFalse(DB.is_server_run_alive(_FakeCur(acquire_result=True), "main", "run_dead", current_run_id="run_b"))
+        self.assertTrue(any("pg_try_advisory_lock" in sql for sql, _ in fake_calls))
+        self.assertTrue(any("pg_advisory_unlock" in sql for sql, _ in fake_calls))
+        self.assertTrue(DB.is_server_run_alive(_FakeCur(acquire_result=True), "main", "run_b", current_run_id="run_b"))
+
+        # 4) _recover_stale_upload_batches_full：行程 A 存活時，行程 B 不得標記其 running 批次為 stale
+        class _RecoveryFakeCur:
+            def __init__(self):
+                self._rows = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                if "FROM t_upload_batch\n" in sql or "FROM t_upload_batch\r\n" in sql:
+                    self._rows = [
+                        {"batch_id": "ub_alive", "server_run_id": "run_A"},
+                        {"batch_id": "ub_dead", "server_run_id": "run_DEAD"},
+                    ]
+                else:
+                    self._rows = []
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+        class _RecoveryFakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _RecoveryFakeCur()
+
+            def rollback(self):
+                pass
+
+        class _RecoveryFakePool:
+            def connection(self):
+                return _RecoveryFakeConn()
+
+        interrupted_bids = []
+        with mock.patch.object(DB, "_resolve_pending_commit_watches"), \
+             mock.patch.object(DB, "get_pool", return_value=_RecoveryFakePool()), \
+             mock.patch.object(DB, "_assert_single_ledger_write"), \
+             mock.patch.object(DB, "is_server_run_alive", side_effect=lambda c, l, t, current_run_id="": t == "run_A"), \
+             mock.patch.object(
+                 DB, "_recover_interrupt_items_batch",
+                 side_effect=lambda l, bid, stale=True, current_run_id="": interrupted_bids.append((bid, stale)) or "done",
+             ):
+            out = DB._recover_stale_upload_batches_full("main", "run_B")
+        self.assertEqual(out["recovered"], 1)
+        self.assertEqual(interrupted_bids, [("ub_dead", True)])
+
+    def test_v09_02_writable_fields_sync_and_missing_catalog_guard(self):
+        import income_sheets as IS
+        import workbench_server as SRV
+
+        # 1) WRITABLE_FIELDS 與各表必填查重／關聯鍵完全同步
+        for tbl, req_cols in DB.REQUIRED_UPLOAD_FIELDS.items():
+            wf = set(DB.WRITABLE_FIELDS.get(tbl, ()))
+            missing = [c for c in req_cols if c not in wf]
+            self.assertEqual(missing, [], f"WRITABLE_FIELDS[{tbl}] 缺少必要鍵：{missing}")
+
+        # 2) 缺 table_fields.json 時，所有業務表守衛皆拋 ValueError
+        with mock.patch.object(DB, "_FIELDS_CATALOG", {}):
+            for tbl in ("10 對帳單彙總", "11 對帳單明細", "12 稅單明細", "Summary", "Income", "Service Fee Details", "Adjustment", "Adjustment Detail"):
+                with self.assertRaises(ValueError) as cm:
+                    DB.assert_required_upload_fields(tbl)
+                self.assertIn("table_fields.json", str(cm.exception))
+
+            # 批次對帳單寫入前即拒絕（不進入 DB.run_upload_item_transaction）
+            with mock.patch.object(DB, "run_upload_item_transaction") as m_tx:
+                with self.assertRaises(ValueError):
+                    UB._process_settlement_prepared_atomic(
+                        "main", "ub1", "it1", {}, 1,
+                        {"賣場帳號": "shop_a", "銷帳序號": "S001"},
+                        [{"訂單編號": "ORD1"}],
+                        "shop_a", "S001", "STL-shop_a-S001",
+                        "dummy.pdf", "dummy.pdf", "a" * 64,
+                        UB._writable_fields_set("main", "T_STL"),
+                        UB._writable_fields_set("main", "T_STD"),
+                    )
+                m_tx.assert_not_called()
+
+            # 舊入口 income_sheets.collect(commit=True) 缺目錄拒絕且不呼叫 batch_create
+            preparsed = [{
+                "acct": "shop_a", "start": "2026/12/01", "end": "2026/12/31", "ym": "202612",
+                "file": "inc.xlsx",
+                "income": [{"序號": 1, "訂單編號": "ORD1"}],
+                "fee": [],
+                "adj_total": -10,
+                "adj_rows": [{"序號": 1, "金額": -10}],
+            }]
+            with mock.patch.object(DB, "find_income_by_orders", return_value=[]), \
+                 mock.patch.object(DB, "find_service_fees_by_orders", return_value=[]), \
+                 mock.patch.object(DB, "find_adjustments_by_accts", return_value=[]), \
+                 mock.patch.object(DB, "find_adjustment_details_by_idents", return_value=set()), \
+                 mock.patch.object(DB, "find_income_summaries_by_accts", return_value=[]), \
+                 mock.patch.object(IS.V, "batch_create") as m_bc:
+                with self.assertRaises(ValueError):
+                    IS.collect(
+                        ["inc.xlsx"], "main",
+                        {
+                            "Summary": "Summary", "Income": "Income",
+                            "Service Fee Details": "Service Fee Details",
+                            "Adjustment": "Adjustment", "Adjustment Detail": "Adjustment Detail",
+                        },
+                        commit=True, preparsed=preparsed,
+                    )
+                m_bc.assert_not_called()
+
+            # 舊入口 settlement_ingest 缺目錄拒絕且不建立對帳單
+            with mock.patch.object(SRV, "_B", return_value="main"), \
+                 mock.patch.object(SRV, "parse_settlement", return_value=({"賣場帳號": "shop_a", "銷帳序號": "S001"}, [{"訂單編號": "O1"}], [], "coord")), \
+                 mock.patch("field_validate.validate", return_value=(True, [])), \
+                 mock.patch.object(DB, "business_locks", return_value=mock.MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: None)), \
+                 mock.patch.object(SRV.V, "batch_create") as m_bc_stl:
+                with self.assertRaises(ValueError):
+                    SRV.settlement_ingest(["stl.pdf"])
+                m_bc_stl.assert_not_called()
+
+        # 3) 即使 table_fields.json 存在，若缺少關鍵查重或父表關聯欄位也必須拒絕
+        with self.assertRaises(ValueError) as cm_key:
+            DB.assert_required_upload_fields("11 對帳單明細", writable_cols={"訂單編號", "來源檔案"})
+        self.assertIn("對帳單彙總", str(cm_key.exception))
+        with self.assertRaises(ValueError) as cm_adj:
+            DB.assert_required_upload_fields("Adjustment Detail", writable_cols={"賣家帳號", "關聯：Adjustment"})
+        self.assertIn("識別", str(cm_adj.exception))
+
+    def test_v09_03_namespaced_cache_epoch_and_single_flight_tax_lookups(self):
+        import threading
+        import wb_cache as WC
+
+        WC._cache_clear()
+        self.addCleanup(WC._cache_clear)
+
+        # 1) 4 執行緒冷啟併發 + 查詢途中反覆呼叫 _cache_clear("tax", "taxstat", "tax_nos")
+        #    → 單飛鎖保證僅掃描「01 公司」一次，且 tax 清除不影響 dimensions 寫入與命中
+        calls = {"company": 0, "personal": 0}
+        in_query = threading.Event()
+        allow_finish = threading.Event()
+
+        def slow_company_index(ledger):
+            calls["company"] += 1
+            in_query.set()
+            allow_finish.wait(timeout=3.0)
+            return {"12345678": {"測試公司"}}
+
+        def slow_personal_index(ledger):
+            calls["personal"] += 1
+            return []
+
+        barrier = threading.Barrier(4)
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=3.0)
+                results.append(UB._get_tax_company_lookups("main"))
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(UB.TR, "company_index", side_effect=slow_company_index), \
+             mock.patch.object(UB.TR, "personal_company_index", side_effect=slow_personal_index):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            self.assertTrue(in_query.wait(timeout=3.0))
+            for _ in range(5):
+                WC._cache_clear("tax", "taxstat", "tax_nos")
+            allow_finish.set()
+            for t in threads:
+                t.join(timeout=5.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 4)
+            self.assertEqual(calls["company"], 1, "單飛鎖應保證 4 執行緒冷啟僅掃描 01 公司 1 次")
+            self.assertEqual(calls["personal"], 1)
+            # 快取應成功寫入並命中（不因中途 _cache_clear("tax", ...) 丟棄）
+            hit = UB._get_tax_company_lookups("main")
+            self.assertEqual(hit, ({"12345678": {"測試公司"}}, []))
+            self.assertEqual(calls["company"], 1)
+
+            # dimensions 清除或全清仍會正確失效
+            WC._cache_clear("dimensions")
+            UB._get_tax_company_lookups("main")
+            self.assertEqual(calls["company"], 2)
+
+            WC._cache_clear()
+            UB._get_tax_company_lookups("main")
+            self.assertEqual(calls["company"], 3)
+
+    def test_v09_04_and_v09_09_rebind_paging_inplace_lockfree_hash_invalid_index_and_concurrency(self):
+        import hashlib
+        import threading
+
+        # 1) FolderSessionManager.get_invalid_entry 使用 invalid_by_rel O(1) 查詢
+        fm = UB.FolderSessionManager()
+        invalids = [{"relative_path": f"root/bad_{i}.pdf", "file_name": f"bad_{i}.pdf", "reason": "空檔"} for i in range(500)]
+        info = fm.create_session_from_entries("", "inv_test", [], invalid_entries=invalids)
+        sid = info["session_id"]
+        try:
+            sess = fm.get_session(sid)
+            self.assertIn("invalid_by_rel", sess)
+            self.assertEqual(len(sess["invalid_by_rel"]), 500)
+            hit = fm.get_invalid_entry(sid, "root/bad_499.pdf")
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit["file_name"], "bad_499.pdf")
+            self.assertIsNone(fm.get_invalid_entry(sid, "root/not_exists.pdf"))
+        finally:
+            fm.close_session(sid)
+
+        # 2) get_match_page 在 REBIND_SESSIONS._lock 外算磁碟 SHA-256，且僅就地更新當頁切片
+        mgr = UB.RebindSessionManager()
+        rid = mgr.create("ub_perf", "local_session", session_id="fs_fake")
+        unreg_list = [
+            {
+                "relative_path": f"root/f_{i:04d}.pdf",
+                "file_name": f"f_{i:04d}.pdf",
+                "file_size": 100 + i,
+                "file_mtime_ms": 1000 + i,
+                "file_fingerprint": f"{100 + i}:{1000 + i}",
+                "file_sha256": "",
+                "report_kind": "tax",
+                "scan_failed": False,
+            }
+            for i in range(250)
+        ]
+        mgr.store_match_result(
+            rid,
+            {
+                "ok": True, "batch_id": "ub_perf", "matched_total": 0,
+                "matched_items": [], "changed_items": [],
+                "unregistered_candidates": unreg_list,
+                "batch_state": {"expected_total": 250, "total_files": 0, "manifest_sealed": False},
+            },
+            session_id="fs_fake",
+            unregistered_map={c["relative_path"]: dict(c) for c in unreg_list},
+        )
+        hash_entered = threading.Event()
+        hash_release = threading.Event()
+        lock_acquired_while_hashing = {"ok": False}
+
+        def fake_sha(session_id, rel):
+            if rel == "root/f_0000.pdf":
+                hash_entered.set()
+                hash_release.wait(timeout=3.0)
+            return hashlib.sha256(rel.encode("utf-8")).hexdigest()
+
+        page_out = {}
+
+        def fetch_page():
+            page_out["res"] = mgr.get_match_page(rid, offset=0, limit=0, changed_limit=0, unregistered_offset=0, unregistered_limit=50)
+
+        with mock.patch.object(UB.FOLDER_SESSIONS, "file_sha256_for_rel", side_effect=fake_sha):
+            th = threading.Thread(target=fetch_page)
+            th.start()
+            self.assertTrue(hash_entered.wait(timeout=3.0))
+            # 另一執行緒此時應能立即取得 mgr._lock（證明磁碟 SHA 計算在鎖外）
+            if mgr._lock.acquire(timeout=1.0):
+                lock_acquired_while_hashing["ok"] = True
+                mgr._lock.release()
+            hash_release.set()
+            th.join(timeout=5.0)
+
+        self.assertTrue(lock_acquired_while_hashing["ok"], "磁碟 SHA-256 必須在 REBIND_SESSIONS._lock 外計算")
+        res = page_out["res"]
+        self.assertEqual(len(res["unregistered_candidates"]), 50)
+        self.assertEqual(res["unregistered_candidates"][0]["file_sha256"], hashlib.sha256(b"root/f_0000.pdf").hexdigest())
+        # 第 2 頁尚未觸及，確認未全量重算或掃描其他頁
+        with mgr._lock:
+            raw_s = mgr._sessions[rid]
+            self.assertEqual(raw_s["unregistered_candidates"][0]["file_sha256"], hashlib.sha256(b"root/f_0000.pdf").hexdigest())
+            self.assertEqual(raw_s["unregistered_candidates"][60]["file_sha256"], "")
+
+        # 3) register_rebind_missing 延遲壓縮 + 鎖內更新（與 get_match_page / prune_expired 併發安全）
+        with mock.patch.object(UB, "REBIND_SESSIONS", mgr):
+            rid_b = mgr.create("ub_conc", "browser_files")
+            cands = []
+            for i in range(60):
+                rel = f"b/f_{i:03d}.pdf"
+                sha = hashlib.sha256(rel.encode("utf-8")).hexdigest()
+                cands.append({
+                    "relative_path": rel, "file_name": f"f_{i:03d}.pdf",
+                    "file_size": 10 + i, "file_mtime_ms": 2000 + i,
+                    "file_fingerprint": f"{10 + i}:{2000 + i}",
+                    "file_sha256": sha, "report_kind": "tax", "scan_failed": False,
+                })
+            mgr.store_match_result(
+                rid_b,
+                {
+                    "ok": True, "batch_id": "ub_conc", "matched_total": 0,
+                    "matched_items": [], "changed_items": [],
+                    "unregistered_candidates": list(cands),
+                    "batch_state": {"expected_total": 60, "total_files": 0, "manifest_sealed": False},
+                },
+                unregistered_map={c["relative_path"]: dict(c) for c in cands},
+            )
+
+            def fake_reg_db(ledger, bid, items, expected_total=None, seal_when_full=True, server_run_id=""):
+                return {
+                    "registered": [{"relative_path": it["relative_path"], "item_id": "it_" + it["file_name"]} for it in items],
+                    "inserted_count": len(items),
+                    "batch": {"batch_id": bid, "expected_total": 60, "total_files": len(items), "manifest_sealed": False},
+                }
+
+            conc_errs = []
+            with mock.patch.object(DB, "register_rebind_batch_items", side_effect=fake_reg_db), \
+                 mock.patch.object(DB, "mark_upload_items_rebind_required"), \
+                 mock.patch.object(DB, "get_upload_batch_internal", return_value={"batch_id": "ub_conc", "expected_total": 60, "total_files": 20, "manifest_sealed": False}):
+                # 先確認第一批 20 筆：commit_register_missing 標記 dirty 而非當場重建整份串列
+                p_chunk1 = [c["relative_path"] for c in cands[:20]]
+                c_chunk1 = {c["relative_path"]: {"file_size": c["file_size"], "file_fingerprint": c["file_fingerprint"], "file_sha256": c["file_sha256"]} for c in cands[:20]}
+                r1 = UB.register_rebind_missing("main", "ub_conc", rid_b, p_chunk1, confirmations=c_chunk1)
+                self.assertTrue(r1["ok"])
+                with mgr._lock:
+                    self.assertTrue(mgr._sessions[rid_b]["unregistered_dirty"])
+
+                # 併發執行第二批補列、分頁讀取、過期清理，驗證無資料競態
+                p_chunk2 = [c["relative_path"] for c in cands[20:40]]
+                c_chunk2 = {c["relative_path"]: {"file_size": c["file_size"], "file_fingerprint": c["file_fingerprint"], "file_sha256": c["file_sha256"]} for c in cands[20:40]}
+
+                def t_confirm():
+                    try:
+                        UB.register_rebind_missing("main", "ub_conc", rid_b, p_chunk2, confirmations=c_chunk2)
+                    except Exception as e:
+                        conc_errs.append(e)
+
+                def t_page():
+                    try:
+                        for _ in range(15):
+                            mgr.get_match_page(rid_b, offset=0, limit=0, changed_limit=0, unregistered_offset=0, unregistered_limit=10)
+                    except Exception as e:
+                        conc_errs.append(e)
+
+                def t_prune():
+                    try:
+                        for _ in range(15):
+                            mgr.prune_expired()
+                    except Exception as e:
+                        conc_errs.append(e)
+
+                ts = [threading.Thread(target=t_confirm), threading.Thread(target=t_page), threading.Thread(target=t_prune)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join(timeout=5.0)
+                self.assertEqual(conc_errs, [])
+                pg_final = mgr.get_match_page(rid_b, offset=0, limit=0, changed_limit=0, unregistered_offset=0, unregistered_limit=100)
+                self.assertEqual(pg_final["unregistered_total"], 20)
+                self.assertEqual([c["relative_path"] for c in pg_final["unregistered_candidates"]], [c["relative_path"] for c in cands[40:]])
+
+    def test_v09_08_escape_ilike_pattern_literals(self):
+        self.assertEqual(DB._escape_ilike_pattern("shop_a"), r"shop\_a")
+        self.assertEqual(DB._escape_ilike_pattern("100%_fee\\x"), r"100\%\_fee\\x")
+
+        executed = []
+
+        class _SqlCur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=None):
+                executed.append((sql, list(params or [])))
+
+            def fetchone(self):
+                if executed and "FROM t_upload_batch WHERE ledger_code" in executed[-1][0]:
+                    return {
+                        "batch_id": "ub_1", "ledger_code": "main", "source_mode": "local_folder",
+                        "source_label": "shop_a", "status": "completed", "total_files": 1,
+                        "expected_total": 1, "manifest_sealed": True, "segment_size": 200,
+                        "pending_count": 0, "running_count": 0, "success_count": 1,
+                        "duplicate_count": 0, "review_count": 0, "failed_count": 0,
+                        "interrupted_count": 0, "cancel_requested": False, "note": "",
+                        "created_at": None, "updated_at": None, "finished_at": None,
+                    }
+                return {"c": 0, "total_batches": 0, "total_files": 0, "issue_batches": 0, "retryable_files": 0, "review_files": 0}
+
+            def fetchall(self):
+                return []
+
+        class _SqlConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _SqlCur()
+
+        class _SqlPool:
+            def connection(self):
+                return _SqlConn()
+
+        with mock.patch.object(DB, "get_pool", return_value=_SqlPool()):
+            DB.list_upload_batches("main", q="shop_a%\\1")
+            DB.get_upload_batch_detail("main", "ub_1", q="100%_a\\b")
+
+        ilike_queries = [(sql, params) for sql, params in executed if "ILIKE" in sql]
+        self.assertGreaterEqual(len(ilike_queries), 4)
+        for sql, params in ilike_queries:
+            self.assertIn("ESCAPE '\\'", sql)
+            self.assertTrue(any(r"\_" in str(p) and r"\%" in str(p) and r"\\" in str(p) for p in params))
+
+    def test_v09_10_removed_broken_fast_ledger_helper(self):
+        self.assertFalse(hasattr(DB, "_check_single_ledger_fast"))
+        self.assertFalse(hasattr(DB, "_build_fast_ledger_conflict_sql"))
+        self.assertFalse(hasattr(DB, "_FAST_LEDGER_CONFLICT_SQL"))
+        self.assertFalse(hasattr(DB, "_FAST_LEDGER_PARAM_COUNT"))
+        self.assertTrue(callable(DB._supports_fast_ledger_probe))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

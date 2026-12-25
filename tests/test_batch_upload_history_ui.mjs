@@ -125,7 +125,7 @@ function createUploadSandbox(apiHandler) {
   vm.runInContext(upSrc, sandbox, { filename: "upload.js" });
   vm.runInContext(uhSrc, sandbox, { filename: "upload_history.js" });
   const exported = vm.runInContext(
-    "({ BoundedUploadLog, normalizeUploadRelPath, formatUploadBatchStatus, addFiles, analyze, getUpFiles: () => upFiles, UH_STATE, loadUploadHistory, loadUploadBatchDetail, openUploadBatchDetail, handleRebindBrowserFiles, handleRebindLocalFolder, renderRebindMatchSummary, runReboundRetry, fetchRebindMatchPage, exportUploadBatchFailed, clearRebindState, MAX_UPLOAD_LOG_LINES, UPLOAD_LOG_PAGE_SIZE, setUploadCancelRequested: (v) => { uploadCancelRequested = Boolean(v); }, getUpQ: () => upQ, getUpScanFailures: () => upScanFailures, uhFmtTs, sha256HexBytes })",
+    "({ BoundedUploadLog, normalizeUploadRelPath, formatUploadBatchStatus, addFiles, analyze, getUpFiles: () => upFiles, UH_STATE, loadUploadHistory, loadUploadBatchDetail, openUploadBatchDetail, handleRebindBrowserFiles, handleRebindLocalFolder, renderRebindMatchSummary, runReboundRetry, fetchRebindMatchPage, exportUploadBatchFailed, clearRebindState, MAX_UPLOAD_LOG_LINES, UPLOAD_LOG_PAGE_SIZE, setUploadCancelRequested: (v) => { uploadCancelRequested = Boolean(v); }, getUpQ: () => upQ, getUpScanFailures: () => upScanFailures, uhFmtTs, sha256HexBytes, fileSha256Hex, noteUploadReport, refreshAffectedPagesAfterUpload, refreshUploadedReportsForView, hasPendingOverviewBatchRefresh, uploadAttemptDetails })",
     sandbox
   );
   Object.assign(sandbox, exported);
@@ -2454,4 +2454,172 @@ test("成功重試後展開先前失敗原因，保留最近 20 筆並轉義訊�
   assert.ok(!html.includes("已截斷") && !html.includes("<b>"));
   assert.ok(html.indexOf("第 21 次") < html.indexOf("第 20 次"));
   assert.equal(sb.uploadAttemptDetails({ attempt_history: [] }), "");
+});
+
+test("v09 V09-05: fileSha256Hex prefers crypto.subtle.digest and falls back to pure JS with identical digest and event-loop yield", async () => {
+  const nodeCrypto = await import("node:crypto");
+  const sample = new TextEncoder().encode("shopee-v09-sha256-payload-驗證測試-1234567890");
+  const expected = nodeCrypto.createHash("sha256").update(sample).digest("hex");
+
+  // 1) 優先使用原生 crypto.subtle.digest
+  const sbNative = createUploadSandbox(async () => ({ ok: true }));
+  let subtleCalls = 0;
+  sbNative.crypto = {
+    subtle: {
+      async digest(alg, data) {
+        subtleCalls++;
+        assert.equal(alg, "SHA-256");
+        return await globalThis.crypto.subtle.digest(alg, data);
+      },
+    },
+  };
+  const hNative = await sbNative.fileSha256Hex({ async arrayBuffer() { return sample.buffer.slice(0); } });
+  assert.equal(subtleCalls, 1);
+  assert.equal(hNative, expected);
+
+  // 2) crypto.subtle 不可用（或拋錯）時回退純 JS sha256HexBytes，雜湊完全一致且有讓出事件迴圈
+  const sbFallback = createUploadSandbox(async () => ({ ok: true }));
+  let yieldTicks = 0;
+  sbFallback.setTimeout = (fn, ms) => {
+    if (ms === 0) yieldTicks++;
+    return setTimeout(fn, ms);
+  };
+  sbFallback.crypto = {
+    subtle: {
+      async digest() { throw new Error("insecure origin"); },
+    },
+  };
+  const hFallback = await sbFallback.fileSha256Hex({ async arrayBuffer() { return sample.buffer.slice(0); } });
+  assert.equal(hFallback, expected);
+  assert.equal(hFallback, hNative);
+  assert.ok(yieldTicks >= 1, "純 JS 回退應讓出事件迴圈");
+
+  // 3) handleRebindBrowserFiles 多批（> 32 檔）雜湊時，批次間讓出事件迴圈
+  let chunkYields = 0;
+  const sbBatch = createUploadSandbox(async (_, p) => {
+    if (p.endsWith("/rebind-open")) return { ok: true, rebind_id: "rb_v0905" };
+    if (p.endsWith("/rebind-candidates")) return { ok: true, received: 40 };
+    if (p.endsWith("/rebind-match")) {
+      return {
+        ok: true, rebind_id: "rb_v0905", matched_total: 0, matched_items: [],
+        changed_total: 0, changed_items: [], unregistered_total: 0, unregistered_candidates: [],
+        next_offset: null, changed_next_offset: null, unregistered_next_offset: null,
+      };
+    }
+    return { ok: true };
+  });
+  sbBatch.crypto = globalThis.crypto;
+  sbBatch.setTimeout = (fn, ms) => {
+    if (ms === 0) chunkYields++;
+    return setTimeout(fn, ms);
+  };
+  sbBatch.UH_STATE.activeBatchId = "ub_v0905";
+  const manyFiles = Array.from({ length: 40 }, (_, i) => ({
+    name: `f_${i}.pdf`,
+    size: sample.byteLength,
+    lastModified: 1000 + i,
+    async arrayBuffer() { return sample.buffer.slice(0); },
+  }));
+  await sbBatch.handleRebindBrowserFiles(manyFiles, []);
+  assert.ok(chunkYields >= 1, "批次雜湊之間應讓出事件迴圈避免凍結主執行緒");
+});
+
+test("v09 V09-07: overview refreshes loadOverviewBatch(true), loadTax returns null on error, and noteUploadReport prefers backend report_kind", async () => {
+  // 1) noteUploadReport 優先使用後端回覆之 report_kind（不因檔名為 .xlsx 誤標兩種報表）
+  const sb = createUploadSandbox(async (_, p, body) => {
+    const batch = { batch_id: "ub_v0907", expected_total: 1, total_files: 1, success_count: 1, status: "completed" };
+    if (p.endsWith("/create")) return { ok: true, batch };
+    if (p.endsWith("/register-segment")) {
+      return { ok: true, batch, registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_1" })) };
+    }
+    if (p.endsWith("/process-item")) {
+      return { ok: true, batch, status: "success", report_kind: "income", message: "ok" };
+    }
+    return { ok: true, batch };
+  });
+  const calls = [];
+  sb.loadTax = async f => { calls.push(["tax", f]); return { ok: true }; };
+  sb.loadSettlements = async f => { calls.push(["stl", f]); return { ok: true }; };
+  sb.loadIncomeList = async f => { calls.push(["inc", f]); return { ok: true }; };
+  sb.loadWalletList = async f => { calls.push(["wlt", f]); return { ok: true }; };
+  let failOvOnce = true;
+  sb.loadOverviewBatch = async f => {
+    calls.push(["ov", f]);
+    if (failOvOnce) { failOvOnce = false; return null; }
+    return { ok: true };
+  };
+  await sb.addFiles([{ name: "report_202612.xlsx", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" }]);
+  await sb.analyze();
+
+  // 僅標記 income（以及 overview_batch），不誤標 wallet
+  assert.equal(sb.refreshUploadedReportsForView("wlt"), false);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), true);
+
+  // 切到 overview：同時刷新 loadIncomeList(true) 與 loadOverviewBatch(true)；首次 loadOverviewBatch 回 null 須保留重試
+  sb._getEl("v-overview").classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["inc", true], ["ov", true]]);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), true, "loadOverviewBatch 失敗回 null 應保留重試旗標");
+
+  // 再次進入 overview：只補刷 loadOverviewBatch(true) 並清掉旗標
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["inc", true], ["ov", true], ["ov", true]]);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), false);
+  assert.equal(sb.refreshUploadedReportsForView("overview"), false);
+
+  // 2) 先看 inc 再切 overview：overview 仍須觸發 loadOverviewBatch(true)
+  calls.length = 0;
+  sb.refreshAffectedPagesAfterUpload(new Set(["wallet"]));
+  assert.equal(sb.refreshUploadedReportsForView("wlt"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["wlt", true]]);
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["wlt", true], ["ov", true]]);
+
+  // 3) 驗證 static/js/pages/tax.js 的 loadTax 失敗分支確實回傳 null，成功回傳資料
+  const taxEls = new Map();
+  const getTaxEl = id => {
+    if (!taxEls.has(id)) taxEls.set(id, makeEl(id));
+    return taxEls.get(id);
+  };
+  let failFetch = true;
+  const taxSandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, Error, Promise, encodeURIComponent,
+    API_BASE: "http://127.0.0.1:8766",
+    KIC: { doc: "", coin: "", act: "", turn: "" },
+    document: { getElementById: getTaxEl, querySelector: () => null, querySelectorAll: () => [] },
+    pgRender: () => {}, pgBind: () => {}, pgState: () => ({ page: 0, size: 20 }),
+    cacheLoad: () => null, cacheSave: () => {},
+    _ovRefresh: () => {}, goUpload: () => {}, esc: s => String(s ?? ""), api: async () => ({ ok: true }), toast: () => {},
+    uiConfirm: async () => true, kpiCard: () => "", kpiVal: () => "", kpiNum: String, fmtN: String, fmt0: String,
+    _bindSel: () => {}, _fillSel: () => {}, renderRuleCard: () => "",
+    fetch: async () => {
+      if (failFetch) throw new Error("network down");
+      return { async json() { return { ok: true, items: [], total: 0, filtered_total: 0, has_more: false }; } };
+    },
+  };
+  vm.createContext(taxSandbox);
+  const taxSrc = fs.readFileSync(path.join(ROOT, "static/js/pages/tax.js"), "utf8");
+  vm.runInContext(taxSrc, taxSandbox, { filename: "tax.js" });
+  const rFail = await taxSandbox.loadTax(true);
+  assert.equal(rFail, null, "loadTax 失敗必須明確回傳 null 以利延後刷新重試");
+  failFetch = false;
+  const rOk = await taxSandbox.loadTax(true);
+  assert.equal(rOk && rOk.ok, true);
+
+  // 4) 驗證 loadTax 失敗回傳 null 會讓 refreshUploadedReportsForView("tax") 重新排入待刷新
+  let taxRetryFail = true;
+  sb.loadTax = async () => {
+    if (taxRetryFail) { taxRetryFail = false; return null; }
+    return { ok: true };
+  };
+  sb.refreshAffectedPagesAfterUpload(new Set(["tax"]));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), true, "loadTax 回傳 null 後應再次觸發待刷新");
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), false);
 });

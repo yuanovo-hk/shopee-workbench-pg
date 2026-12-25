@@ -367,6 +367,7 @@ class FolderSessionManager:
             ordered.append(row)
 
         invalid_rows = []
+        invalid_by_rel = {}
         seen_invalid = set()
         for inv in (invalid_entries or ()):
             base_rel = _safe_display_rel(inv.get("relative_path") or inv.get("file_name") or "未命名檔案")
@@ -376,7 +377,7 @@ class FolderSessionManager:
                 rel = f"{base_rel} ({n})"
                 n += 1
             seen_invalid.add(rel)
-            invalid_rows.append({
+            inv_row = {
                 "relative_path": rel,
                 "file_name": _safe_display_name(inv.get("file_name") or os.path.basename(rel)),
                 "file_size": int(inv.get("file_size") or 0),
@@ -384,7 +385,9 @@ class FolderSessionManager:
                 "file_fingerprint": str(inv.get("file_fingerprint") or ""),
                 "report_kind": detect_report_kind_by_name(inv.get("file_name") or base_rel),
                 "reason": str(inv.get("reason") or "掃描失敗")[:200],
-            })
+            }
+            invalid_rows.append(inv_row)
+            invalid_by_rel[rel] = inv_row
 
         session = {
             "session_id": sid,
@@ -393,6 +396,7 @@ class FolderSessionManager:
             "entries": ordered,
             "by_rel": by_rel,
             "invalid_entries": invalid_rows,
+            "invalid_by_rel": invalid_by_rel,
             "skipped_summary": skipped_summary or {"ignored": 0, "invalid": 0, "unreadable": 0},
             "skipped_sample": skipped_sample or [],
             "created_at": now,
@@ -446,6 +450,10 @@ class FolderSessionManager:
             rel = normalize_relative_path(rel_path)
         except ValueError:
             rel = str(rel_path or "").strip()
+        by_rel = sess.get("invalid_by_rel")
+        if isinstance(by_rel, dict):
+            hit = by_rel.get(rel)
+            return dict(hit) if hit else None
         for inv in (sess.get("invalid_entries") or ()):
             if str(inv.get("relative_path") or "") == rel:
                 return dict(inv)
@@ -939,16 +947,34 @@ def _writable_fields_set(ledger, table_key):
     }
 
 
+_TAX_COMPANY_LOOKUPS_LOCKS_GUARD = threading.Lock()
+_TAX_COMPANY_LOOKUPS_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _tax_company_lookup_lock(ledger: str) -> threading.Lock:
+    key = str(ledger or "")
+    with _TAX_COMPANY_LOOKUPS_LOCKS_GUARD:
+        lk = _TAX_COMPANY_LOOKUPS_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _TAX_COMPANY_LOOKUPS_LOCKS[key] = lk
+        return lk
+
+
 def _get_tax_company_lookups(ledger):
-    """以快取讀取「01 公司」統編／自然人索引，避免十萬檔稅單每檔重讀主檔，並隨 _cache_clear 自動失效。"""
-    # 公司主檔異動會清除 dimensions，單張稅單入帳只清除 tax 系列。
+    """以快取＋單飛鎖讀取「01 公司」統編／自然人索引，避免十萬檔稅單併發重讀主檔，並隨 dimensions 失效。"""
+    # 公司主檔異動會清除 dimensions，單張稅單入帳只清除 tax 系列（分命名空間 epoch 互不干擾）。
     ck = f"dimensions:upload_company_lookups:{ledger}"
     cached = _cache_get(ck)
     if cached is not None:
         return cached
-    epoch = _cache_version()
-    data = (TR.company_index(ledger), TR.personal_company_index(ledger))
-    return _cache_put(ck, data, expected_epoch=epoch)
+    with _tax_company_lookup_lock(ledger):
+        cached = _cache_get(ck)
+        if cached is not None:
+            return cached
+        epoch = _cache_version("dimensions")
+        data = (TR.company_index(ledger), TR.personal_company_index(ledger))
+        return _cache_put(ck, data, expected_epoch=epoch)
 
 
 def _cmp_val(v):
@@ -1159,6 +1185,10 @@ def _process_settlement_prepared_atomic(
     acct, serial, rep_key, tmp_path, disp_name, file_sha256, sum_cols, det_cols,
     source_baseline=None,
 ):
+    DB.assert_required_upload_tables(
+        {"10 對帳單彙總": sum_cols, "11 對帳單明細": det_cols},
+        ledger=ledger,
+    )
     det_row_fields = ("類型", "訂單編號", "對帳月份", "買家支付商品金額", "買家支付運費金額", "買家退款金額", "賣場優惠券")
     det_doc_fields = ("蝦皮帳號", "銷帳序號", "對帳區間", "合計總金額", "應開立發票金額", "發票筆數", "服務費總金額")
     doc_vals = {k: fields_raw.get(k) for k in det_doc_fields if fields_raw.get(k) is not None}
@@ -1348,6 +1378,13 @@ def _process_wallet_payload_atomic(
     ledger, batch_id, item_id, item_row, claim_version, d, tmp_path, disp_name, file_sha256,
     source_baseline=None,
 ):
+    DB.assert_required_upload_tables(
+        {
+            "Transaction Report": _writable_fields_set(ledger, "T_TR"),
+            "Transaction Detail": _writable_fields_set(ledger, "T_TD"),
+        },
+        ledger=ledger,
+    )
     acct = d["賣家帳號"]
     start_d = d["開始日期"]
     end_d = d["結束日期"]
@@ -1556,12 +1593,19 @@ def _process_income_payload_atomic(
 
     sum_cols = _writable_fields_set(ledger, "T_INCSUM")
     inc_cols = _writable_fields_set(ledger, "T_INCOME")
-    # 部署時若漏了欄位目錄，備援欄位可能只含「賣場帳號」，寫入後將無法用賣家帳號查重。
-    if not {"賣家帳號", "期間起", "訂單編號", "序號"} <= inc_cols:
-        raise ValueError("進帳明細缺少查重欄位，請檢查 table_fields.json 並重新啟動工作台，未寫入")
     fee_cols = _writable_fields_set(ledger, "T_FEE")
     adj_cols = _writable_fields_set(ledger, "T_ADJ")
     det_cols = _writable_fields_set(ledger, "T_ADJD")
+    DB.assert_required_upload_tables(
+        {
+            "Summary": sum_cols,
+            "Income": inc_cols,
+            "Service Fee Details": fee_cols,
+            "Adjustment": adj_cols,
+            "Adjustment Detail": det_cols,
+        },
+        ledger=ledger,
+    )
 
     def _d10(v):
         return V.s(v)[:10].replace("-", "/")
@@ -1760,6 +1804,7 @@ def _validate_tax_prepared(ledger, parsed, tmp_path, disp_name):
     fields["報表識別號"] = f"TAX-{no}-{ym}" if ym else f"TAX-{no}"
 
     valid_cols = _writable_fields_set(ledger, "T_TAX")
+    DB.assert_required_upload_fields("12 稅單明細", writable_cols=valid_cols, ledger=ledger)
     if valid_cols:
         fields = {k: v for k, v in fields.items() if k in valid_cols}
 
@@ -2212,15 +2257,13 @@ def process_local_batch_segment(
     cur_after = max(0, int(after_seq or 0))
     confirm_tokens = confirm_tokens if isinstance(confirm_tokens, dict) else {}
 
+    rb_source_bindings = None
     if rebind_id:
-        rb = REBIND_SESSIONS.get(rebind_id)
-        if not rb or rb.get("batch_id") != batch_id or rb.get("mode") != "local_session":
-            raise ValueError("重試核對授權已失效，請重新選取來源核對")
-        if session_id and session_id != rb.get("session_id"):
-            raise ValueError("資料夾會話與核對授權不符，請重新核對")
-        session_id = rb["session_id"]
-        rel_map = rb.get("rel_map") or {}
-        if rb.get("changed_target_rels") and not allow_changed:
+        ctx = REBIND_SESSIONS.get_local_segment_context(rebind_id, batch_id, session_id=session_id)
+        session_id = ctx["session_id"]
+        rel_map = ctx["rel_map"]
+        rb_source_bindings = ctx["source_bindings"]
+        if ctx["has_changed"] and not allow_changed:
             raise ValueError("部分來源檔案內容或時間與原紀錄不同，請先確認差異後再重試")
 
     raw_items = DB.list_upload_batch_items_by_status(
@@ -2319,7 +2362,7 @@ def process_local_batch_segment(
                     # 所有已配對重綁明細逐段簽發摘要驗證憑證（含 changed=0 與無舊 SHA）；新登記項目仍以首次處理雜湊為基準
                     source_bind = None
                     if rebind_id:
-                        source_bind = (rb.get("source_bindings") or {}).get(it["item_id"])
+                        source_bind = (rb_source_bindings or {}).get(it["item_id"])
                         if source_bind is None:
                             msg = f"ERR_CONFIRM_REQUIRED｜{disp}｜重綁明細缺少本次核對來源摘要，請重新核對來源"
                             upd = DB.mark_upload_batch_item_result(
@@ -2364,6 +2407,7 @@ def process_local_batch_segment(
                         "ok": bool(r.get("ok")),
                         "item_id": it["item_id"],
                         "relative_path": it["relative_path"],
+                        "report_kind": r.get("report_kind") or it.get("report_kind") or "",
                         "status": r.get("status"),
                         "stage": r.get("stage"),
                         "message": r.get("message") or r.get("error") or "",
@@ -2549,6 +2593,7 @@ class RebindSessionManager:
                 "changed_items": [],
                 "unregistered_candidates": [],
                 "unregistered_map": {},
+                "unregistered_dirty": False,
                 "registered_map": {},
                 "token_secret": secrets.token_bytes(32),
                 "created_at": now,
@@ -2557,15 +2602,147 @@ class RebindSessionManager:
             self._enforce_total_cap_locked(keep_rid=rid)
         return rid
 
+    def _compact_unregistered_locked(self, s: dict) -> None:
+        """延遲濾除已補列之未登記候選：僅在分頁讀取或外部檢視時一次壓縮，避免每 500 筆重建整份清單。"""
+        if not s.get("unregistered_dirty"):
+            return
+        unreg_map = s.get("unregistered_map") or {}
+        s["unregistered_candidates"] = [
+            c for c in (s.get("unregistered_candidates") or [])
+            if c.get("relative_path") in unreg_map
+        ]
+        s["unregistered_dirty"] = False
+
     def get(self, rebind_id):
         rid = str(rebind_id or "")
         with self._lock:
             self._prune_expired_locked()
             s = self._sessions.get(rid)
             if s:
+                self._compact_unregistered_locked(s)
                 s["expires_at"] = time.monotonic() + _REBIND_TTL
                 self._sessions.move_to_end(rid)
             return s
+
+    def get_local_segment_context(self, rebind_id: str, batch_id: str, session_id: str = "") -> dict:
+        rid = str(rebind_id or "")
+        with self._lock:
+            self._prune_expired_locked()
+            s = self._sessions.get(rid)
+            if not s or s.get("batch_id") != str(batch_id or "") or s.get("mode") != "local_session":
+                raise ValueError("重試核對授權已失效，請重新選取來源核對")
+            if session_id and session_id != s.get("session_id"):
+                raise ValueError("資料夾會話與核對授權不符，請重新核對")
+            s["expires_at"] = time.monotonic() + _REBIND_TTL
+            self._sessions.move_to_end(rid)
+            return {
+                "session_id": str(s.get("session_id") or ""),
+                "rel_map": dict(s.get("rel_map") or {}),
+                "has_changed": bool(s.get("changed_target_rels")),
+                "source_bindings": {k: dict(v) for k, v in (s.get("source_bindings") or {}).items()},
+            }
+
+    def check_local_match_state(self, rebind_id: str, batch_id: str, session_id: str) -> bool:
+        rid = str(rebind_id or "")
+        with self._lock:
+            self._prune_expired_locked()
+            s = self._sessions.get(rid)
+            if not s:
+                return False
+            if (
+                s.get("batch_id") != str(batch_id or "")
+                or s.get("mode") != "local_session"
+                or s.get("session_id") != str(session_id or "")
+            ):
+                raise ValueError("本機核對會話與資料夾選取會話不符，請重新核對")
+            s["expires_at"] = time.monotonic() + _REBIND_TTL
+            self._sessions.move_to_end(rid)
+            return bool(s.get("match_meta"))
+
+    def take_browser_candidates_for_match(self, rebind_id: str, batch_id: str) -> tuple[bool, list | None]:
+        """受鎖取得瀏覽器候選清單副本（若已核對完成則回傳 (True, None)）。"""
+        rid = str(rebind_id or "")
+        with self._lock:
+            self._prune_expired_locked()
+            s = self._sessions.get(rid)
+            if not s or s.get("batch_id") != str(batch_id or "") or s.get("mode") != "browser_files":
+                raise ValueError("核對會話已失效，請重新選取檔案核對")
+            s["expires_at"] = time.monotonic() + _REBIND_TTL
+            self._sessions.move_to_end(rid)
+            if s.get("match_meta"):
+                return True, None
+            return False, list(s.get("candidates") or [])
+
+    def prepare_register_missing(self, rebind_id: str, batch_id: str, wanted: list[str]) -> dict:
+        """受鎖擷取補列所需的候選／已補列快照，讓後續磁碟檢查與資料庫交易皆在鎖外執行。"""
+        rid = str(rebind_id or "")
+        with self._lock:
+            self._prune_expired_locked()
+            s = self._sessions.get(rid)
+            if not s or s.get("batch_id") != str(batch_id or ""):
+                raise ValueError("核對授權已失效，請重新核對來源")
+            s["expires_at"] = time.monotonic() + _REBIND_TTL
+            self._sessions.move_to_end(rid)
+            unreg_map = s.get("unregistered_map") or {}
+            reg_map = s.get("registered_map") or {}
+            unreg_hits = {}
+            reg_hits = {}
+            for p in wanted:
+                if p in unreg_map:
+                    unreg_hits[p] = dict(unreg_map[p])
+                elif p in reg_map:
+                    reg_hits[p] = dict(reg_map[p])
+            exp = int((s.get("match_meta") or {}).get("batch_state", {}).get("expected_total") or 0)
+            return {
+                "rebind_id": str(s.get("rebind_id") or rid),
+                "mode": str(s.get("mode") or ""),
+                "session_id": str(s.get("session_id") or ""),
+                "expected_total": exp,
+                "unreg_hits": unreg_hits,
+                "reg_hits": reg_hits,
+            }
+
+    def commit_register_missing(
+        self,
+        rebind_id: str,
+        batch_id: str,
+        new_source_bindings: dict,
+        new_reg_entries: dict,
+        registered_rels: list[str],
+        local_rel_map_updates: dict[str, str],
+        batch_state: dict,
+    ) -> None:
+        """受鎖將補列結果原子寫回會話狀態，僅標記延遲壓縮旗標不重建整份未登記清單。"""
+        rid = str(rebind_id or "")
+        with self._lock:
+            self._prune_expired_locked()
+            s = self._sessions.get(rid)
+            if not s or s.get("batch_id") != str(batch_id or ""):
+                return
+            if new_source_bindings:
+                s.setdefault("source_bindings", {}).update(new_source_bindings)
+            if s.get("mode") == "local_session" and local_rel_map_updates:
+                s.setdefault("rel_map", {}).update(local_rel_map_updates)
+            unreg_map = s.setdefault("unregistered_map", {})
+            removed_any = False
+            for rel in registered_rels:
+                if unreg_map.pop(rel, None) is not None:
+                    removed_any = True
+            if removed_any:
+                s["unregistered_dirty"] = True
+            if new_reg_entries:
+                s.setdefault("registered_map", {}).update(new_reg_entries)
+            meta = dict(s.get("match_meta") or {})
+            bs = dict(batch_state or {})
+            meta["batch_state"] = bs
+            meta["needs_sealing"] = bool(
+                (not bs.get("manifest_sealed"))
+                and int(bs.get("expected_total") or 0) > 0
+                and int(bs.get("total_files") or 0) >= int(bs.get("expected_total") or 0)
+            )
+            s["match_meta"] = meta
+            s["expires_at"] = time.monotonic() + _REBIND_TTL
+            self._sessions.move_to_end(rid)
 
     def append_browser_candidates(self, rebind_id, batch_id, candidates, complete=False):
         with self._lock:
@@ -2622,7 +2799,10 @@ class RebindSessionManager:
         expected = self._token_sig(secret, rebind_id, batch_id, item_id, fingerprint, actual)
         return hmac.compare_digest(tok, expected)
 
-    def store_match_result(self, rebind_id, result, rel_map=None, changed_rels=None, changed_bindings=None, session_id=None, unregistered_map=None, source_bindings=None):
+    def store_match_result(
+        self, rebind_id, result, rel_map=None, changed_rels=None, changed_bindings=None,
+        session_id=None, unregistered_map=None, source_bindings=None, clear_candidates=False,
+    ):
         with self._lock:
             s = self._sessions.get(str(rebind_id or ""))
             if not s:
@@ -2636,6 +2816,7 @@ class RebindSessionManager:
             s["matched_items"] = matched
             s["changed_items"] = changed
             s["unregistered_candidates"] = unreg
+            s["unregistered_dirty"] = False
             s["rel_map"] = dict(rel_map or {})
             s["changed_target_rels"] = set(changed_rels or ())
             s["changed_bindings"] = dict(changed_bindings or {})
@@ -2643,6 +2824,8 @@ class RebindSessionManager:
             s["unregistered_map"] = dict(unregistered_map if unregistered_map is not None else meta.get("unregistered_map") or {})
             if session_id:
                 s["session_id"] = str(session_id)
+            if clear_candidates:
+                s.pop("candidates", None)
             s["complete"] = True
             s["expires_at"] = time.monotonic() + _REBIND_TTL
 
@@ -2651,107 +2834,129 @@ class RebindSessionManager:
         changed_offset=None, changed_limit=None,
         unregistered_offset=None, unregistered_limit=None,
     ):
-        with self._lock:
-            s = self._sessions.get(str(rebind_id or ""))
-            if not s or not s.get("match_meta"):
-                raise ValueError("核對結果已失效，請重新核對")
-            off = max(0, int(offset or 0))
-            lim = 200 if limit is None else int(limit)
-            full_matched = list(s.get("matched_items") or [])
-            total_matched = int((s.get("match_meta") or {}).get("matched_total") or len(full_matched))
-            if lim == 0:
-                page = []
-                nxt = None
-                release_matched = True
-            else:
-                lim = max(1, min(500, lim))
-                page = full_matched[off: off + lim]
-                nxt = off + len(page) if off + len(page) < len(full_matched) else None
-                release_matched = nxt is None
-            full_changed = list(s.get("changed_items") or [])
-            coff = max(0, int(changed_offset or 0))
-            if changed_limit is None:
-                clim = 200 if off == 0 else 0
-            else:
-                clim = max(0, int(changed_limit))
-            if clim == 0:
-                changed_page = []
-                changed_next = None
-            else:
-                clim = min(500, clim)
-                changed_page = full_changed[coff: coff + clim]
-                changed_next = coff + len(changed_page) if coff + len(changed_page) < len(full_changed) else None
-            full_unreg = list(s.get("unregistered_candidates") or [])
-            uoff = max(0, int(unregistered_offset or 0))
-            if unregistered_limit is None:
-                ulim = 200 if off == 0 else 0
-            else:
-                ulim = max(0, int(unregistered_limit))
-            if ulim == 0:
-                unreg_page = []
-                unreg_next = None
-            else:
-                ulim = min(500, ulim)
-                unreg_page = full_unreg[uoff: uoff + ulim]
-                unreg_next = uoff + len(unreg_page) if uoff + len(unreg_page) < len(full_unreg) else None
+        rid = str(rebind_id or "")
+        off = max(0, int(offset or 0))
+        lim_raw = 200 if limit is None else int(limit)
+        coff = max(0, int(changed_offset or 0))
+        clim_raw = (200 if off == 0 else 0) if changed_limit is None else max(0, int(changed_limit))
+        uoff = max(0, int(unregistered_offset or 0))
+        ulim_raw = (200 if off == 0 else 0) if unregistered_limit is None else max(0, int(unregistered_limit))
+        clim = 0 if clim_raw == 0 else min(500, clim_raw)
+        ulim = 0 if ulim_raw == 0 else min(500, ulim_raw)
 
-            if unreg_page:
-                s_map = s.setdefault("unregistered_map", {})
-                enriched = []
-                for c in unreg_page:
-                    meta_c = dict(c)
-                    if not meta_c.get("scan_failed"):
-                        sha = _valid_sha_hex(meta_c.get("file_sha256"))
-                        if not sha and s.get("mode") == "local_session":
-                            try:
-                                sha = _valid_sha_hex(FOLDER_SESSIONS.file_sha256_for_rel(
-                                    s.get("session_id") or "", meta_c.get("relative_path") or ""
-                                ))
-                            except Exception:
-                                sha = ""
-                        meta_c["file_sha256"] = sha
-                        if sha:
-                            meta_c["source_sha_error"] = False
-                            meta_c.pop("source_sha_error_reason", None)
-                        else:
-                            meta_c["source_sha_error"] = True
-                            meta_c["source_sha_error_reason"] = "無法讀取來源以計算內容摘要，請重新選取資料夾核對"
+        computed_shas: dict[str, str] = {}
+        for _attempt in range(3):
+            need_hash_rels: list[str] = []
+            local_sid = ""
+            with self._lock:
+                self._prune_expired_locked()
+                s = self._sessions.get(rid)
+                if not s or not s.get("match_meta"):
+                    raise ValueError("核對結果已失效，請重新核對")
+                self._compact_unregistered_locked(s)
+                unreg_list = s.get("unregistered_candidates") or []
+                if ulim > 0:
+                    raw_slice = unreg_list[uoff: uoff + ulim]
+                else:
+                    raw_slice = []
+                if raw_slice and s.get("mode") == "local_session":
+                    local_sid = str(s.get("session_id") or "")
+                    for c in raw_slice:
+                        if c.get("scan_failed"):
+                            continue
+                        rel = str(c.get("relative_path") or "")
+                        if not _valid_sha_hex(c.get("file_sha256")) and rel not in computed_shas:
+                            need_hash_rels.append(rel)
+                if not need_hash_rels:
+                    # 無需磁碟雜湊：鎖內僅就地更新當頁切片 O(page_size)
+                    if raw_slice:
+                        s_map = s.setdefault("unregistered_map", {})
+                        enriched = []
+                        for c in raw_slice:
+                            meta_c = dict(c)
+                            rel = meta_c["relative_path"]
+                            if not meta_c.get("scan_failed"):
+                                sha = _valid_sha_hex(meta_c.get("file_sha256"))
+                                if not sha and rel in computed_shas:
+                                    sha = computed_shas[rel]
+                                meta_c["file_sha256"] = sha
+                                if sha:
+                                    meta_c["source_sha_error"] = False
+                                    meta_c.pop("source_sha_error_reason", None)
+                                else:
+                                    meta_c["source_sha_error"] = True
+                                    meta_c["source_sha_error_reason"] = "無法讀取來源以計算內容摘要，請重新選取資料夾核對"
+                            else:
+                                meta_c["source_sha_error"] = False
+                            if rel not in (s.get("registered_map") or {}):
+                                s_map[rel] = meta_c
+                            enriched.append(meta_c)
+                        unreg_list[uoff: uoff + len(enriched)] = enriched
+                        unreg_page = enriched
                     else:
-                        meta_c["source_sha_error"] = False
-                    s_map[meta_c["relative_path"]] = meta_c
-                    enriched.append(meta_c)
-                # 同步快取於會話清單，後續重訪同頁不重算
-                for oldc in (s.get("unregistered_candidates") or []):
-                    rel_old = oldc.get("relative_path")
-                    if rel_old in s_map:
-                        oldc.update(s_map[rel_old])
-                unreg_page = enriched
+                        unreg_page = []
 
-            meta = dict(s.get("match_meta") or {})
-            meta["rebind_id"] = s["rebind_id"]
-            meta["matched_total"] = total_matched
-            meta["matched_count"] = total_matched
-            meta["matched_items"] = page
-            meta["offset"] = off
-            meta["limit"] = lim if lim != 0 else 0
-            meta["next_offset"] = nxt
-            meta["changed_total"] = len(full_changed)
-            meta["changed_fingerprint_count"] = len(full_changed)
-            meta["changed_offset"] = coff
-            meta["changed_limit"] = clim
-            meta["changed_next_offset"] = changed_next
-            meta["changed_items"] = changed_page
-            meta["unregistered_total"] = len(full_unreg)
-            meta["unregistered_count"] = len(full_unreg)
-            meta["unregistered_offset"] = uoff
-            meta["unregistered_limit"] = ulim
-            meta["unregistered_next_offset"] = unreg_next
-            meta["unregistered_candidates"] = unreg_page
-            if isinstance(meta.get("batch_state"), dict):
-                meta["batch_state"] = dict(meta["batch_state"])
-            if release_matched:
-                s["matched_items"] = []
-            return meta
+                    matched_list = s.get("matched_items") or []
+                    total_matched = int((s.get("match_meta") or {}).get("matched_total") or len(matched_list))
+                    if lim_raw == 0:
+                        lim = 0
+                        page = []
+                        nxt = None
+                        release_matched = True
+                    else:
+                        lim = max(1, min(500, lim_raw))
+                        page = [dict(x) for x in matched_list[off: off + lim]]
+                        nxt = off + len(page) if off + len(page) < len(matched_list) else None
+                        release_matched = nxt is None
+
+                    changed_list = s.get("changed_items") or []
+                    if clim == 0:
+                        changed_page = []
+                        changed_next = None
+                    else:
+                        changed_page = [dict(x) for x in changed_list[coff: coff + clim]]
+                        changed_next = coff + len(changed_page) if coff + len(changed_page) < len(changed_list) else None
+
+                    unreg_total = len(unreg_list)
+                    unreg_next = uoff + len(unreg_page) if (ulim > 0 and uoff + len(unreg_page) < unreg_total) else None
+
+                    meta = dict(s.get("match_meta") or {})
+                    meta["rebind_id"] = s["rebind_id"]
+                    meta["matched_total"] = total_matched
+                    meta["matched_count"] = total_matched
+                    meta["matched_items"] = page
+                    meta["offset"] = off
+                    meta["limit"] = lim
+                    meta["next_offset"] = nxt
+                    meta["changed_total"] = len(changed_list)
+                    meta["changed_fingerprint_count"] = len(changed_list)
+                    meta["changed_offset"] = coff
+                    meta["changed_limit"] = clim
+                    meta["changed_next_offset"] = changed_next
+                    meta["changed_items"] = changed_page
+                    meta["unregistered_total"] = unreg_total
+                    meta["unregistered_count"] = unreg_total
+                    meta["unregistered_offset"] = uoff
+                    meta["unregistered_limit"] = ulim
+                    meta["unregistered_next_offset"] = unreg_next
+                    meta["unregistered_candidates"] = unreg_page
+                    if isinstance(meta.get("batch_state"), dict):
+                        meta["batch_state"] = dict(meta["batch_state"])
+                    if release_matched:
+                        s["matched_items"] = []
+                    s["expires_at"] = time.monotonic() + _REBIND_TTL
+                    self._sessions.move_to_end(rid)
+                    return meta
+
+            # 磁碟 SHA-256 計算一律於 REBIND_SESSIONS._lock 外執行，不阻塞其他重綁請求
+            for rel in need_hash_rels:
+                try:
+                    sha = _valid_sha_hex(FOLDER_SESSIONS.file_sha256_for_rel(local_sid, rel))
+                except Exception:
+                    sha = ""
+                computed_shas[rel] = sha
+
+        raise ValueError("核對清單併發變動過於頻繁，請重新整理後再試")
 
     def close(self, rebind_id):
         with self._lock:
@@ -3120,10 +3325,7 @@ def match_rebound_local_session(ledger, batch_id, session_id, offset=0, limit=20
     if not sess:
         raise ValueError("本機資料夾選取會話已失效，請重新選取資料夾")
     rid = rebind_id or REBIND_SESSIONS.create(batch_id, "local_session", session_id=session_id)
-    rb_existing = REBIND_SESSIONS.get(rid)
-    if rb_existing and (rb_existing.get("batch_id") != str(batch_id or "") or rb_existing.get("mode") != "local_session" or rb_existing.get("session_id") != session_id):
-        raise ValueError("本機核對會話與資料夾選取會話不符，請重新核對")
-    if rb_existing and rb_existing.get("match_meta"):
+    if REBIND_SESSIONS.check_local_match_state(rid, batch_id, session_id):
         return REBIND_SESSIONS.get_match_page(
             rid, offset=offset, limit=limit,
             changed_offset=changed_offset, changed_limit=changed_limit,
@@ -3181,19 +3383,16 @@ def append_rebind_browser_candidates(rebind_id, batch_id, candidates, complete=F
 
 
 def match_rebind_browser_session(ledger, batch_id, rebind_id, offset=0, limit=200, changed_offset=None, changed_limit=None, unregistered_offset=None, unregistered_limit=None):
-    rb = REBIND_SESSIONS.get(rebind_id)
-    if not rb or rb.get("batch_id") != str(batch_id or "") or rb.get("mode") != "browser_files":
-        raise ValueError("核對會話已失效，請重新選取檔案核對")
-    if not rb.get("match_meta"):
-        candidates = list(rb.get("candidates") or [])
-        raw = _match_rebound_core(ledger, batch_id, candidates, rebind_id=rebind_id, issue_tokens=True)
-        # 瀏覽器模式完成核對後立即丟棄候選陣列，只保留配對／分頁清單與小型中繼資料
-        rb.pop("candidates", None)
-        rb["complete"] = True
+    already_matched, candidates = REBIND_SESSIONS.take_browser_candidates_for_match(rebind_id, batch_id)
+    if not already_matched:
+        raw = _match_rebound_core(ledger, batch_id, candidates or [], rebind_id=rebind_id, issue_tokens=True)
         unreg = raw.pop("_unregistered_meta", {}) or {}
         bindings = raw.pop("_changed_bindings", {}) or {}
         sbindings = raw.pop("_source_bindings", {}) or bindings
-        REBIND_SESSIONS.store_match_result(rebind_id, raw, changed_bindings=bindings, unregistered_map=unreg, source_bindings=sbindings)
+        REBIND_SESSIONS.store_match_result(
+            rebind_id, raw, changed_bindings=bindings, unregistered_map=unreg,
+            source_bindings=sbindings, clear_candidates=True,
+        )
     return REBIND_SESSIONS.get_match_page(
         rebind_id, offset=offset, limit=limit,
         changed_offset=changed_offset, changed_limit=changed_limit,
@@ -3201,7 +3400,7 @@ def match_rebind_browser_session(ledger, batch_id, rebind_id, offset=0, limit=20
     )
 
 
-def _verify_registered_rebind_entry(ledger, batch_id, rel, entry, rb):
+def _verify_registered_rebind_entry(ledger, batch_id, rel, entry, rb_info):
     """Verify a previously confirmed rebind registration from its session binding and DB row."""
     iid = str(entry.get("item_id") or "")
     if not iid:
@@ -3228,8 +3427,8 @@ def _verify_registered_rebind_entry(ledger, batch_id, rel, entry, rb):
         return None
     if str(row.get("file_fingerprint") or "") != rec_fp:
         return None
-    if rb.get("mode") == "local_session":
-        sid = rb.get("session_id") or ""
+    if rb_info.get("mode") == "local_session":
+        sid = rb_info.get("session_id") or ""
         cur_sha = ""
         try:
             cur_sha = _valid_sha_hex(FOLDER_SESSIONS.file_sha256_for_rel(sid, rel))
@@ -3245,7 +3444,7 @@ def _verify_registered_rebind_entry(ledger, batch_id, rel, entry, rb):
                 ent = None
             if not ent:
                 return None
-    token = REBIND_SESSIONS.issue_confirm_token(rb.get("rebind_id") or "", batch_id, iid, rec_fp, rec_sha)
+    token = REBIND_SESSIONS.issue_confirm_token(rb_info.get("rebind_id") or "", batch_id, iid, rec_fp, rec_sha)
     if not token:
         return None
     return {
@@ -3289,9 +3488,6 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
     confirmations 為勾選當刻按路徑保存的原確認摘要（file_sha256／file_size／file_fingerprint）；
     有提供時必須逐項與本核對會話內保存的候選／已補列快照一致才寫入。
     """
-    rb = REBIND_SESSIONS.get(rebind_id)
-    if not rb or rb.get("batch_id") != str(batch_id or ""):
-        raise ValueError("核對授權已失效，請重新核對來源")
     confs = None
     if confirmations is not None:
         confs = {}
@@ -3312,27 +3508,29 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
         if s and s not in wanted_seen:
             wanted_seen.add(s)
             wanted.append(s)
-    unreg = rb.get("unregistered_map") or {}
-    reg_map = rb.setdefault("registered_map", {})
+
+    snap = REBIND_SESSIONS.prepare_register_missing(rebind_id, batch_id, wanted)
+    unreg_hits = snap["unreg_hits"]
+    reg_hits = snap["reg_hits"]
     items = []
     already_by_rel = {}
     for p in wanted:
-        meta = unreg.get(p)
+        meta = unreg_hits.get(p)
         if not meta:
-            prev = reg_map.get(p)
+            prev = reg_hits.get(p)
             if prev:
                 if confs is not None:
                     _confirm_snapshot_matches(p, prev, confs.get(p))
-                verified = _verify_registered_rebind_entry(ledger, batch_id, p, prev, rb)
+                verified = _verify_registered_rebind_entry(ledger, batch_id, p, prev, snap)
                 if verified:
                     already_by_rel[p] = verified
                     continue
             raise ValueError(f"候選路徑不在本次核對清單中，拒絕補列：{p}")
         if confs is not None:
             _confirm_snapshot_matches(p, meta, confs.get(p))
-        if rb.get("mode") == "local_session":
-            ent = FOLDER_SESSIONS.get_entry(rb.get("session_id"), p)
-            inv = None if ent else FOLDER_SESSIONS.get_invalid_entry(rb.get("session_id"), p)
+        if snap.get("mode") == "local_session":
+            ent = FOLDER_SESSIONS.get_entry(snap.get("session_id"), p)
+            inv = None if ent else FOLDER_SESSIONS.get_invalid_entry(snap.get("session_id"), p)
             if not ent and not inv:
                 raise ValueError(f"重新選取的資料夾已無此檔案，拒絕補列：{p}")
         name = meta.get("file_name") or os.path.basename(p)
@@ -3368,13 +3566,16 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
                 "status": "pending",
                 "stage": "queued",
             })
-    exp = int((rb.get("match_meta") or {}).get("batch_state", {}).get("expected_total") or 0)
+    exp = int(snap.get("expected_total") or 0)
     res = DB.register_rebind_batch_items(
         ledger, batch_id, items, expected_total=exp if exp > 0 else None,
         seal_when_full=True, server_run_id=SERVER_RUN_ID,
     )
     items_by_rel = {str(it["relative_path"]): it for it in items}
-    source_bindings = rb.setdefault("source_bindings", {})
+    new_source_bindings = {}
+    new_reg_entries = {}
+    local_rel_map_updates: dict[str, str] = {}
+    registered_rels: list[str] = []
     registered = []
     mark_required_ids = []
     for r in res.get("registered") or []:
@@ -3386,14 +3587,14 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
         mfp = str(item_meta.get("file_fingerprint") or "")
         msha = _valid_sha_hex(item_meta.get("file_sha256"))
         if not is_scan_failed:
-            src_meta = unreg.get(rel) or {}
+            src_meta = unreg_hits.get(rel) or {}
             msha = _valid_sha_hex(src_meta.get("file_sha256")) or _valid_sha_hex(item_meta.get("file_sha256"))
             mfp = str(src_meta.get("file_fingerprint") or item_meta.get("file_fingerprint") or "")
             if not msha or not mfp:
                 raise ValueError(
                     f"候選 {rel} 缺少核對時保存的來源摘要，拒絕補列；請重新選取來源核對"
                 )
-            source_bindings[iid] = {
+            new_source_bindings[iid] = {
                 "item_id": iid,
                 "item_relative_path": rel,
                 "candidate_relative_path": rel,
@@ -3407,11 +3608,11 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
             }
             token = REBIND_SESSIONS.issue_confirm_token(rebind_id, batch_id, iid, mfp, msha)
             mark_required_ids.append(iid)
-            if rb.get("mode") == "local_session":
-                rb.setdefault("rel_map", {})[rel] = rel
+            if snap.get("mode") == "local_session":
+                local_rel_map_updates[rel] = rel
         registered.append({"relative_path": rel, "item_id": iid, "confirm_token": token})
-        unreg.pop(rel, None)
-        reg_map[rel] = {
+        registered_rels.append(rel)
+        new_reg_entries[rel] = {
             "item_id": iid,
             "relative_path": rel,
             "file_size": int(item_meta.get("file_size") or 0),
@@ -3422,8 +3623,15 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
         }
     if mark_required_ids:
         DB.mark_upload_items_rebind_required(ledger, batch_id, mark_required_ids)
-    rb["unregistered_map"] = unreg
-    rb["registered_map"] = reg_map
+    bs = DB.get_upload_batch_internal(ledger, batch_id)
+    REBIND_SESSIONS.commit_register_missing(
+        rebind_id, batch_id,
+        new_source_bindings=new_source_bindings,
+        new_reg_entries=new_reg_entries,
+        registered_rels=registered_rels,
+        local_rel_map_updates=local_rel_map_updates,
+        batch_state=bs,
+    )
     new_by_rel = {r["relative_path"]: r for r in registered}
     final_registered = []
     for p in wanted:
@@ -3431,13 +3639,6 @@ def register_rebind_missing(ledger, batch_id, rebind_id, paths, confirmations=No
             final_registered.append(already_by_rel[p])
         elif p in new_by_rel:
             final_registered.append(new_by_rel[p])
-    # 更新分頁清單為尚未補列者（保留未選取候選，選取已補列者移除）
-    rb["unregistered_candidates"] = [c for c in (rb.get("unregistered_candidates") or []) if c.get("relative_path") in unreg]
-    meta = rb.get("match_meta") or {}
-    bs = DB.get_upload_batch_internal(ledger, batch_id)
-    meta["batch_state"] = bs
-    meta["needs_sealing"] = bool((not bs.get("manifest_sealed")) and int(bs.get("expected_total") or 0) > 0 and int(bs.get("total_files") or 0) >= int(bs.get("expected_total") or 0))
-    rb["match_meta"] = meta
     return {
         "ok": True,
         "registered": final_registered,

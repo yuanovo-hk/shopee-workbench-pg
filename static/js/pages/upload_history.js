@@ -948,7 +948,7 @@ async function handleRebindBrowserFiles(files, entries = []) {
       toast("未選取任何檔案", true);
       return;
     }
-    // 顯示確認前分段計算候選內容 SHA（有界併發；每批不保留整批位元組）
+    // 顯示確認前分段計算候選內容 SHA（有界併發；批次間讓出事件迴圈避免主執行緒凍結）
     const hashChunk = 32;
     for (let off = 0; off < collected.length; off += hashChunk) {
       if (stale()) return;
@@ -962,6 +962,9 @@ async function handleRebindBrowserFiles(files, entries = []) {
           throw new Error(`無法計算檔案內容雜湊：${c.relative_path}`);
         }
       }, () => stale());
+      if (off + hashChunk < collected.length && !stale()) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
     }
     if (stale()) return;
     const opened = await api("/api/upload-batches/rebind-open", "POST", { batch_id: bidAtOp });
@@ -1736,7 +1739,7 @@ async function _runReboundRetryOnce(opts) {
           ensureCurrent();
           if (!r.ok) throw new Error(r.error || "分段重試失敗");
           if (r.batch) UH_STATE.activeBatch = r.batch;
-          for (const it of (r.results || [])) noteUploadReport(affectedReports, it.relative_path);
+          for (const it of (r.results || [])) noteUploadReport(affectedReports, it.relative_path, it.report_kind);
           hasMore = Boolean(r.has_more);
           afterSeq = Number(r.next_after_seq || afterSeq);
         }
@@ -1805,13 +1808,17 @@ async function _runReboundRetryOnce(opts) {
               body.confirm_token = slot.confirmToken;
               if (slot.file_sha256) body.confirm_sha256 = slot.file_sha256;
               if (!slot.fingerprintMatch) body.allow_changed = true;
-              noteUploadReport(affectedReports, slot.rel || slot.file.name);
+              const slotPath = slot.rel || slot.file.name;
               const res = await api("/api/upload-batches/process-item", "POST", body);
               if (stale()) return;
+              noteUploadReport(affectedReports, slotPath, res && res.report_kind);
               if (res && res.batch) UH_STATE.activeBatch = res.batch;
               if (!res || res.ok === false || res.status === "failed" || res.pending_verification) failedCount++;
             } catch (err) {
-              if (!stale()) failedCount++;
+              if (!stale()) {
+                noteUploadReport(affectedReports, slot.rel || (slot.file && slot.file.name) || "");
+                failedCount++;
+              }
             } finally {
               slot.file = null;
               done++;

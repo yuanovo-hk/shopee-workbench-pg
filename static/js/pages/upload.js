@@ -118,16 +118,37 @@ function _b64ToBytes(b64) {
   return new Uint8Array(out);
 }
 
+async function _yieldEventLoop() {
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+async function _digestSha256Hex(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const subtle = (typeof crypto !== "undefined" && crypto && crypto.subtle && typeof crypto.subtle.digest === "function")
+    ? crypto.subtle
+    : null;
+  if (subtle) {
+    try {
+      const dig = await subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(dig)).map(b => b.toString(16).padStart(2, "0")).join("");
+    } catch (_) {
+      // 安全來源外或執行環境不支援 WebCrypto 時回退純 JS 實作
+    }
+  }
+  await _yieldEventLoop();
+  return sha256HexBytes(bytes);
+}
+
 async function fileSha256Hex(f) {
   if (!f) return "";
   if (typeof f._mockSha256 === "string") return f._mockSha256;
   if (typeof f._mockBase64 === "string") {
-    try { return sha256HexBytes(_b64ToBytes(f._mockBase64)); } catch (_) {}
+    try { return await _digestSha256Hex(_b64ToBytes(f._mockBase64)); } catch (_) {}
   }
   try {
     if (typeof f.arrayBuffer === "function") {
       const buf = await f.arrayBuffer();
-      return sha256HexBytes(new Uint8Array(buf));
+      return await _digestSha256Hex(buf);
     }
   } catch (_) {}
   return "";
@@ -825,19 +846,37 @@ async function runWithConcurrency(items, limit, worker, shouldStop) {
 
 // 上傳完成即釋放來源。只有打開相關頁面時才重讀，總覽依序更新，避免同時查多張全表。
 const pendingUploadReports = new Set();
-function noteUploadReport(kinds, path) {
+function noteUploadReport(kinds, path, reportKind) {
+  const rk = String(reportKind || "").trim().toLowerCase();
+  if (rk === "tax" || rk === "settlement" || rk === "income" || rk === "wallet") {
+    kinds.add(rk);
+    return;
+  }
   const name = String(path || "").split("/").pop();
-  if (/\.pdf$/i.test(name)) kinds.add(detectKind(name));
-  else {
-    // Excel 依工作表內容辨識，檔名不一定能區分進帳與錢包。
+  if (/\.pdf$/i.test(name)) {
+    const dk = detectKind(name);
+    if (dk === "tax" || dk === "settlement") kinds.add(dk);
+  } else {
+    // Excel 依工作表內容辨識，若回覆未附實際 report_kind 才保守同時標記進帳與錢包。
     kinds.add("income");
     kinds.add("wallet");
   }
 }
 
+function hasPendingOverviewBatchRefresh() {
+  return pendingUploadReports.has("overview_batch")
+    || pendingUploadReports.has("income")
+    || pendingUploadReports.has("wallet");
+}
+
 function refreshAffectedPagesAfterUpload(kinds) {
   for (const kind of kinds) {
-    pendingUploadReports.add(kind);
+    if (kind === "tax" || kind === "settlement" || kind === "income" || kind === "wallet") {
+      pendingUploadReports.add(kind);
+      if (kind === "income" || kind === "wallet") {
+        pendingUploadReports.add("overview_batch");
+      }
+    }
   }
   const view = document.querySelector(".view.on")?.id?.slice(2);
   if (view) refreshUploadedReportsForView(view);
@@ -852,16 +891,38 @@ function refreshUploadedReportsForView(view) {
     settlement: () => loadSettlements(true),
     income: () => loadIncomeList(true),
     wallet: () => loadWalletList(true),
+    overview_batch: () => (typeof loadOverviewBatch === "function" ? loadOverviewBatch(true) : undefined),
   };
   (async () => {
+    let needOverviewBatch = false;
     for (const kind of needed) {
+      if (kind === "overview_batch") {
+        needOverviewBatch = true;
+        continue;
+      }
       if (view === "overview" && !uq("v-overview")?.classList.contains("on")) break;
       if (!pendingUploadReports.delete(kind)) continue;
+      if (kind === "income" || kind === "wallet") needOverviewBatch = true;
+      const fn = loaders[kind];
+      if (!fn) continue;
       try {
-        if (await loaders[kind]() === null) pendingUploadReports.add(kind);
+        if (await fn() === null) pendingUploadReports.add(kind);
       } catch (err) {
         pendingUploadReports.add(kind);
         console.warn("上傳後更新報表失敗", err);
+      }
+    }
+    if (view === "overview" && needOverviewBatch && typeof loadOverviewBatch === "function") {
+      if (!uq("v-overview")?.classList.contains("on")) {
+        pendingUploadReports.add("overview_batch");
+        return;
+      }
+      pendingUploadReports.delete("overview_batch");
+      try {
+        if (await loadOverviewBatch(true) === null) pendingUploadReports.add("overview_batch");
+      } catch (err) {
+        pendingUploadReports.add("overview_batch");
+        console.warn("上傳後更新總覽 KPI 失敗", err);
       }
     }
   })();
@@ -940,7 +1001,7 @@ async function analyze() {
         afterSeq = Number(segRes.next_after_seq || afterSeq);
         renderBatchSummaryCards(finalBatch);
         for (const it of (segRes.results || [])) {
-          noteUploadReport(affectedReports, it.relative_path);
+          noteUploadReport(affectedReports, it.relative_path, it.report_kind);
           log.push(`  ${resultIcon(it.status)} ${esc(it.relative_path)}　<span class="dim">${esc(it.message || "")}</span>`);
         }
         showUploadLog("upPre", log.snapshot());
@@ -1088,7 +1149,6 @@ async function analyze() {
             if (uploadCancelRequested || !slot.itemId || !slot.file) return;
             try {
               const b64 = await fileToBase64(slot.file);
-              noteUploadReport(affectedReports, slot.rel);
               const res = await api("/api/upload-batches/process-item", "POST", {
                 batch_id: activeUploadBatchId,
                 item_id: slot.itemId,
@@ -1096,10 +1156,12 @@ async function analyze() {
                 file_size: Number(slot.file.size || 0),
                 file_mtime_ms: Number(slot.file.lastModified || 0),
               });
+              noteUploadReport(affectedReports, slot.rel, res && res.report_kind);
               if (res.batch) finalBatch = res.batch;
               const st = res.status || (res.ok ? "success" : "failed");
               log.push(`  ${resultIcon(st)} ${esc(slot.rel)}　<span class="dim">${esc(res.message || res.error || "")}</span>`);
             } catch (err) {
+              noteUploadReport(affectedReports, slot.rel);
               log.push(`  <span class="err">✗</span> ${esc(slot.rel)}　<span class="err">${esc(err.message || "上傳請求失敗")}</span>`);
             } finally {
               slot.file = null;

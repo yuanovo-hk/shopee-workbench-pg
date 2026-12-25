@@ -263,8 +263,9 @@ function go(v){
     if(v==="withdraw")renderWdKpis(wdFiltered());
   }catch(e){console.warn("kpi pre-render",e);}
   // 切到稅單相關頁時自動取最新（15 秒快取內不重讀，不會卡）
+  const pendingOvBatch=v==="overview"&&typeof hasPendingOverviewBatchRefresh==="function"&&hasPendingOverviewBatchRefresh();
   const refreshingUpload=typeof refreshUploadedReportsForView==="function"&&refreshUploadedReportsForView(v);
-  if(v==="overview"){renderOverview();if(!OV_BATCH)loadOverviewBatch(false);loadFundAlerts(false);}
+  if(v==="overview"){renderOverview();if(!OV_BATCH&&!pendingOvBatch)loadOverviewBatch(false);loadFundAlerts(false);}
   if(v==="upload-history"&&typeof loadUploadHistory==="function")loadUploadHistory(false);
   if(v==="tax"&&!refreshingUpload)loadTax();
   if(v==="taxstat")loadTaxStat();
