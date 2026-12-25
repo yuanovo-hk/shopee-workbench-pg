@@ -12,6 +12,7 @@ import math
 import os
 import re
 import secrets
+import select
 import shutil
 import threading
 import time
@@ -118,10 +119,11 @@ FORMULA_FIELDS = {
     "Transaction Report": {"明細筆數_計算", "合計差異", "彙總檢核", "筆數差異", "明細金額_計算", "檢核摘要"},
 }
 
-# 各表標準可寫入欄位（供舊有匯入程式的白名單檢核）
+# 各表標準可寫入欄位（供舊有匯入程式與缺少 table_fields.json 時的白名單備援，與 table_fields.json 對齊）
 WRITABLE_FIELDS = {
     "10 對帳單彙總": [
-        "報表識別號", "蝦皮帳號", "銷帳序號", "對帳區間", "結算年月KEY", "發票日期",
+        "報表識別號", "賣場帳號", "蝦皮帳號", "銷帳序號", "對帳區間", "結算年月KEY", "發票日期",
+        "會員編號", "發票收件截止日", "所屬賣場", "來源檔案", "明細",
         "買家支付商品金額A", "買家支付運費金額B", "買家退款金額C", "賣場優惠券D",
         "合計總金額", "非當月個案調整E", "應開立發票金額", "銷售金額未稅", "營業稅",
         "發票筆數", "服務費總金額", "應開發票金額明細加總", "差異", "備註", "對帳單PDF",
@@ -129,11 +131,13 @@ WRITABLE_FIELDS = {
     "11 對帳單明細": [
         "銷帳序號", "蝦皮帳號", "對帳區間", "類型", "訂單編號", "對帳月份",
         "買家支付商品金額", "買家支付運費金額", "買家退款金額", "賣場優惠券",
-        "合計總金額", "應開立發票金額", "發票筆數", "服務費總金額", "所屬對帳單",
+        "合計總金額", "應開立發票金額", "發票筆數", "服務費總金額",
+        "對帳單彙總", "所屬對帳單", "來源檔案",
     ],
     "12 稅單明細": [
         "報表識別號", "稅單號碼", "統一編號", "納稅義務人", "進口貨物日期", "進口年月",
-        "提裝貨單號碼", "提裝貨單號", "快遞業者", "報單號碼", "報關行箱號", "船機名及呼號",
+        "提裝貨單號碼", "提裝貨單號", "快遞業者", "報單號碼", "報關行箱號",
+        "船(機)名及呼號(班次)", "船機名及呼號",
         "貨名", "件數", "列印者代號", "填發日期", "填發日期（繳款日期）", "填發關員", "備註",
         "進口稅", "推廣貿易服務費", "營業稅", "稅費合計", "營業稅稅基", "稅單PDF",
     ],
@@ -142,44 +146,72 @@ WRITABLE_FIELDS = {
         "商品原價", "賣場商品促銷折扣", "退款金額",
         "蝦皮補貼金額", "賣場優惠券", "賣家蝦幣回饋券", "賣家負擔共資券", "賣家負擔蝦幣回饋共資券",
         "買家支付運費", "運費折扣", "蝦皮補助運費", "蝦皮代付運費", "退貨運費",
-        "AMS推廣費用", "成交手續費", "其他服務費", "金流與系統處理費",
-        "銀行名稱", "銀行帳號", "銀行帳號姓名", "匯出日期", "來源檔案", "備註",
+        "賣場運費補助(參考用)", "AMS推廣費用", "成交手續費", "其他服務費", "金流與系統處理費",
+        "銀行名稱", "銀行帳號", "銀行帳號姓名", "銀行帳號來源", "匯出日期",
+        "進帳明細", "服務費明細", "帳款調整", "來源檔案", "備註",
     ],
     "Income": [
         "關聯：進帳報表", "訂單編號", "序號", "買家帳號", "訂單成立日期", "撥款完成日期",
-        "錢包入帳金額", "商品原價", "賣場商品促銷折扣", "退款金額", "蝦皮補貼金額",
+        "錢包入帳日期", "錢包入帳金額", "商品原價", "賣場商品促銷折扣", "退款金額", "蝦皮補貼金額",
         "賣場優惠券", "賣家蝦幣回饋券", "賣家負擔共資券", "賣家負擔蝦幣回饋共資券",
         "買家支付運費", "運費折扣", "蝦皮補助運費", "蝦皮代付運費", "退貨運費",
-        "AMS推廣費用", "成交手續費", "其他服務費", "金流與系統處理費",
-        "退貨運費退款", "買家支付商品金額", "買家支付運費金額", "付款方式", "訂單類型",
-        "賣場帳號", "期間起", "備註",
+        "賣場運費補助(參考用)", "AMS推廣費用", "成交手續費", "其他服務費", "金流與系統處理費",
+        "金流與系統處理費率", "分期付款期數", "損失賠償", "撥款來源", "優惠代碼", "退款編號",
+        "退貨運費退款", "買家支付商品金額", "買家支付運費金額", "付款方式", "買家付款方式", "訂單類型",
+        "賣家帳號", "賣場帳號", "期間起", "期間迄", "來源檔案", "備註",
     ],
     "Service Fee Details": [
-        "關聯：進帳報表", "訂單編號", "序號", "項目類型", "賣家帳號", "期間起",
+        "關聯：進帳報表", "訂單編號", "序號", "項目類型", "賣家帳號", "期間起", "期間迄", "來源檔案",
         "免運補貼方案(長期版) 7% 服務費", "免運及進階賣家專案 6% 服務費",
         "物流隱碼服務費", "蝦幣回饋專案(長期版5倍) 1.5%",
         "蝦皮店到店-環保無包裝訂單處理費", "預購訂單服務費", "費用合計",
     ],
     "Adjustment": [
-        "報表識別號", "賣場帳號", "關聯：進帳報表", "期間起", "期間迄", "調整原因摘要", "筆數", "備註",
+        "報表識別號", "賣家帳號", "賣場帳號", "關聯：進帳報表", "期間起", "期間迄",
+        "相關訂單編號", "調整原因", "調整原因摘要", "筆數", "明細", "來源檔案", "備註",
     ],
     "Adjustment Detail": [
-        "關聯：Adjustment", "關聯：進帳報表", "賣家帳號", "撥款完成日期", "訂單編號",
-        "調整類型", "調整原因", "金額", "調整完成日期", "序號", "識別號", "備註",
+        "關聯：Adjustment", "關聯：進帳報表", "賣家帳號", "期間起", "期間迄",
+        "撥款日期", "撥款完成日期", "錢包入帳日期", "相關訂單編號", "訂單編號",
+        "調整種類描述", "調整類型", "調整原因", "金額", "調整完成日期",
+        "序號", "識別", "識別號", "來源檔案", "備註",
     ],
     "Transaction Report": [
         "報表識別號", "賣家帳號", "結算年月KEY", "開始日期", "結束日期", "批次", "幣值",
-        "進帳總計", "支出總計", "進帳筆數", "支出筆數", "關聯：賣場", "來源檔案", "備註",
+        "進帳總計", "支出總計", "進帳筆數", "支出筆數", "關聯：賣場", "交易明細", "來源檔案", "備註",
     ],
     "Transaction Detail": [
         "交易識別", "關聯：Transaction Report", "賣家帳號", "結算年月KEY", "批次",
-        "日期", "交易類型", "說明", "訂單編號", "資金流向", "金額", "狀態", "餘額", "備註",
+        "交易日期", "日期", "交易類型", "描述", "說明", "訂單編號", "進帳/支出", "資金流向",
+        "金額", "狀態", "損益", "待調整金額", "餘額", "備註",
     ],
+}
+
+# 上傳入帳各表必填之查重鍵與父表關聯欄位（缺一不可，寫入前統一守衛）
+REQUIRED_UPLOAD_FIELDS: dict[str, tuple[str, ...]] = {
+    "10 對帳單彙總": ("報表識別號", "賣場帳號", "銷帳序號", "所屬賣場", "來源檔案"),
+    "11 對帳單明細": ("訂單編號", "對帳單彙總", "來源檔案"),
+    "12 稅單明細": ("報表識別號", "稅單號碼", "統一編號", "納稅義務人"),
+    "Summary": ("報表識別號", "賣場帳號", "期間起", "期間迄", "結算年月KEY", "關聯：賣場"),
+    "Income": ("賣家帳號", "期間起", "訂單編號", "序號", "關聯：進帳報表"),
+    "Service Fee Details": ("賣家帳號", "期間起", "訂單編號", "關聯：進帳報表"),
+    "Adjustment": ("賣家帳號", "期間起", "關聯：進帳報表"),
+    "Adjustment Detail": ("識別", "賣家帳號", "期間起", "期間迄", "關聯：Adjustment"),
+    "Transaction Report": ("報表識別號", "賣家帳號", "開始日期", "結束日期", "結算年月KEY"),
+    "Transaction Detail": ("交易識別", "賣家帳號", "結算年月KEY", "關聯：Transaction Report"),
 }
 
 _POOL = None
 _POOL_LOCK = threading.Lock()
 _SCHEMA_READY = False
+_SERVER_RUN_LOCK_GUARD = threading.Lock()
+_SERVER_RUN_LOCK_CONN = None
+_SERVER_RUN_LOCK_KEY: tuple[str, str] | None = None
+_SERVER_RUN_LOCK_META: tuple[str, str] | None = None
+_SERVER_RUN_LOCK_LAST_PROBE_TS: float = 0.0
+_SERVER_RUN_LOCK_LAST_HEAL_TS: float = 0.0
+_SERVER_RUN_LOCK_PROBE_INTERVAL_SEC: float = 15.0
+_SERVER_RUN_LOCK_HEAL_INTERVAL_SEC: float = 5.0
 
 
 def load_config():
@@ -217,6 +249,207 @@ def storage_root():
     return p
 
 
+def _server_run_lock_key(ledger: str, run_id: str) -> tuple[str, str]:
+    return (f"server_run:{str(ledger or '').strip()}", str(run_id or "").strip())
+
+
+def _is_conn_socket_readable(conn) -> bool:
+    """非阻塞檢查閒置長連線 socket 是否有未讀事件（如 PG 主動送出 FATAL 57P01 或 EOF）。"""
+    fileno_fn = getattr(conn, "fileno", None)
+    if not callable(fileno_fn):
+        return False
+    try:
+        fd = fileno_fn()
+        if fd is None or fd < 0:
+            return True
+        rlist, _, _ = select.select([fd], [], [], 0.0)
+        return bool(rlist)
+    except Exception:
+        return True
+
+
+def _close_server_run_lock_conn(conn, lock_key: tuple[str, str] | None = None) -> None:
+    if conn is None:
+        return
+    try:
+        if lock_key and not getattr(conn, "closed", True):
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))",
+                    lock_key,
+                )
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _open_server_run_lock_conn(lock_key: tuple[str, str]):
+    """建立獨立長連線（含 connect_timeout 與 TCP keepalive）並嘗試取得 session 諮詢鎖。"""
+    conn = psycopg.connect(
+        pg_dsn(),
+        autocommit=True,
+        row_factory=dict_row,
+        connect_timeout=5,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS acquired",
+                lock_key,
+            )
+            row = cur.fetchone() or {}
+            acquired = bool(row.get("acquired"))
+        if acquired:
+            return conn
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return None
+
+
+def acquire_server_run_lock(ledger: str, run_id: str) -> bool:
+    """以獨立長連線持有行程專屬 PostgreSQL session 諮詢鎖（啟用 TCP keepalive、不經連線池、不隨連線池關閉釋放）。"""
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY, _SERVER_RUN_LOCK_META, _SERVER_RUN_LOCK_LAST_PROBE_TS
+    led = str(ledger or "").strip()
+    rid = str(run_id or "").strip()
+    if not rid:
+        return False
+    lock_key = _server_run_lock_key(led, rid)
+    with _SERVER_RUN_LOCK_GUARD:
+        _SERVER_RUN_LOCK_META = (led, rid)
+        if _SERVER_RUN_LOCK_CONN is not None and not getattr(_SERVER_RUN_LOCK_CONN, "closed", True):
+            if _SERVER_RUN_LOCK_KEY == lock_key:
+                try:
+                    with _SERVER_RUN_LOCK_CONN.cursor() as cur:
+                        cur.execute("SELECT 1")
+                        cur.fetchone()
+                    _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
+                    return True
+                except Exception:
+                    pass
+            _release_server_run_lock_locked(clear_meta=False)
+        conn = _open_server_run_lock_conn(lock_key)
+        if conn is not None:
+            _SERVER_RUN_LOCK_CONN = conn
+            _SERVER_RUN_LOCK_KEY = lock_key
+            _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
+            return True
+        return False
+
+
+def _release_server_run_lock_locked(clear_meta: bool = True) -> None:
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY, _SERVER_RUN_LOCK_META
+    global _SERVER_RUN_LOCK_LAST_PROBE_TS, _SERVER_RUN_LOCK_LAST_HEAL_TS
+    conn = _SERVER_RUN_LOCK_CONN
+    lock_key = _SERVER_RUN_LOCK_KEY
+    _SERVER_RUN_LOCK_CONN = None
+    _SERVER_RUN_LOCK_KEY = None
+    if clear_meta:
+        _SERVER_RUN_LOCK_META = None
+        _SERVER_RUN_LOCK_LAST_PROBE_TS = 0.0
+        _SERVER_RUN_LOCK_LAST_HEAL_TS = 0.0
+    _close_server_run_lock_conn(conn, lock_key)
+
+
+def release_server_run_lock() -> None:
+    """關閉伺服器時釋放行程 session 諮詢鎖並關閉獨立長連線。"""
+    with _SERVER_RUN_LOCK_GUARD:
+        _release_server_run_lock_locked(clear_meta=True)
+
+
+def _maybe_heal_server_run_lock(ledger: str, run_id: str = "") -> bool:
+    """建批、認領或續約時節流檢查行程諮詢鎖長連線；若已中斷則重連並重驗 meta 避免與關機交錯殘留。"""
+    global _SERVER_RUN_LOCK_CONN, _SERVER_RUN_LOCK_KEY
+    global _SERVER_RUN_LOCK_LAST_PROBE_TS, _SERVER_RUN_LOCK_LAST_HEAL_TS
+    led = str(ledger or "").strip()
+    rid = str(run_id or "").strip()
+
+    now = time.monotonic()
+    with _SERVER_RUN_LOCK_GUARD:
+        meta = _SERVER_RUN_LOCK_META
+        if meta is None:
+            return False
+        meta_ledger, meta_run_id = meta
+        if led != meta_ledger or (rid and rid != meta_run_id):
+            return False
+        conn = _SERVER_RUN_LOCK_CONN
+        dead = conn is None or bool(getattr(conn, "closed", True))
+        if not dead:
+            need_probe = _is_conn_socket_readable(conn) or (
+                (now - _SERVER_RUN_LOCK_LAST_PROBE_TS) >= _SERVER_RUN_LOCK_PROBE_INTERVAL_SEC
+            )
+            if not need_probe:
+                return True
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                _SERVER_RUN_LOCK_LAST_PROBE_TS = now
+                return True
+            except Exception:
+                _release_server_run_lock_locked(clear_meta=False)
+                dead = True
+        if not dead:
+            return True
+        if (now - _SERVER_RUN_LOCK_LAST_HEAL_TS) < _SERVER_RUN_LOCK_HEAL_INTERVAL_SEC:
+            return False
+        _SERVER_RUN_LOCK_LAST_HEAL_TS = now
+        lock_key = _server_run_lock_key(meta_ledger, meta_run_id)
+
+    # 重連前與安裝前皆重驗 _SERVER_RUN_LOCK_META == meta，防止關機期間交錯重建長連線
+    if _SERVER_RUN_LOCK_META != meta:
+        return False
+    try:
+        new_conn = _open_server_run_lock_conn(lock_key)
+    except Exception:
+        return False
+    if new_conn is None:
+        return False
+
+    with _SERVER_RUN_LOCK_GUARD:
+        if _SERVER_RUN_LOCK_META != meta:
+            _close_server_run_lock_conn(new_conn, lock_key)
+            return False
+        if _SERVER_RUN_LOCK_CONN is not None and not getattr(_SERVER_RUN_LOCK_CONN, "closed", True):
+            _close_server_run_lock_conn(new_conn, lock_key)
+            return True
+        _SERVER_RUN_LOCK_CONN = new_conn
+        _SERVER_RUN_LOCK_KEY = lock_key
+        _SERVER_RUN_LOCK_LAST_PROBE_TS = time.monotonic()
+        return True
+
+
+def is_server_run_alive(cur, ledger: str, target_run_id: str, current_run_id: str = "") -> bool:
+    """以非阻塞交易級諮詢鎖探測目標 server_run_id 是否存活（單次往返，隨交易 COMMIT/ROLLBACK 自動釋放，絕不洩漏）。"""
+    target = str(target_run_id or "").strip()
+    if not target:
+        return False
+    if current_run_id and target == str(current_run_id).strip():
+        return True
+    lock_key = _server_run_lock_key(ledger, target)
+    cur.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtext(%s), hashtext(%s)) AS acquired",
+        lock_key,
+    )
+    row = cur.fetchone() or {}
+    return not bool(row.get("acquired"))
+
+
 def close_pool():
     global _POOL, _SCHEMA_READY
     with _POOL_LOCK:
@@ -229,6 +462,7 @@ def close_pool():
         _SCHEMA_READY = False
 
 
+atexit.register(release_server_run_lock)
 atexit.register(close_pool)
 
 
@@ -1117,6 +1351,50 @@ def field_list(ledger, table):
             out.append({"name": nm, "field_name": nm, "type": "formula"})
             seen.add(nm)
     return out
+
+
+_READONLY_FIELD_TYPES = {"formula", "lookup", "auto_number", "created_time", "modified_time"}
+
+
+def assert_required_upload_fields(
+    table: str,
+    writable_cols: set[str] | list[str] | tuple[str, ...] | None = None,
+    ledger: str = "",
+) -> set[str]:
+    """寫入前共用欄位守衛：確認 table_fields.json 完整且可寫欄位含該表全部查重鍵與父表關聯鍵。"""
+    bname = biz_table(table)
+    required = REQUIRED_UPLOAD_FIELDS.get(bname) or ()
+    catalog = _fields_catalog()
+    if not isinstance(catalog, dict) or not catalog.get(bname):
+        raise ValueError(
+            f"資料表「{bname}」缺少 table_fields.json 欄位定義，請檢查 table_fields.json 並重新啟動工作台，未寫入"
+        )
+    if writable_cols is None:
+        cols = {
+            f["name"]
+            for f in field_list(ledger, bname)
+            if str(f.get("type") or "").lower() not in _READONLY_FIELD_TYPES and f.get("type") != 20
+        }
+    else:
+        cols = set(writable_cols)
+    missing = [k for k in required if k not in cols]
+    if missing:
+        raise ValueError(
+            f"資料表「{bname}」缺少必要查重或關聯欄位（{'、'.join(missing)}），"
+            f"請檢查 table_fields.json 並重新啟動工作台，未寫入"
+        )
+    return cols
+
+
+def assert_required_upload_tables(
+    tables_to_cols: dict[str, set[str] | list[str] | tuple[str, ...] | None],
+    ledger: str = "",
+) -> dict[str, set[str]]:
+    """一次檢核多張關聯表的必填查重與關聯欄位，任一缺失即於寫入前拋 ValueError 避免殘留孤兒列。"""
+    checked: dict[str, set[str]] = {}
+    for tbl, cols in (tables_to_cols or {}).items():
+        checked[biz_table(tbl)] = assert_required_upload_fields(tbl, writable_cols=cols, ledger=ledger)
+    return checked
 
 
 def all_records(ledger, table):
@@ -2130,37 +2408,8 @@ def _scan_distinct_ledgers(cur):
     return all_codes, codes_by_table
 
 
-def _build_fast_ledger_conflict_sql():
-    """組裝單句索引探測 SQL：以 EXISTS + 前導 ledger_code 索引一次驗證全部 31 張表是否出現第二帳套碼。"""
-    branches = [
-        "SELECT 'ledgers' AS tbl WHERE EXISTS (SELECT 1 FROM ledgers WHERE code <> %s AND BTRIM(code) <> '' LIMIT 1)"
-    ]
-    for pgt in _LEDGER_DATA_TABLES:
-        if pgt == _SINGLE_LEDGER_GUARD_TABLE:
-            continue
-        branches.append(
-            f"SELECT '{pgt}' AS tbl WHERE EXISTS (SELECT 1 FROM {pgt} WHERE ledger_code <> %s AND ledger_code <> '' LIMIT 1)"
-        )
-    return " UNION ALL ".join(branches)
-
-
-_FAST_LEDGER_CONFLICT_SQL = _build_fast_ledger_conflict_sql()
-_FAST_LEDGER_PARAM_COUNT = 1 + len(_LEDGER_DATA_TABLES)
-
-
 def _supports_fast_ledger_probe(cur):
     return isinstance(cur, psycopg.Cursor) or bool(getattr(cur, "_supports_fast_ledger_check", False))
-
-
-def _check_single_ledger_fast(cur, expected_code):
-    """以 1 條走 B-tree 索引的 UNION ALL EXISTS 查詢即時確認全庫無第二帳套碼；發現衝突時即時報 MultipleLedgersError。"""
-    params = (expected_code,) * _FAST_LEDGER_PARAM_COUNT
-    cur.execute(_FAST_LEDGER_CONFLICT_SQL, params)
-    hits = cur.fetchall()
-    if hits:
-        _, codes_by_table = _scan_distinct_ledgers(cur)
-        _notify_multi_ledger_conflict()
-        raise MultipleLedgersError(codes_by_table)
 
 
 def _lock_pairs(ledger, lock_keys):
@@ -4449,8 +4698,9 @@ def _resolve_pending_commit_watches(ledger):
 def _recover_stale_upload_batches_full(ledger, current_run_id):
     """安全回收殘留與過期項目：
 
-    1. 上個已結束進程（server_run_id <> current_run_id）殘留的 running 批次與明細轉為 interrupted；
-    2. 同一進程中租約已到期（lease_expires_at <= now()）或無租約逾時的 running 明細轉為 interrupted；
+    1. 確認原行程（server_run_id <> current_run_id）之 session 諮詢鎖可非阻塞取得（原行程已死）後，
+       才將其殘留的 running 批次與 pending/running 明細轉為 interrupted；若原行程仍存活，絕不中斷其批次；
+    2. 任何行程中租約已到期（lease_expires_at <= now()）或無租約逾時的 running 明細轉為 interrupted；
     3. 同一行程已封存、無 pending/running 明細且無未決 watch 但批次仍 running 者，走獨立結算路徑：
        取得批次列鎖（SKIP LOCKED，不等待）後重查條件仍成立才重算，忙碌時回報 busy 供查詢端標待核對。
     保留原始 last_error、last_error_at 與 attempt_history。
@@ -4466,14 +4716,30 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
         with pool.connection() as conn:
             with conn.cursor() as cur:
                 _assert_single_ledger_write(cur, ledger)
-                # 1) 查出不同 run 殘留 running 批次
+                alive_cache: dict[str, bool] = {}
+
+                def _run_alive(target_rid: str) -> bool:
+                    key = str(target_rid or "").strip()
+                    if key not in alive_cache:
+                        alive_cache[key] = is_server_run_alive(cur, ledger, key, current_run_id=run_id)
+                    return alive_cache[key]
+
+                # 1) 查出不同 run 殘留 running 批次（僅回收原行程已無鎖存活且無任何有效未過期租約之批次）
                 cur.execute(
                     """
-                    SELECT batch_id
+                    SELECT batch_id, COALESCE(server_run_id, '') AS server_run_id
                     FROM t_upload_batch
                     WHERE ledger_code = %s
                       AND status = 'running'
                       AND COALESCE(server_run_id, '') <> %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM t_upload_batch_item i_live
+                          WHERE i_live.ledger_code = t_upload_batch.ledger_code
+                            AND i_live.batch_id = t_upload_batch.batch_id
+                            AND i_live.status = 'running'
+                            AND i_live.lease_expires_at IS NOT NULL
+                            AND i_live.lease_expires_at > now()
+                      )
                       AND EXISTS (
                           SELECT 1 FROM t_upload_batch_item i
                           WHERE i.ledger_code = t_upload_batch.ledger_code
@@ -4487,11 +4753,16 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
                     """,
                     (ledger, run_id),
                 )
-                stale_batch_ids = {r["batch_id"] for r in cur.fetchall() if r.get("batch_id")}
-                # 1b) 舊 run 中明細已全部終結且無未決 watch，但批次仍 running（回應／finalize 之間中斷）亦納入結算校正
+                stale_batch_ids = set()
+                for r in cur.fetchall() or []:
+                    bid = r.get("batch_id")
+                    if bid and not _run_alive(r.get("server_run_id") or ""):
+                        stale_batch_ids.add(bid)
+
+                # 1b) 舊 run（已死）中明細已全部終結且無未決 watch，但批次仍 running（回應／finalize 之間中斷）亦納入結算校正
                 cur.execute(
                     """
-                    SELECT b.batch_id
+                    SELECT b.batch_id, COALESCE(b.server_run_id, '') AS server_run_id
                     FROM t_upload_batch b
                     WHERE b.ledger_code = %s
                       AND b.status = 'running'
@@ -4511,8 +4782,9 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
                     (ledger, run_id),
                 )
                 for r in cur.fetchall() or []:
-                    if r.get("batch_id"):
-                        stale_batch_ids.add(r["batch_id"])
+                    bid = r.get("batch_id")
+                    if bid and not _run_alive(r.get("server_run_id") or ""):
+                        stale_batch_ids.add(bid)
                 # 1c) 同一行程（server_run_id = current_run_id）已封存、無 running/pending 明細且無未決 watch 但仍 running
                 #     → 放入獨立的待結算集合，不進入舊行程的 interrupted 更新；取批次鎖後重查條件仍成立才重算
                 resettle_batch_ids = set()
@@ -4542,7 +4814,7 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
                     if r.get("batch_id"):
                         resettle_batch_ids.add(r["batch_id"])
 
-                # 2) 查出同 run 中租約到期的孤兒 running 明細（或舊資料無租約且逾 10 分鐘）
+                # 2) 查出租約到期的孤兒 running 明細（含存活行程中實際租約逾時之單項，或舊資料無租約且逾 10 分鐘）
                 cur.execute(
                     """
                     SELECT DISTINCT batch_id
@@ -4574,13 +4846,13 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
         recovered_batches = set()
         busy_batches = set()
         for bid in sorted(discovered["stale"]):
-            state = _recover_interrupt_items_batch(ledger, bid, stale=True)
+            state = _recover_interrupt_items_batch(ledger, bid, stale=True, current_run_id=run_id)
             if state == "done":
                 recovered_batches.add(bid)
             elif state == "busy":
                 busy_batches.add(bid)
         for bid in sorted(discovered["expired"]):
-            state = _recover_interrupt_items_batch(ledger, bid, stale=False)
+            state = _recover_interrupt_items_batch(ledger, bid, stale=False, current_run_id=run_id)
             if state == "done":
                 recovered_batches.add(bid)
             elif state == "busy":
@@ -4597,8 +4869,8 @@ def _recover_stale_upload_batches_full(ledger, current_run_id):
     return out
 
 
-def _recover_interrupt_items_batch(ledger, bid, stale=True):
-    """舊行程或租約到期批次：有界取鎖（statement lock_timeout）中斷殘留明細並重算。
+def _recover_interrupt_items_batch(ledger, bid, stale=True, current_run_id=""):
+    """舊行程（確認已死）或租約到期批次：有界取鎖（statement lock_timeout）中斷殘留明細並重算。
 
     回傳 "done"、"busy"（鎖未取得，整筆交易回滾）或 "skip"。
     """
@@ -4609,7 +4881,39 @@ def _recover_interrupt_items_batch(ledger, bid, stale=True):
                 with conn.cursor() as cur:
                     _assert_single_ledger_write(cur, ledger)
                     cur.execute(f"SET LOCAL lock_timeout = '{int(UPLOAD_RECOVER_LOCK_TIMEOUT_MS)}ms'")
+                    cur.execute(
+                        """
+                        SELECT COALESCE(server_run_id, '') AS server_run_id
+                        FROM t_upload_batch
+                        WHERE ledger_code = %s AND batch_id = %s
+                        FOR UPDATE
+                        """,
+                        (ledger, bid),
+                    )
+                    brow = cur.fetchone()
+                    if not brow:
+                        conn.rollback()
+                        return "skip"
+                    owner_run_id = str(brow.get("server_run_id") or "").strip()
+                    owner_alive = is_server_run_alive(cur, ledger, owner_run_id, current_run_id=current_run_id)
+                    cur.execute(
+                        """
+                        SELECT 1 AS ok
+                        FROM t_upload_batch_item
+                        WHERE ledger_code = %s
+                          AND batch_id = %s
+                          AND status = 'running'
+                          AND lease_expires_at IS NOT NULL
+                          AND lease_expires_at > now()
+                        LIMIT 1
+                        """,
+                        (ledger, bid),
+                    )
+                    has_active_lease = cur.fetchone() is not None
                     if stale:
+                        if owner_alive or has_active_lease:
+                            conn.rollback()
+                            return "skip"
                         cur.execute(
                             """
                             UPDATE t_upload_batch_item
@@ -4672,7 +4976,8 @@ def _recover_interrupt_items_batch(ledger, bid, stale=True):
                             (ledger, bid),
                         )
                     batch = _recompute_upload_batch_stats_cur(
-                        cur, ledger, bid, mark_cancelled=False, keep_running=False
+                        cur, ledger, bid, mark_cancelled=False,
+                        keep_running=bool((not stale) and (owner_alive or has_active_lease)),
                     )
                 conn.commit()
                 return "done" if batch is not None else "skip"
@@ -4765,6 +5070,9 @@ def create_upload_batch(
     seg_size = max(1, min(1000, int(segment_size or 200)))
     exp_tot = max(0, int(expected_total or 0))
     sealed = bool(manifest_sealed)
+    run_id = str(server_run_id or "").strip()
+    if run_id:
+        _maybe_heal_server_run_lock(ledger, run_id)
     bid = "ub_" + secrets.token_hex(8)
     pool = get_pool()
     with pool.connection() as conn:
@@ -5249,6 +5557,8 @@ def claim_upload_batch_item(ledger, batch_id, item_id, server_run_id="", is_retr
     lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
     if not (bid and iid):
         raise ValueError("缺少 batch_id 或 item_id")
+    if run_id:
+        _maybe_heal_server_run_lock(ledger, run_id)
 
     def _run():
         pool = get_pool()
@@ -5365,7 +5675,8 @@ def begin_upload_retry_round(ledger, batch_id):
 
 
 def renew_upload_item_lease(ledger, batch_id, item_id, claim_version, lease_seconds=UPLOAD_LEASE_SECONDS):
-    """為進行中工作續約，避免長檔解析被誤判租約過期。"""
+    """為進行中工作續約，避免長檔解析被誤判租約過期，並於續約時節流檢查／自癒行程諮詢鎖。"""
+    _maybe_heal_server_run_lock(ledger)
     pool = get_pool()
     lease_sec = max(15, min(1800, int(lease_seconds or UPLOAD_LEASE_SECONDS)))
     with pool.connection() as conn:
@@ -5610,6 +5921,11 @@ def finalize_upload_batch(ledger, batch_id, mark_cancelled=False):
 
     return _retry_on_deadlock(_run)
 
+def _escape_ilike_pattern(kw: str) -> str:
+    """跳脫 PostgreSQL ILIKE 萬用字元（\\、%、_），搭配 ESCAPE '\\' 進行字面子字串比對。"""
+    return str(kw or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def list_upload_batches(ledger, limit=20, offset=0, status="", q="", current_run_id=""):
     busy_resettle = set()
     if current_run_id:
@@ -5628,8 +5944,10 @@ def list_upload_batches(ledger, limit=20, offset=0, status="", q="", current_run
             params.append(st)
     kw = str(q or "").strip()
     if kw:
-        like = f"%{kw}%"
-        where.append("(batch_id ILIKE %s OR source_label ILIKE %s OR note ILIKE %s)")
+        like = f"%{_escape_ilike_pattern(kw)}%"
+        where.append(
+            "(batch_id ILIKE %s ESCAPE '\\' OR source_label ILIKE %s ESCAPE '\\' OR note ILIKE %s ESCAPE '\\')"
+        )
         params.extend([like, like, like])
     wsql = " AND ".join(where)
     pool = get_pool()
@@ -5706,11 +6024,11 @@ def get_upload_batch_detail(ledger, batch_id, limit=50, offset=0, status="", q="
             params.append(st)
     kw = str(q or "").strip()
     if kw:
-        like = f"%{kw}%"
+        like = f"%{_escape_ilike_pattern(kw)}%"
         where.append(
-            "(relative_path ILIKE %s OR file_name ILIKE %s OR error_message ILIKE %s "
-            "OR last_error ILIKE %s OR target_table ILIKE %s "
-            "OR business_keys::text ILIKE %s OR target_record_ids::text ILIKE %s)"
+            "(relative_path ILIKE %s ESCAPE '\\' OR file_name ILIKE %s ESCAPE '\\' OR error_message ILIKE %s ESCAPE '\\' "
+            "OR last_error ILIKE %s ESCAPE '\\' OR target_table ILIKE %s ESCAPE '\\' "
+            "OR business_keys::text ILIKE %s ESCAPE '\\' OR target_record_ids::text ILIKE %s ESCAPE '\\')"
         )
         params.extend([like, like, like, like, like, like, like])
     wsql = " AND ".join(where)

@@ -118,16 +118,37 @@ function _b64ToBytes(b64) {
   return new Uint8Array(out);
 }
 
+async function _yieldEventLoop() {
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+async function _digestSha256Hex(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const subtle = (typeof crypto !== "undefined" && crypto && crypto.subtle && typeof crypto.subtle.digest === "function")
+    ? crypto.subtle
+    : null;
+  if (subtle) {
+    try {
+      const dig = await subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(dig)).map(b => b.toString(16).padStart(2, "0")).join("");
+    } catch (_) {
+      // 安全來源外或執行環境不支援 WebCrypto 時回退純 JS 實作
+    }
+  }
+  await _yieldEventLoop();
+  return sha256HexBytes(bytes);
+}
+
 async function fileSha256Hex(f) {
   if (!f) return "";
   if (typeof f._mockSha256 === "string") return f._mockSha256;
   if (typeof f._mockBase64 === "string") {
-    try { return sha256HexBytes(_b64ToBytes(f._mockBase64)); } catch (_) {}
+    try { return await _digestSha256Hex(_b64ToBytes(f._mockBase64)); } catch (_) {}
   }
   try {
     if (typeof f.arrayBuffer === "function") {
       const buf = await f.arrayBuffer();
-      return sha256HexBytes(new Uint8Array(buf));
+      return await _digestSha256Hex(buf);
     }
   } catch (_) {}
   return "";
@@ -825,19 +846,37 @@ async function runWithConcurrency(items, limit, worker, shouldStop) {
 
 // 上傳完成即釋放來源。只有打開相關頁面時才重讀，總覽依序更新，避免同時查多張全表。
 const pendingUploadReports = new Set();
-function noteUploadReport(kinds, path) {
+function noteUploadReport(kinds, path, reportKind) {
+  const rk = String(reportKind || "").trim().toLowerCase();
+  if (rk === "tax" || rk === "settlement" || rk === "income" || rk === "wallet") {
+    kinds.add(rk);
+    return;
+  }
   const name = String(path || "").split("/").pop();
-  if (/\.pdf$/i.test(name)) kinds.add(detectKind(name));
-  else {
-    // Excel 依工作表內容辨識，檔名不一定能區分進帳與錢包。
+  if (/\.pdf$/i.test(name)) {
+    const dk = detectKind(name);
+    if (dk === "tax" || dk === "settlement") kinds.add(dk);
+  } else {
+    // Excel 依工作表內容辨識，若回覆未附實際 report_kind 才保守同時標記進帳與錢包。
     kinds.add("income");
     kinds.add("wallet");
   }
 }
 
+function hasPendingOverviewBatchRefresh() {
+  return pendingUploadReports.has("overview_batch")
+    || pendingUploadReports.has("income")
+    || pendingUploadReports.has("wallet");
+}
+
 function refreshAffectedPagesAfterUpload(kinds) {
   for (const kind of kinds) {
-    pendingUploadReports.add(kind);
+    if (kind === "tax" || kind === "settlement" || kind === "income" || kind === "wallet") {
+      pendingUploadReports.add(kind);
+      if (kind === "income" || kind === "wallet") {
+        pendingUploadReports.add("overview_batch");
+      }
+    }
   }
   const view = document.querySelector(".view.on")?.id?.slice(2);
   if (view) refreshUploadedReportsForView(view);
@@ -845,6 +884,9 @@ function refreshAffectedPagesAfterUpload(kinds) {
 
 function refreshUploadedReportsForView(view) {
   const kinds = { tax: "tax", taxquery: "tax", stl: "settlement", std: "settlement", inc: "income", wlt: "wallet" };
+  if (view === "overview" && (pendingUploadReports.has("income") || pendingUploadReports.has("wallet"))) {
+    pendingUploadReports.add("overview_batch");
+  }
   const needed = view === "overview" ? Array.from(pendingUploadReports) : [kinds[view]];
   if (!needed.some(k => pendingUploadReports.has(k))) return false;
   const loaders = {
@@ -852,16 +894,35 @@ function refreshUploadedReportsForView(view) {
     settlement: () => loadSettlements(true),
     income: () => loadIncomeList(true),
     wallet: () => loadWalletList(true),
+    overview_batch: () => (typeof loadOverviewBatch === "function" ? loadOverviewBatch(true) : undefined),
   };
   (async () => {
+    let needOverviewBatch = false;
     for (const kind of needed) {
+      if (kind === "overview_batch") {
+        needOverviewBatch = true;
+        continue;
+      }
       if (view === "overview" && !uq("v-overview")?.classList.contains("on")) break;
       if (!pendingUploadReports.delete(kind)) continue;
+      if (kind === "income" || kind === "wallet") needOverviewBatch = true;
+      const fn = loaders[kind];
+      if (!fn) continue;
       try {
-        if (await loaders[kind]() === null) pendingUploadReports.add(kind);
+        if (await fn() === null) pendingUploadReports.add(kind);
       } catch (err) {
         pendingUploadReports.add(kind);
         console.warn("上傳後更新報表失敗", err);
+      }
+    }
+    if (view === "overview" && needOverviewBatch && typeof loadOverviewBatch === "function") {
+      if (!uq("v-overview")?.classList.contains("on")) return;
+      if (!pendingUploadReports.delete("overview_batch")) return;
+      try {
+        if (await loadOverviewBatch(true) === null) pendingUploadReports.add("overview_batch");
+      } catch (err) {
+        pendingUploadReports.add("overview_batch");
+        console.warn("上傳後更新總覽 KPI 失敗", err);
       }
     }
   })();
@@ -897,6 +958,7 @@ async function analyze() {
   if (btnA) { btnA.disabled = true; btnA.textContent = "分段處理中…"; }
   let finalBatch = null;
   let sealFailureText = "";
+  let analyzeFailed = false;
   const affectedReports = new Set();
   const resultIcon = st => st === "success" ? '<span class="ok">✓</span>'
     : (st === "duplicate" ? '<span class="warn">＝</span>'
@@ -940,7 +1002,7 @@ async function analyze() {
         afterSeq = Number(segRes.next_after_seq || afterSeq);
         renderBatchSummaryCards(finalBatch);
         for (const it of (segRes.results || [])) {
-          noteUploadReport(affectedReports, it.relative_path);
+          noteUploadReport(affectedReports, it.relative_path, it.report_kind);
           log.push(`  ${resultIcon(it.status)} ${esc(it.relative_path)}　<span class="dim">${esc(it.message || "")}</span>`);
         }
         showUploadLog("upPre", log.snapshot());
@@ -980,6 +1042,10 @@ async function analyze() {
       let registeredScanCount = 0;
       let allRegistered = true;
       for (let off = 0; off < scanList.length; off += UPLOAD_SEG_SIZE) {
+        if (uploadCancelRequested) {
+          allRegistered = false;
+          break;
+        }
         const chunk = scanList.slice(off, off + UPLOAD_SEG_SIZE);
         const sreg = await api("/api/upload-batches/register-segment", "POST", {
           batch_id: activeUploadBatchId,
@@ -1009,6 +1075,10 @@ async function analyze() {
           registeredScanCount++;
           log.push(`  <span class="err">✗</span> ${esc(sf.relative_path)}　<span class="dim">掃描失敗：${esc(sf.reason || "")}</span>`);
         }
+        if (uploadCancelRequested) {
+          allRegistered = false;
+          break;
+        }
       }
       upScanFailures = scanList.filter(Boolean);
 
@@ -1016,6 +1086,11 @@ async function analyze() {
       const totalSegs = Math.ceil(totalValid / UPLOAD_SEG_SIZE);
       let registeredAll = allRegistered;
       for (let segIdx = 0; segIdx < totalSegs; segIdx++) {
+        // 中斷上傳立即停止：送出 register-segment 前先檢查取消旗標，未登記段落原序留待「上傳歷史」重核補列
+        if (uploadCancelRequested) {
+          registeredAll = false;
+          break;
+        }
         // 已登記的槽位原地釋放，最後只壓縮一次，避免每 200 檔重掃整份佇列。
         const offset = segIdx * UPLOAD_SEG_SIZE;
         const segFiles = upFiles.slice(offset, offset + UPLOAD_SEG_SIZE);
@@ -1069,9 +1144,10 @@ async function analyze() {
           registeredAll = false;
           log.push(`  <span class="err">✗ 有 ${upNum(missingFiles.length)} 份未取得對應 item，保留待重新核對：${esc(missingFiles.slice(0, 5).join("、"))}</span>`);
         }
+        // register-segment 飛行期間若使用者按下取消，立即中止不續送後續段落
         if (uploadCancelRequested) {
-          if (missingFiles.length) break;
-          continue;
+          registeredAll = false;
+          break;
         }
         if (!readyFiles.length) continue;
 
@@ -1088,7 +1164,6 @@ async function analyze() {
             if (uploadCancelRequested || !slot.itemId || !slot.file) return;
             try {
               const b64 = await fileToBase64(slot.file);
-              noteUploadReport(affectedReports, slot.rel);
               const res = await api("/api/upload-batches/process-item", "POST", {
                 batch_id: activeUploadBatchId,
                 item_id: slot.itemId,
@@ -1096,10 +1171,12 @@ async function analyze() {
                 file_size: Number(slot.file.size || 0),
                 file_mtime_ms: Number(slot.file.lastModified || 0),
               });
+              noteUploadReport(affectedReports, slot.rel, res && res.report_kind);
               if (res.batch) finalBatch = res.batch;
               const st = res.status || (res.ok ? "success" : "failed");
               log.push(`  ${resultIcon(st)} ${esc(slot.rel)}　<span class="dim">${esc(res.message || res.error || "")}</span>`);
             } catch (err) {
+              noteUploadReport(affectedReports, slot.rel);
               log.push(`  <span class="err">✗</span> ${esc(slot.rel)}　<span class="err">${esc(err.message || "上傳請求失敗")}</span>`);
             } finally {
               slot.file = null;
@@ -1114,12 +1191,17 @@ async function analyze() {
         }
         renderBatchSummaryCards(finalBatch);
         showUploadLog("upPre", log.snapshot());
+        if (uploadCancelRequested) {
+          registeredAll = false;
+          break;
+        }
         if (missingFiles.length) break;
       }
 
       upFiles = upFiles.filter(Boolean);
+      const unregisteredLeft = upFiles.length + upScanFailures.length;
       let sealErr = "";
-      if (registeredAll && !upFiles.length && !upScanFailures.length) {
+      if (!uploadCancelRequested && registeredAll && !unregisteredLeft) {
         try {
           const sealed = await api("/api/upload-batches/seal", "POST", {
             batch_id: activeUploadBatchId,
@@ -1133,8 +1215,14 @@ async function analyze() {
         }
       } else {
         registeredAll = false;
-        if (upFiles.length || upScanFailures.length) {
-          log.push(`<span class="err">✗ 尚有未對應 item 的來源 ${upNum(upFiles.length + upScanFailures.length)} 項，已保留待重新核對且不封存。</span>`);
+        if (uploadCancelRequested) {
+          if (unregisteredLeft) {
+            log.push(`<span class="warn">! 已立即停止後續分段登記，批次維持未封存；尚餘 ${upNum(unregisteredLeft)} 份未登記檔案已原序保留於待上傳清單，可稍後至「上傳歷史」重新核對補列。</span>`);
+          } else {
+            log.push('<span class="warn">! 使用者已主動中斷，未完成檔案已保存於「上傳歷史」可供後續恢復重試。</span>');
+          }
+        } else if (unregisteredLeft) {
+          log.push(`<span class="err">✗ 尚有未對應 item 的來源 ${upNum(unregisteredLeft)} 項，已保留待重新核對且不封存。</span>`);
         }
       }
       if (sealErr) {
@@ -1148,14 +1236,32 @@ async function analyze() {
 
     renderBatchSummaryCards(finalBatch);
     const stInfo = formatUploadBatchStatus(finalBatch);
-    if (uq("upPrevSub")) uq("upPrevSub").textContent = `批次 ${activeUploadBatchId} · ${stInfo.label}`;
+    const unregisteredCount = Math.max(
+      Number(finalBatch.unregistered_count || 0),
+      isLocal ? 0 : (upFiles.length + upScanFailures.length),
+    );
+    const incompleteCount = Number(finalBatch.interrupted_count || 0) + Number(finalBatch.pending_count || 0) + unregisteredCount;
+    const immediateStoppedUnreg = Boolean(uploadCancelRequested && !isLocal && unregisteredCount > 0);
+    if (uq("upPrevSub")) {
+      uq("upPrevSub").textContent = immediateStoppedUnreg
+        ? `批次 ${activeUploadBatchId} · 已立即停止並取消（尚餘 ${upNum(unregisteredCount)} 份未登記）`
+        : `批次 ${activeUploadBatchId} · ${stInfo.label}`;
+    }
     setStep(3);
-    setUpProg(100, `${stInfo.label}（成功 ${upNum(finalBatch.success_count)}、重複 ${upNum(finalBatch.duplicate_count)}、待核對 ${upNum(finalBatch.review_count || 0)}、失敗 ${upNum(finalBatch.failed_count)}、未完成 ${upNum(finalBatch.interrupted_count + finalBatch.pending_count + (finalBatch.unregistered_count || 0))}）`);
+    if (immediateStoppedUnreg) {
+      setUpProg(100, `已立即停止並取消上傳，尚餘 ${upNum(unregisteredCount)} 份未登記檔案，請至「上傳歷史」重核補列（成功 ${upNum(finalBatch.success_count)}、重複 ${upNum(finalBatch.duplicate_count)}、待核對 ${upNum(finalBatch.review_count || 0)}、失敗 ${upNum(finalBatch.failed_count)}、未完成 ${upNum(incompleteCount)}）`);
+    } else {
+      setUpProg(100, `${stInfo.label}（成功 ${upNum(finalBatch.success_count)}、重複 ${upNum(finalBatch.duplicate_count)}、待核對 ${upNum(finalBatch.review_count || 0)}、失敗 ${upNum(finalBatch.failed_count)}、未完成 ${upNum(incompleteCount)}）`);
+    }
 
     log.push("");
-    if (stInfo.isCleanSuccess) {
+    if (stInfo.isCleanSuccess && !uploadCancelRequested && unregisteredCount === 0) {
       log.push(`<span class="ok">✓ 批次全部完成：成功 ${upNum(finalBatch.success_count)} 份，重複略過 ${upNum(finalBatch.duplicate_count)} 份。</span>`);
       toast(`上傳完成：成功 ${upNum(finalBatch.success_count)} 份`);
+    } else if (immediateStoppedUnreg) {
+      const stopMsg = `已立即停止並取消上傳，尚餘 ${upNum(unregisteredCount)} 份未登記檔案，可稍後至「上傳歷史」重新核對補列`;
+      log.push(`<span class="warn">! ${esc(stopMsg)}</span>`);
+      toast(stopMsg, true);
     } else {
       log.push(`<span class="${stInfo.tag === "r" ? "err" : "warn"}">! ${esc(stInfo.label)} — 請點擊「查看上傳歷史」檢視脫敏錯誤、匯出失敗清單 Excel 或僅重試失敗項目。</span>`);
       if (sealFailureText) {
@@ -1166,6 +1272,7 @@ async function analyze() {
     showUploadLog("upPre", log.snapshot());
     if (uq("btnGoUploadHistory")) uq("btnGoUploadHistory").hidden = false;
   } catch (e) {
+    analyzeFailed = true;
     // 斷線或登記失敗時，只保留未收到 item_id 的來源，順序不變。
     upFiles = upFiles.filter(Boolean);
     upScanFailures = upScanFailures.filter(Boolean);
@@ -1194,8 +1301,20 @@ async function analyze() {
     renderUpFiles();
     upLock(false);
     if (activeUploadBatchId && affectedReports.size) refreshAffectedPagesAfterUpload(affectedReports);
-    if (finalBatch && finalBatch.has_issues) {
-      upMessage(`批次 ${finalBatch.batch_id} 尚有 ${upNum(finalBatch.retryable_count)} 份待重試檔案，已完整保留於「上傳歷史」。`);
+    if (uploadCancelRequested && !isLocal && !analyzeFailed && activeUploadBatchId && (upFiles.length + upScanFailures.length) > 0) {
+      upMessage(`已立即停止並取消批次 ${activeUploadBatchId}，尚餘 ${upNum(upFiles.length + upScanFailures.length)} 份未登記檔案已保留於待上傳清單，可稍後至「上傳歷史」重新核對補列。`);
+    } else if (analyzeFailed && !activeUploadBatchId) {
+      upMessage(
+        uploadCancelRequested
+          ? "已取消上傳（批次尚未建立），待上傳檔案已原序保留於清單。"
+          : "批次建立失敗，待上傳檔案已原序保留於清單，請稍後重試。"
+      );
+    } else if (finalBatch && finalBatch.has_issues) {
+      if (Number(finalBatch.retryable_count || 0) === 0 && finalBatch.manifest_sealed === false) {
+        upMessage(`批次 ${finalBatch.batch_id} 清單尚未封存，請至「上傳歷史」核對後補封存。`);
+      } else {
+        upMessage(`批次 ${finalBatch.batch_id} 尚有 ${upNum(finalBatch.retryable_count)} 份待重試檔案，已完整保留於「上傳歷史」。`);
+      }
     }
   }
 }
@@ -1320,7 +1439,7 @@ if (uq("upFolderInput")) uq("upFolderInput").onchange = e => {
 if (uq("btnCancelUpload")) uq("btnCancelUpload").onclick = () => {
   uploadCancelRequested = true;
   uq("btnCancelUpload").disabled = true;
-  upMessage("正在等待當前進行中檔案結束並安全中斷批次…");
+  upMessage("已要求中斷，正在立即停止後續分段登記並等待當前檔案安全結束…");
 };
 if (uq("btnGoUploadHistory")) uq("btnGoUploadHistory").onclick = () => {
   go("upload-history");

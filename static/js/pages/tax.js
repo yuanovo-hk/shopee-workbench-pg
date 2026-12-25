@@ -290,8 +290,10 @@ async function loadTax(force,offset){
     renderTax();
     _ovRefresh();
     if(noFilter) cacheSave(ckKey,d);
+    return d;
   }catch(e){
     document.getElementById("taxCount").textContent="載入失敗："+e.message;
+    return null;
   }
 }
 

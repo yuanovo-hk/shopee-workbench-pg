@@ -1,7 +1,7 @@
 /* ================================================================
    營運總覽引擎（100% 真實資料驅動：關鍵 KPI、互動圖表、待辦事項、重要提醒）
    ================================================================ */
-let OV_BATCH=null, _ovYmInit=false;
+let OV_BATCH=null, _ovYmInit=false, _ovBatchSeq=0;
 const OV_PH={tab:"need",shopOnly:false,page:0,size:12};
 
 function _ovRefresh(){
@@ -9,6 +9,7 @@ function _ovRefresh(){
 }
 
 async function loadOverviewBatch(force, ymOverride){
+  const reqSeq=++_ovBatchSeq;
   const sel=document.getElementById("ovYm");
   const ym=(ymOverride!==undefined)?ymOverride:(sel?sel.value:"");
   const ck="ov-batch-"+(ym||"all");
@@ -24,6 +25,7 @@ async function loadOverviewBatch(force, ymOverride){
     const url=API_BASE+"/api/batch-withdraw?ym="+encodeURIComponent(ym)+"&settle=&op="+(force?"&force=1":"");
     const r=await fetch(url,{cache:"no-store"});
     const d=await r.json();
+    if(reqSeq!==_ovBatchSeq)return OV_BATCH;
     if(!d.ok)throw new Error(d.error||"API 回傳失敗");
     OV_BATCH=d;
     cacheSave(ck,d);
@@ -31,6 +33,7 @@ async function loadOverviewBatch(force, ymOverride){
     _ovRefresh();
     return d;
   }catch(e){
+    if(reqSeq!==_ovBatchSeq)return OV_BATCH;
     console.warn("loadOverviewBatch failed",e);
     _ovRefresh();
     return null;

@@ -125,7 +125,7 @@ function createUploadSandbox(apiHandler) {
   vm.runInContext(upSrc, sandbox, { filename: "upload.js" });
   vm.runInContext(uhSrc, sandbox, { filename: "upload_history.js" });
   const exported = vm.runInContext(
-    "({ BoundedUploadLog, normalizeUploadRelPath, formatUploadBatchStatus, addFiles, analyze, getUpFiles: () => upFiles, UH_STATE, loadUploadHistory, loadUploadBatchDetail, openUploadBatchDetail, handleRebindBrowserFiles, handleRebindLocalFolder, renderRebindMatchSummary, runReboundRetry, fetchRebindMatchPage, exportUploadBatchFailed, clearRebindState, MAX_UPLOAD_LOG_LINES, UPLOAD_LOG_PAGE_SIZE, setUploadCancelRequested: (v) => { uploadCancelRequested = Boolean(v); }, getUpQ: () => upQ, getUpScanFailures: () => upScanFailures, uhFmtTs, sha256HexBytes })",
+    "({ BoundedUploadLog, normalizeUploadRelPath, formatUploadBatchStatus, addFiles, analyze, getUpFiles: () => upFiles, UH_STATE, loadUploadHistory, loadUploadBatchDetail, openUploadBatchDetail, handleRebindBrowserFiles, handleRebindLocalFolder, renderRebindMatchSummary, runReboundRetry, fetchRebindMatchPage, exportUploadBatchFailed, clearRebindState, MAX_UPLOAD_LOG_LINES, UPLOAD_LOG_PAGE_SIZE, setUploadCancelRequested: (v) => { uploadCancelRequested = Boolean(v); }, getUpQ: () => upQ, getUpScanFailures: () => upScanFailures, uhFmtTs, sha256HexBytes, fileSha256Hex, noteUploadReport, refreshAffectedPagesAfterUpload, refreshUploadedReportsForView, hasPendingOverviewBatchRefresh, uploadAttemptDetails })",
     sandbox
   );
   Object.assign(sandbox, exported);
@@ -2454,4 +2454,480 @@ test("成功重試後展開先前失敗原因，保留最近 20 筆並轉義訊�
   assert.ok(!html.includes("已截斷") && !html.includes("<b>"));
   assert.ok(html.indexOf("第 21 次") < html.indexOf("第 20 次"));
   assert.equal(sb.uploadAttemptDetails({ attempt_history: [] }), "");
+});
+
+test("v09 V09-05: fileSha256Hex prefers crypto.subtle.digest and falls back to pure JS with identical digest and event-loop yield", async () => {
+  const nodeCrypto = await import("node:crypto");
+  const sample = new TextEncoder().encode("shopee-v09-sha256-payload-驗證測試-1234567890");
+  const expected = nodeCrypto.createHash("sha256").update(sample).digest("hex");
+
+  // 1) 優先使用原生 crypto.subtle.digest
+  const sbNative = createUploadSandbox(async () => ({ ok: true }));
+  let subtleCalls = 0;
+  sbNative.crypto = {
+    subtle: {
+      async digest(alg, data) {
+        subtleCalls++;
+        assert.equal(alg, "SHA-256");
+        return await globalThis.crypto.subtle.digest(alg, data);
+      },
+    },
+  };
+  const hNative = await sbNative.fileSha256Hex({ async arrayBuffer() { return sample.buffer.slice(0); } });
+  assert.equal(subtleCalls, 1);
+  assert.equal(hNative, expected);
+
+  // 2) crypto.subtle 不可用（或拋錯）時回退純 JS sha256HexBytes，雜湊完全一致且有讓出事件迴圈
+  const sbFallback = createUploadSandbox(async () => ({ ok: true }));
+  let yieldTicks = 0;
+  sbFallback.setTimeout = (fn, ms) => {
+    if (ms === 0) yieldTicks++;
+    return setTimeout(fn, ms);
+  };
+  sbFallback.crypto = {
+    subtle: {
+      async digest() { throw new Error("insecure origin"); },
+    },
+  };
+  const hFallback = await sbFallback.fileSha256Hex({ async arrayBuffer() { return sample.buffer.slice(0); } });
+  assert.equal(hFallback, expected);
+  assert.equal(hFallback, hNative);
+  assert.ok(yieldTicks >= 1, "純 JS 回退應讓出事件迴圈");
+
+  // 3) handleRebindBrowserFiles 多批（> 32 檔）雜湊時，批次間讓出事件迴圈
+  let chunkYields = 0;
+  const sbBatch = createUploadSandbox(async (_, p) => {
+    if (p.endsWith("/rebind-open")) return { ok: true, rebind_id: "rb_v0905" };
+    if (p.endsWith("/rebind-candidates")) return { ok: true, received: 40 };
+    if (p.endsWith("/rebind-match")) {
+      return {
+        ok: true, rebind_id: "rb_v0905", matched_total: 0, matched_items: [],
+        changed_total: 0, changed_items: [], unregistered_total: 0, unregistered_candidates: [],
+        next_offset: null, changed_next_offset: null, unregistered_next_offset: null,
+      };
+    }
+    return { ok: true };
+  });
+  sbBatch.crypto = globalThis.crypto;
+  sbBatch.setTimeout = (fn, ms) => {
+    if (ms === 0) chunkYields++;
+    return setTimeout(fn, ms);
+  };
+  sbBatch.UH_STATE.activeBatchId = "ub_v0905";
+  const manyFiles = Array.from({ length: 40 }, (_, i) => ({
+    name: `f_${i}.pdf`,
+    size: sample.byteLength,
+    lastModified: 1000 + i,
+    async arrayBuffer() { return sample.buffer.slice(0); },
+  }));
+  await sbBatch.handleRebindBrowserFiles(manyFiles, []);
+  assert.ok(chunkYields >= 1, "批次雜湊之間應讓出事件迴圈避免凍結主執行緒");
+});
+
+test("v09 V09-07: overview refreshes loadOverviewBatch(true), loadTax returns null on error, and noteUploadReport prefers backend report_kind", async () => {
+  // 1) noteUploadReport 優先使用後端回覆之 report_kind（不因檔名為 .xlsx 誤標兩種報表）
+  const sb = createUploadSandbox(async (_, p, body) => {
+    const batch = { batch_id: "ub_v0907", expected_total: 1, total_files: 1, success_count: 1, status: "completed" };
+    if (p.endsWith("/create")) return { ok: true, batch };
+    if (p.endsWith("/register-segment")) {
+      return { ok: true, batch, registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_1" })) };
+    }
+    if (p.endsWith("/process-item")) {
+      return { ok: true, batch, status: "success", report_kind: "income", message: "ok" };
+    }
+    return { ok: true, batch };
+  });
+  const calls = [];
+  sb.loadTax = async f => { calls.push(["tax", f]); return { ok: true }; };
+  sb.loadSettlements = async f => { calls.push(["stl", f]); return { ok: true }; };
+  sb.loadIncomeList = async f => { calls.push(["inc", f]); return { ok: true }; };
+  sb.loadWalletList = async f => { calls.push(["wlt", f]); return { ok: true }; };
+  let failOvOnce = true;
+  sb.loadOverviewBatch = async f => {
+    calls.push(["ov", f]);
+    if (failOvOnce) { failOvOnce = false; return null; }
+    return { ok: true };
+  };
+  await sb.addFiles([{ name: "report_202612.xlsx", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" }]);
+  await sb.analyze();
+
+  // 僅標記 income（以及 overview_batch），不誤標 wallet
+  assert.equal(sb.refreshUploadedReportsForView("wlt"), false);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), true);
+
+  // 切到 overview：同時刷新 loadIncomeList(true) 與 loadOverviewBatch(true)；首次 loadOverviewBatch 回 null 須保留重試
+  sb._getEl("v-overview").classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["inc", true], ["ov", true]]);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), true, "loadOverviewBatch 失敗回 null 應保留重試旗標");
+
+  // 再次進入 overview：只補刷 loadOverviewBatch(true) 並清掉旗標
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["inc", true], ["ov", true], ["ov", true]]);
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), false);
+  assert.equal(sb.refreshUploadedReportsForView("overview"), false);
+
+  // 2) 先看 inc 再切 overview：overview 仍須觸發 loadOverviewBatch(true)
+  calls.length = 0;
+  sb.refreshAffectedPagesAfterUpload(new Set(["wallet"]));
+  assert.equal(sb.refreshUploadedReportsForView("wlt"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["wlt", true]]);
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.deepEqual(calls, [["wlt", true], ["ov", true]]);
+
+  // 3) 驗證 static/js/pages/tax.js 的 loadTax 失敗分支確實回傳 null，成功回傳資料
+  const taxEls = new Map();
+  const getTaxEl = id => {
+    if (!taxEls.has(id)) taxEls.set(id, makeEl(id));
+    return taxEls.get(id);
+  };
+  let failFetch = true;
+  const taxSandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, Error, Promise, encodeURIComponent,
+    API_BASE: "http://127.0.0.1:8766",
+    KIC: { doc: "", coin: "", act: "", turn: "" },
+    document: { getElementById: getTaxEl, querySelector: () => null, querySelectorAll: () => [] },
+    pgRender: () => {}, pgBind: () => {}, pgState: () => ({ page: 0, size: 20 }),
+    cacheLoad: () => null, cacheSave: () => {},
+    _ovRefresh: () => {}, goUpload: () => {}, esc: s => String(s ?? ""), api: async () => ({ ok: true }), toast: () => {},
+    uiConfirm: async () => true, kpiCard: () => "", kpiVal: () => "", kpiNum: String, fmtN: String, fmt0: String,
+    _bindSel: () => {}, _fillSel: () => {}, renderRuleCard: () => "",
+    fetch: async () => {
+      if (failFetch) throw new Error("network down");
+      return { async json() { return { ok: true, items: [], total: 0, filtered_total: 0, has_more: false }; } };
+    },
+  };
+  vm.createContext(taxSandbox);
+  const taxSrc = fs.readFileSync(path.join(ROOT, "static/js/pages/tax.js"), "utf8");
+  vm.runInContext(taxSrc, taxSandbox, { filename: "tax.js" });
+  const rFail = await taxSandbox.loadTax(true);
+  assert.equal(rFail, null, "loadTax 失敗必須明確回傳 null 以利延後刷新重試");
+  failFetch = false;
+  const rOk = await taxSandbox.loadTax(true);
+  assert.equal(rOk && rOk.ok, true);
+
+  // 4) 驗證 loadTax 失敗回傳 null 會讓 refreshUploadedReportsForView("tax") 重新排入待刷新
+  let taxRetryFail = true;
+  sb.loadTax = async () => {
+    if (taxRetryFail) { taxRetryFail = false; return null; }
+    return { ok: true };
+  };
+  sb.refreshAffectedPagesAfterUpload(new Set(["tax"]));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), true);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), true, "loadTax 回傳 null 後應再次觸發待刷新");
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(sb.refreshUploadedReportsForView("tax"), false);
+});
+
+test("v10 V10-03: overview rapid view-switch does not duplicate loadOverviewBatch(true) and stale response cannot overwrite OV_BATCH", async () => {
+  // 1) loadIncomeList(true) 尚未返回期間快速切離再切回 overview，僅觸發 1 次 loadOverviewBatch(true)
+  const sb = createUploadSandbox(async () => ({ ok: true }));
+  const calls = [];
+  let resolveIncome;
+  sb.loadIncomeList = async force => {
+    calls.push(["inc_start", force]);
+    await new Promise(r => { resolveIncome = r; });
+    calls.push(["inc_end", force]);
+    return { ok: true };
+  };
+  sb.loadOverviewBatch = async force => {
+    calls.push(["ov", force]);
+    return { ok: true };
+  };
+
+  sb.refreshAffectedPagesAfterUpload(new Set(["income"]));
+  const ovView = sb._getEl("v-overview");
+  ovView.classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  // loadIncomeList 仍在途時快速切離再切回 overview
+  ovView.classList.remove("on");
+  ovView.classList.add("on");
+  assert.equal(sb.refreshUploadedReportsForView("overview"), true);
+  await new Promise(r => setTimeout(r, 10));
+  // 讓第一趟 loadIncomeList 完成，不應再次觸發第二趟 loadOverviewBatch(true)
+  resolveIncome();
+  await new Promise(r => setTimeout(r, 15));
+  const ovCalls = calls.filter(x => x[0] === "ov");
+  assert.equal(ovCalls.length, 1, "快速切頁不應重複觸發兩次併發 loadOverviewBatch(true): " + JSON.stringify(calls));
+  assert.equal(sb.hasPendingOverviewBatchRefresh(), false);
+
+  // 2) overview.js loadOverviewBatch 單調請求序號守衛：慢回的舊回應或舊失敗不可覆蓋較新的 OV_BATCH
+  const ovEls = new Map();
+  const getOvEl = id => {
+    if (!ovEls.has(id)) {
+      const el = makeEl(id);
+      el.addEventListener = () => {};
+      ovEls.set(id, el);
+    }
+    return ovEls.get(id);
+  };
+  const resolvers = [];
+  const savedCache = [];
+  const ovSandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, JSON, Error, Promise, encodeURIComponent,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    API_BASE: "http://127.0.0.1:8766",
+    document: { getElementById: getOvEl, querySelector: () => null, querySelectorAll: () => [] },
+    cacheLoad: () => null,
+    cacheSave: (k, d) => savedCache.push([k, d.tag]),
+    esc: s => String(s ?? ""),
+    ymLabel: y => String(y || ""),
+    _fmtInt: n => String(n || 0),
+    fetch: () => new Promise((res, rej) => { resolvers.push({ res, rej }); }),
+  };
+  vm.createContext(ovSandbox);
+  const ovSrc = fs.readFileSync(path.join(ROOT, "static/js/pages/overview.js"), "utf8").replace(/\bboot\(\);/, "");
+  vm.runInContext(ovSrc, ovSandbox, { filename: "overview.js" });
+  // 屏蔽與本測無關的圖表 DOM 渲染細節
+  vm.runInContext("renderOverview = () => {};", ovSandbox);
+
+  const p1 = ovSandbox.loadOverviewBatch(true, "202611");
+  const p2 = ovSandbox.loadOverviewBatch(true, "202612");
+  assert.equal(resolvers.length, 2);
+  // 較新的請求 2 先返回
+  resolvers[1].res({ async json() { return { ok: true, tag: "new", yms: ["202612"], total: {} }; } });
+  const r2 = await p2;
+  assert.equal(r2.tag, "new");
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "new");
+  // 較舊的請求 1 遲到返回，不得覆蓋 OV_BATCH 或快取
+  resolvers[0].res({ async json() { return { ok: true, tag: "old", yms: ["202611"], total: {} }; } });
+  await p1;
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "new");
+  assert.deepEqual(savedCache, [["ov-batch-202612", "new"]]);
+
+  // 較舊的請求 3 失敗於較新請求 4 之後，不得覆寫 OV_BATCH 亦不得回傳 null 誤觸重試
+  const p3 = ovSandbox.loadOverviewBatch(true, "202610");
+  const p4 = ovSandbox.loadOverviewBatch(true, "202612");
+  resolvers[3].res({ async json() { return { ok: true, tag: "newest", yms: ["202612"], total: {} }; } });
+  await p4;
+  resolvers[2].rej(new Error("stale network error"));
+  const r3 = await p3;
+  assert.notEqual(r3, null, "遲到舊請求失敗不應回傳 null 觸發誤重試");
+  assert.equal(vm.runInContext("OV_BATCH.tag", ovSandbox), "newest");
+});
+
+test("v09 V09-06: cancel during multi-segment browser upload stops immediately without registering remaining segments or sealing", async () => {
+  const makeFiles = count => Array.from({ length: count }, (_, i) => ({
+    name: `f${String(i).padStart(3, "0")}.pdf`,
+    webkitRelativePath: `dir/f${String(i).padStart(3, "0")}.pdf`,
+    size: 10 + i,
+    lastModified: 1000 + i,
+    _mockBlob: true,
+    _mockBase64: "YQ==",
+  }));
+
+  // 情境 1：第 1 段處理 process-item 期間按中斷 → 後續分段不再呼叫 register-segment、不呼叫 seal、250 檔原序留存
+  {
+    const regCalls = [];
+    const procCalls = [];
+    let cancelCalled = 0;
+    let sealCalled = 0;
+    const baseBatch = {
+      batch_id: "ub_v0906_s1", status: "running", expected_total: 450, total_files: 200,
+      manifest_sealed: false, success_count: 1, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 199, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 199, has_issues: true,
+    };
+    let sb;
+    sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...baseBatch, total_files: 0, success_count: 0, interrupted_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        regCalls.push(body.items.length);
+        return {
+          ok: true,
+          batch: { ...baseBatch, total_files: 200, pending_count: 200, interrupted_count: 0 },
+          registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+        };
+      }
+      if (p.endsWith("/process-item")) {
+        procCalls.push(body.item_id);
+        if (procCalls.length === 1) sb._getEl("btnCancelUpload").onclick();
+        return { ok: true, status: "success", report_kind: "settlement", batch: { ...baseBatch, success_count: procCalls.length } };
+      }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: { ...baseBatch, status: "cancelled" } }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(450);
+    await sb.addFiles(files);
+    await sb.analyze();
+
+    assert.deepEqual(regCalls, [200], "第 1 段中斷後絕不可續送第 2、3 段 register-segment");
+    assert.equal(sealCalled, 0, "中斷後不可呼叫 seal，批次須維持 manifest_sealed=false");
+    assert.equal(cancelCalled, 1, "中斷後須呼叫 cancel 結束已登記段落");
+    assert.deepEqual(
+      Array.from(sb.getUpFiles(), f => f.name),
+      files.slice(200).map(f => f.name),
+      "未登記尾段 250 檔須原序保留於 upFiles",
+    );
+    const progTxt = sb._getEl("upProgTxt").textContent;
+    const prevSub = sb._getEl("upPrevSub").textContent;
+    const scanMsg = sb._getEl("upScanMsg").textContent;
+    assert.ok(progTxt.includes("已立即停止") && progTxt.includes("250") && progTxt.includes("上傳歷史"), progTxt);
+    assert.ok(prevSub.includes("已立即停止") && prevSub.includes("250"), prevSub);
+    assert.ok(scanMsg.includes("已立即停止") && scanMsg.includes("250") && scanMsg.includes("上傳歷史"), scanMsg);
+    assert.ok(sb._toasts.some(t => t.err && t.msg.includes("已立即停止") && t.msg.includes("250") && t.msg.includes("上傳歷史")));
+  }
+
+  // 情境 2：第 1 段 register-segment 飛行中按中斷 → 返回後立即 break，不處理檔案、不送後續分段、不封存
+  {
+    const regCalls = [];
+    let procCalled = 0;
+    let cancelCalled = 0;
+    let sealCalled = 0;
+    let resolveReg;
+    const baseBatch = {
+      batch_id: "ub_v0906_s2", status: "running", expected_total: 450, total_files: 200,
+      manifest_sealed: false, success_count: 0, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 200, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 200, has_issues: true,
+    };
+    const sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...baseBatch, total_files: 0, interrupted_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        regCalls.push(body.items.length);
+        return await new Promise(resolve => {
+          resolveReg = () => resolve({
+            ok: true,
+            batch: { ...baseBatch, pending_count: 200, interrupted_count: 0 },
+            registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+          });
+        });
+      }
+      if (p.endsWith("/process-item")) { procCalled++; return { ok: true, status: "success", batch: baseBatch }; }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: { ...baseBatch, status: "cancelled" } }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(450);
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(regCalls.length, 1, "第 1 段 register-segment 應已在飛行中");
+    sb._getEl("btnCancelUpload").onclick();
+    resolveReg();
+    await runP;
+
+    assert.deepEqual(regCalls, [200], "register-segment 飛行中取消，返回後立即 break 不續送後續分段");
+    assert.equal(procCalled, 0, "飛行中取消不應啟動本段 process-item");
+    assert.equal(sealCalled, 0, "不可呼叫 seal");
+    assert.equal(cancelCalled, 1, "應呼叫 cancel 處理已登記段");
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), files.slice(200).map(f => f.name));
+    assert.ok(sb._getEl("upProgTxt").textContent.includes("已立即停止") && sb._getEl("upProgTxt").textContent.includes("250"));
+  }
+
+  // 情境 3：create 飛行中按中斷 → 0 次 register-segment、0 次 seal、全部 250 檔原序留存
+  {
+    let regCalled = 0;
+    let sealCalled = 0;
+    let cancelCalled = 0;
+    let resolveCreate;
+    const baseBatch = {
+      batch_id: "ub_v0906_s3", status: "cancelled", expected_total: 250, total_files: 0,
+      manifest_sealed: false, success_count: 0, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 0, pending_count: 0, running_count: 0,
+      unregistered_count: 250, retryable_count: 0, has_issues: true,
+    };
+    const sb = createUploadSandbox(async (_, p) => {
+      if (p.endsWith("/create")) {
+        return await new Promise(resolve => {
+          resolveCreate = () => resolve({ ok: true, batch: { ...baseBatch, status: "running" } });
+        });
+      }
+      if (p.endsWith("/register-segment")) { regCalled++; return { ok: true, batch: baseBatch, registered: [] }; }
+      if (p.endsWith("/seal")) { sealCalled++; return { ok: true, batch: baseBatch }; }
+      if (p.endsWith("/cancel")) { cancelCalled++; return { ok: true, batch: baseBatch }; }
+      return { ok: true, batch: baseBatch };
+    });
+
+    const files = makeFiles(250);
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    sb._getEl("btnCancelUpload").onclick();
+    resolveCreate();
+    await runP;
+
+    assert.equal(regCalled, 0, "create 飛行中取消應完全不送任何 register-segment");
+    assert.equal(sealCalled, 0);
+    assert.equal(cancelCalled, 1);
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), files.map(f => f.name));
+  }
+});
+
+test("v11 V0906-R1 & V0906-R2: create-error during cancel avoids empty batch id and unsealed zero-retryable shows seal guidance", async () => {
+  // V0906-R1: /api/upload-batches/create 飛行中按取消且請求拋錯 → upScanMsg 不得出現空批次號「批次 」
+  {
+    let rejectCreate;
+    const sb = createUploadSandbox(async (_, p) => {
+      if (p.endsWith("/create")) {
+        return await new Promise((_, reject) => {
+          rejectCreate = () => reject(new Error("連線中斷"));
+        });
+      }
+      return { ok: true };
+    });
+    const files = [
+      { name: "a.pdf", webkitRelativePath: "d/a.pdf", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" },
+      { name: "b.pdf", webkitRelativePath: "d/b.pdf", size: 11, lastModified: 2, _mockBlob: true, _mockBase64: "Yg==" },
+    ];
+    await sb.addFiles(files);
+    const runP = sb.analyze();
+    await new Promise(r => setTimeout(r, 10));
+    sb._getEl("btnCancelUpload").onclick();
+    rejectCreate();
+    await runP;
+
+    const msg = sb._getEl("upScanMsg").textContent;
+    assert.ok(!/批次\s*[，,。]/.test(msg), "建立失敗且無 batch_id 時不可顯示空批次號: " + msg);
+    assert.ok(msg.includes("尚未建立"), msg);
+    assert.deepEqual(Array.from(sb.getUpFiles(), f => f.name), ["a.pdf", "b.pdf"]);
+  }
+
+  // V0906-R2: 最後幾筆剛好全部成功時按取消（retryable_count === 0、manifest_sealed === false）→ 顯示補封存引導而非「尚有 0 份待重試」
+  {
+    let procCount = 0;
+    const batchDoneUnsealed = {
+      batch_id: "ub_v0906_r2", status: "cancelled", expected_total: 2, total_files: 2,
+      manifest_sealed: false, success_count: 2, duplicate_count: 0, review_count: 0,
+      failed_count: 0, interrupted_count: 0, pending_count: 0, running_count: 0,
+      unregistered_count: 0, retryable_count: 0, has_issues: true,
+    };
+    let sb;
+    sb = createUploadSandbox(async (_, p, body) => {
+      if (p.endsWith("/create")) return { ok: true, batch: { ...batchDoneUnsealed, status: "running", total_files: 0, success_count: 0 } };
+      if (p.endsWith("/register-segment")) {
+        return {
+          ok: true,
+          batch: { ...batchDoneUnsealed, status: "running", pending_count: 2, success_count: 0 },
+          registered: body.items.map(x => ({ relative_path: x.relative_path, item_id: "it_" + x.file_name })),
+        };
+      }
+      if (p.endsWith("/process-item")) {
+        procCount++;
+        if (procCount === 2) sb._getEl("btnCancelUpload").onclick();
+        return { ok: true, status: "success", report_kind: "settlement", batch: { ...batchDoneUnsealed, status: "running", success_count: procCount } };
+      }
+      if (p.endsWith("/cancel")) return { ok: true, batch: batchDoneUnsealed };
+      return { ok: true, batch: batchDoneUnsealed };
+    });
+    const files = [
+      { name: "x1.pdf", webkitRelativePath: "d/x1.pdf", size: 10, lastModified: 1, _mockBlob: true, _mockBase64: "YQ==" },
+      { name: "x2.pdf", webkitRelativePath: "d/x2.pdf", size: 11, lastModified: 2, _mockBlob: true, _mockBase64: "Yg==" },
+    ];
+    await sb.addFiles(files);
+    await sb.analyze();
+
+    const msg = sb._getEl("upScanMsg").textContent;
+    assert.ok(msg.includes("清單尚未封存") && msg.includes("上傳歷史") && msg.includes("補封存"), msg);
+    assert.ok(!msg.includes("0 份待重試"), "不應出現「尚有 0 份待重試檔案」: " + msg);
+  }
 });

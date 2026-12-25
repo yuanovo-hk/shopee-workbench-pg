@@ -781,6 +781,13 @@ def settlement_ingest(paths):
         b = _B()
         t_stl = _T("T_STL")
         t_std = _T("T_STD")
+        DB.assert_required_upload_tables(
+            {
+                t_stl: writable_fields(t_stl),
+                t_std: writable_fields(t_std),
+            },
+            ledger=b,
+        )
         serials = [str(it["fields"].get("銷帳序號") or "").strip() for it in parsed]
         accts = [str(it["fields"].get("賣場帳號") or "").strip() for it in parsed]
         order_nos = [
@@ -1159,6 +1166,24 @@ def xlsx_ingest(paths, commit=False):
         t_adj = _T("T_ADJ")
         t_adjd = _T("T_ADJD")
         t_tr = _T("T_TR")
+        t_td = _T("T_TD")
+        if commit:
+            req_tables = {}
+            if inc:
+                req_tables.update({
+                    t_incsum: None,
+                    t_income: None,
+                    t_fee: None,
+                    t_adj: None,
+                    t_adjd: None,
+                })
+            if wal:
+                req_tables.update({
+                    t_tr: None,
+                    t_td: None,
+                })
+            if req_tables:
+                DB.assert_required_upload_tables(req_tables, ledger=b)
         TI = {"05 賣場": t_shop, "Summary": t_incsum}
 
         out = {"ok": True, "wallet": [], "income": [], "bad": list(parse_bad), "unknown": unk,
@@ -1496,6 +1521,11 @@ def _tax_create_locked(filename, pdf_path=None):
             fields["報表識別號"] = (f"TAX-{parsed['稅單號碼']}-{_ym}" if _ym
                                     else f"TAX-{parsed['稅單號碼']}")
         _valid = _tax_valid_fields()
+        try:
+            DB.assert_required_upload_fields(_T("T_TAX"), writable_cols=_valid, ledger=base)
+        except ValueError as exc:
+            _cleanup_uploads([pdf_path])
+            return {"ok": False, "file": filename, "error": str(exc)}
         _dropped = sorted(k for k in fields if k not in _valid)
         if _dropped:
             fields = {k: v for k, v in fields.items() if k in _valid}
@@ -2375,6 +2405,8 @@ class H(BaseHTTPRequestHandler):
                     return
                 try:
                     self._send(xlsx_ingest(paths, commit=True))
+                except ValueError as _ve:
+                    self._send(api_err(str(_ve), "ERR_BAD_REQUEST"), 400)
                 except Exception as _exc:
                     if getattr(_exc, "sqlstate", None) == "23505":
                         self._send({"ok": False, "error": "資料與既有紀錄重複，未重複入帳（請重新整理確認）",
@@ -2392,7 +2424,10 @@ class H(BaseHTTPRequestHandler):
                     self._send(api_err("找不到已上傳的檔案", "ERR_BAD_REQUEST"), 400)
                     return
                 # ① 解析 + 寫入前逐欄位驗證 + 寫入兩張表 + 檢核 + 附件（單一步驟）
-                self._send(settlement_ingest(paths))
+                try:
+                    self._send(settlement_ingest(paths))
+                except ValueError as _ve:
+                    self._send(api_err(str(_ve), "ERR_BAD_REQUEST"), 400)
 
             elif p == "/api/pick-report-folder":
                 if not (self._is_local_client() and _has_local_desktop()):
@@ -2919,31 +2954,58 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
-if __name__ == "__main__":
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """停用 SO_REUSEADDR（Windows 並啟用 SO_EXCLUSIVEADDRUSE），防止同埠雙開分流或略過綁埠防護。"""
+
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def run_workbench_server() -> None:
+    """啟動工作台：先獨占綁定連接埠並持有行程 session 諮詢鎖，確認成功後才執行啟動復原。"""
+    global _HTTP_SRV
     DB.get_pool()
     try:
         single_ledger = _B()
     except DB.MultipleLedgersError as e:
         print(f"[啟動中止] {e}", file=sys.stderr)
         sys.exit(2)
-    try:
-        recovered_batches = DB.recover_stale_upload_batches(single_ledger, UB.SERVER_RUN_ID)
-        if recovered_batches:
-            print(f"  已將 {recovered_batches} 個上次未完成的批次標記為「已中斷（待恢復重試）」")
-    except Exception as _rec_err:
-        print(f"  [警告] 恢復未完成批次檢查略過：{_rec_err}", file=sys.stderr)
-    lan_list = _lan_ips()
-    print(f"蝦皮帳務工作台（PostgreSQL 單帳套版 {APP_VERSION}）啟動")
-    print(f"  本機網址: http://127.0.0.1:{PORT}")
-    if BIND_HOST in ("0.0.0.0", "::"):
-        for ip in lan_list:
-            print(f"  內網網址: http://{ip}:{PORT}")
-    else:
-        print(f"  監聽位址: http://{BIND_HOST}:{PORT}")
-    print(f"  資料庫: PostgreSQL ({DB.pg_dsn().split('password=')[0].strip()})")
-    print(f"  單一帳套識別: {single_ledger}")
-    print(f"  檔案庫目錄: {DB.storage_root()}")
-    srv = ThreadingHTTPServer((BIND_HOST, PORT), H)
+
+    # 先成功獨占綁埠再持有行程諮詢鎖與執行啟動復原，防止誤開第二視窗在綁埠失敗前誤殺進行中批次
+    srv = ExclusiveThreadingHTTPServer((BIND_HOST, PORT), H)
     _HTTP_SRV = srv
-    with srv:
-        srv.serve_forever()
+    try:
+        with srv:
+            try:
+                DB.acquire_server_run_lock(single_ledger, UB.SERVER_RUN_ID)
+            except Exception as _lk_err:
+                print(f"  [警告] 取得行程諮詢鎖失敗：{_lk_err}", file=sys.stderr)
+            try:
+                recovered_batches = DB.recover_stale_upload_batches(single_ledger, UB.SERVER_RUN_ID)
+                if recovered_batches:
+                    print(f"  已將 {recovered_batches} 個上次未完成的批次標記為「已中斷（待恢復重試）」")
+            except Exception as _rec_err:
+                print(f"  [警告] 恢復未完成批次檢查略過：{_rec_err}", file=sys.stderr)
+            lan_list = _lan_ips()
+            print(f"蝦皮帳務工作台（PostgreSQL 單帳套版 {APP_VERSION}）啟動")
+            print(f"  本機網址: http://127.0.0.1:{PORT}")
+            if BIND_HOST in ("0.0.0.0", "::"):
+                for ip in lan_list:
+                    print(f"  內網網址: http://{ip}:{PORT}")
+            else:
+                print(f"  監聽位址: http://{BIND_HOST}:{PORT}")
+            print(f"  資料庫: PostgreSQL ({DB.pg_dsn().split('password=')[0].strip()})")
+            print(f"  單一帳套識別: {single_ledger}")
+            print(f"  檔案庫目錄: {DB.storage_root()}")
+            srv.serve_forever()
+    finally:
+        DB.release_server_run_lock()
+        _HTTP_SRV = None
+
+
+if __name__ == "__main__":
+    run_workbench_server()
