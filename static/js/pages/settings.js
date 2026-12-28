@@ -238,6 +238,7 @@ function loadGovActiveTab(force=false){
   if(GOV_TAB==="closing")loadClosingStatus();
   else if(GOV_TAB==="audit")loadAuditLogs(false);
   else if(GOV_TAB==="backup")loadBackupStatus(force);
+  else if(GOV_TAB==="notify")loadPhoneNotifyConfig();
   else if(GOV_TAB==="update"&&window._wbCheckUpdate)window._wbCheckUpdate(force);
 }
 document.getElementById("govTabs")?.addEventListener("click",e=>{
@@ -528,3 +529,194 @@ async function deleteBackupFileAction(fn){
     loadBackupStatus(true);
   }catch(e){toast(e.message,true);}
 }
+
+/* -- Tab 4: 門號到期提醒（Lark／飛書群組機器人） -- */
+function _renderNotifyLogs(logs){
+  const tb=document.getElementById("tbNotifyLogs");
+  const em=document.getElementById("emNotifyLogs");
+  if(!tb)return;
+  const rows=logs||[];
+  if(!rows.length){
+    tb.innerHTML="";
+    if(em)em.style.display="block";
+    return;
+  }
+  if(em)em.style.display="none";
+  const modeMap={schedule:"每日排程",manual:"手動推播",test:"測試連線"};
+  const stMap={
+    sent:{t:"已發送",c:"g"},
+    skipped:{t:"無需通知",c:"n"},
+    failed:{t:"失敗",c:"r"},
+  };
+  tb.innerHTML=rows.map(x=>{
+    const st=stMap[x.status]||{t:x.status||"—",c:"n"};
+    const detail=x.error_msg?`<span style="color:var(--red-ink)">${esc(x.error_msg)}</span>`:esc(x.summary||"—");
+    return `<tr>
+      <td class="mono" style="font-size:12.5px">${esc(x.created_at||"—")}</td>
+      <td><span class="tag b">${esc(modeMap[x.trigger_mode]||x.trigger_mode||"—")}</span></td>
+      <td><span class="tag ${st.c}">${esc(st.t)}</span></td>
+      <td class="num">${x.overdue_cnt||0}</td>
+      <td class="num">${x.soon_cnt||0}</td>
+      <td style="font-size:12.5px">${detail}</td>
+    </tr>`;
+  }).join("");
+}
+
+function _applyNotifyState(d){
+  const cfg=d.config||{};
+  const scan=d.scan||{};
+  const logs=d.logs||[];
+  window._phoneAlertDays={
+    advance:Number(cfg.advance_days||7),
+    urgent:Number(cfg.urgent_days??3),
+  };
+  if(typeof window.updatePhoneAlertChrome==="function")window.updatePhoneAlertChrome();
+
+  const setVal=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v;};
+  const setChk=(id,b)=>{const el=document.getElementById(id);if(el)el.checked=!!b;};
+  setChk("nfyEnabled",cfg.enabled);
+  setVal("nfyAdvanceDays",cfg.advance_days??7);
+  setVal("nfyUrgentDays",cfg.urgent_days??3);
+  setVal("nfySendTime",cfg.send_time||"09:00");
+  setChk("nfyBoundOnly",cfg.bound_only);
+  setChk("nfyAtAll",cfg.at_all);
+  setChk("nfyIncludeNoDate",cfg.include_nodate);
+  setVal("nfyWebhook","");
+  setVal("nfySecret","");
+  setChk("nfyClearWebhook",false);
+  setChk("nfyClearSecret",false);
+
+  const whBadge=document.getElementById("nfyWebhookBadge");
+  const whHelp=document.getElementById("nfyWebhookHelp");
+  const whClr=document.getElementById("nfyClearWhWrap");
+  if(whBadge){
+    whBadge.className="tag "+(d.has_webhook?"g":"n");
+    whBadge.textContent=d.has_webhook?(d.secret_from_env?"環境變數已設定":"已設定"):"未設定";
+  }
+  if(whHelp){
+    whHelp.textContent=d.has_webhook
+      ?`目前已儲存：${d.webhook_masked}（留空代表維持現有網址，輸入新網址即可覆蓋）`
+      :"同時支援 Lark 國際版（open.larksuite.com）與飛書（open.feishu.cn）。";
+  }
+  if(whClr)whClr.style.display=(d.has_webhook&&!d.secret_from_env)?"inline-flex":"none";
+
+  const secBadge=document.getElementById("nfySecretBadge");
+  const secClr=document.getElementById("nfyClearSecWrap");
+  if(secBadge){
+    secBadge.className="tag "+(d.has_secret?"g":"n");
+    secBadge.textContent=d.has_secret?"已啟用簽名":"未設定";
+  }
+  if(secClr)secClr.style.display=(d.has_secret&&!d.secret_from_env)?"inline-flex":"none";
+
+  const kpis=document.getElementById("nfyKpis");
+  if(kpis){
+    const last=logs[0]||null;
+    const lastTxt=last?`${last.created_at}`:"尚未推播過";
+    const lastSub=last?(last.error_msg||last.summary||"—"):"可先按「發送測試訊息」驗證連線";
+    const lastPc=last?(last.status==="sent"?"g":(last.status==="failed"?"r":"n")):"n";
+    const lastPill=last?(last.status==="sent"?"最近成功":(last.status==="failed"?"最近失敗":"無需通知")):"待設定";
+    kpis.innerHTML=
+      kpiCard({ttl:"Lark 每日排程狀態",c:cfg.enabled?"#0E8A5F":"#64748B",s:cfg.enabled?"#E7F7EF":"#F1F5F9",
+        ic:KIC.chk,vc:cfg.enabled?"var(--green-ink)":"var(--ink2)",
+        val:cfg.enabled?`每日 ${cfg.send_time||"09:00"}`:"尚未啟用",pc:cfg.enabled?"g":"n",
+        pill:d.has_webhook?"Webhook 已設定":"尚未設定 Webhook",
+        side:`提前 ${cfg.advance_days??7} 天提醒 · 急件門檻 ${cfg.urgent_days??3} 天`})
+     +kpiCard({ttl:"目前需儲值門號",c:(scan.overdue_count||0)?"#DC3B2E":"#F79009",
+        s:(scan.overdue_count||0)?"#FDECEB":"#FFF6E5",ic:KIC.act,
+        vc:(scan.overdue_count||0)?"var(--red-ink)":((scan.due_count||0)?"var(--orange-ink)":"var(--green-ink)"),
+        val:`${scan.due_count||0} 支`,pc:(scan.overdue_count||0)?"r":((scan.due_count||0)?"w":"g"),
+        pill:`逾期 ${scan.overdue_count||0} · 即將到期 ${scan.soon_count||0}`,
+        side:`使用中 ${scan.active_total||0} 支 · 已綁賣場急需 ${scan.bound_need_count||0} 支`})
+     +kpiCard({ttl:"最近推播紀錄",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.doc,vc:"var(--ink)",
+        val:lastTxt,pc:lastPc,pill:lastPill,side:lastSub});
+  }
+  _renderNotifyLogs(logs);
+}
+
+async function loadPhoneNotifyConfig(silent=false){
+  try{
+    const res=await fetch(`${API_BASE}/api/notify/phone-due/config`,{cache:"no-store"});
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"讀取門號通知設定失敗");
+    _applyNotifyState(d);
+  }catch(e){
+    if(!silent)toast(e.message,true);
+  }
+}
+
+document.getElementById("nfySaveBtn")?.addEventListener("click",async()=>{
+  const btn=document.getElementById("nfySaveBtn");
+  btn.disabled=true;
+  try{
+    const body={
+      enabled:!!document.getElementById("nfyEnabled")?.checked,
+      advance_days:Number(document.getElementById("nfyAdvanceDays")?.value||7),
+      urgent_days:Number(document.getElementById("nfyUrgentDays")?.value??3),
+      send_time:(document.getElementById("nfySendTime")?.value||"09:00").trim(),
+      bound_only:!!document.getElementById("nfyBoundOnly")?.checked,
+      at_all:!!document.getElementById("nfyAtAll")?.checked,
+      include_nodate:!!document.getElementById("nfyIncludeNoDate")?.checked,
+      webhook_url:(document.getElementById("nfyWebhook")?.value||"").trim(),
+      secret:(document.getElementById("nfySecret")?.value||"").trim(),
+      clear_webhook:!!document.getElementById("nfyClearWebhook")?.checked,
+      clear_secret:!!document.getElementById("nfyClearSecret")?.checked,
+    };
+    const res=await fetch(`${API_BASE}/api/notify/phone-due/config`,{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+    });
+    const d=await res.json();
+    if(!d.ok)throw Error(d.error||"儲存失敗");
+    _applyNotifyState(d);
+    if(typeof renderPhone==="function")renderPhone();
+    if(typeof _ovRefresh==="function")_ovRefresh();
+    toast("✓ 已儲存門號提醒設定");
+  }catch(e){
+    toast(e.message,true);
+  }finally{
+    btn.disabled=false;
+  }
+});
+
+document.getElementById("nfyTestBtn")?.addEventListener("click",async()=>{
+  const btn=document.getElementById("nfyTestBtn");
+  btn.disabled=true;
+  try{
+    const body={
+      webhook_url:(document.getElementById("nfyWebhook")?.value||"").trim(),
+      secret:(document.getElementById("nfySecret")?.value||"").trim(),
+    };
+    const res=await fetch(`${API_BASE}/api/notify/phone-due/test`,{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+    });
+    const d=await res.json();
+    if(d.logs)_renderNotifyLogs(d.logs);
+    if(!d.ok)throw Error(d.error||"測試發送失敗");
+    toast("✓ "+(d.message||"已發送測試訊息到 Lark 群組"));
+  }catch(e){
+    toast(e.message,true);
+  }finally{
+    btn.disabled=false;
+  }
+});
+
+document.getElementById("nfySendNowBtn")?.addEventListener("click",async()=>{
+  const btn=document.getElementById("nfySendNowBtn");
+  btn.disabled=true;
+  try{
+    const res=await fetch(`${API_BASE}/api/notify/phone-due/send-now`,{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})
+    });
+    const d=await res.json();
+    if(d.logs)_renderNotifyLogs(d.logs);
+    if(!d.ok)throw Error(d.error||"推播失敗");
+    toast("✓ "+(d.message||"已推播門號到期清單到 Lark 群組"));
+    loadPhoneNotifyConfig(true);
+  }catch(e){
+    toast(e.message,true);
+  }finally{
+    btn.disabled=false;
+  }
+});
+
+// 啟動時靜默同步門號提醒門檻（提前天數／急件天數），確保紅點與緊急橫幅與設定同步
+loadPhoneNotifyConfig(true);

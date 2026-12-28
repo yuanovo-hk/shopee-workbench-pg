@@ -2357,6 +2357,8 @@ _LEDGER_DATA_TABLES = tuple(
         "t_upload_batch",
         "t_upload_batch_item",
         "t_upload_commit_watch",
+        "t_notify_config",
+        "t_notify_log",
         "t_single_ledger_guard",
     ]
 )

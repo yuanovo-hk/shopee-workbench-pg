@@ -508,7 +508,7 @@ table.tight td{height:auto}
    3) .card 仍是 overflow:hidden，同樣會攔截 sticky。
    橫向捲動保留（13 欄在窄屏放不下），帳號欄 sticky left 仍有效。 */
 #v-batch .tw{overflow-x:auto;overscroll-behavior-x:contain}
-#v-batch table{table-layout:fixed;min-width:1660px}
+#v-batch table{table-layout:fixed;min-width:1848px}
 #v-batch thead th{background:#FAFAFD;box-shadow:inset 0 -1px 0 var(--line)}
 #v-batch thead tr:nth-child(2) th{font-weight:500;color:#8A8AA0}
 #v-batch thead tr:first-child th:first-child{position:sticky;left:0;z-index:4;background:#FAFAFD;
@@ -533,7 +533,7 @@ table.tight td{height:auto}
 .wd-acct-picker::after{content:"";position:absolute;right:15px;top:13px;width:7px;height:7px;
   border:solid var(--ink3);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
 .wd-acct-picker:focus-within input{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
-.wd-acct-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:5;
+.wd-acct-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:10;
   max-height:min(235px,32vh);overflow:auto;overscroll-behavior:contain;padding:4px;
   background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(32,30,62,.13)}
 .wd-acct-list [role=option],.wd-acct-empty{padding:8px 10px;border-radius:6px;overflow-wrap:anywhere;font-size:14px}
@@ -541,6 +541,11 @@ table.tight td{height:auto}
 .wd-acct-list [role=option]:hover,.wd-acct-list .active{background:var(--brand-soft);color:var(--brand-deep)}
 .wd-acct-list [aria-selected=true]{font-weight:700;color:var(--brand-deep)}
 .wd-acct-empty{color:var(--ink3)}
+.wd-bank-opt-main{font-family:var(--font-mono,monospace);font-weight:600;font-size:13.5px}
+.wd-bank-opt-sub{font-size:12px;color:var(--ink3);margin-top:2px;font-weight:400}
+.wd-bank-hint{grid-column:2;font-size:12.5px;line-height:1.5;margin-top:-4px;color:var(--ink3)}
+.wd-bank-hint.ok{color:var(--green-ink)}
+.wd-bank-hint.warn{color:var(--orange-ink);font-weight:600}
 .form input.wd-auto[readonly]{background:#F5F5F9;color:var(--ink2);border-color:var(--line);cursor:text}
 .form input.wd-auto[readonly]::placeholder{color:#79798F}
 
@@ -572,7 +577,7 @@ table.tight td{height:auto}
 #v-batch th.grp{background:#F4F3FB;color:var(--brand-deep);font-weight:700;
   border-left:1px solid var(--line);border-right:1px solid var(--line)}
 /* 欄寬（含 padding；固定佈局只看第一列） */
-#v-batch .c-acct{width:146px} #v-batch .c-op{width:96px} #v-batch .c-bank{width:280px} #v-batch .c-type{width:96px}
+#v-batch .c-acct{width:146px} #v-batch .c-op{width:96px} #v-batch .c-bank{width:440px} #v-batch .c-type{width:96px}
 #v-batch .c-turn{width:110px} #v-batch .c-open{width:110px} #v-batch .c-wlt{width:110px} #v-batch .c-act{width:130px}
 #v-batch .c-wd{width:110px}  #v-batch .c-with{width:136px} #v-batch .c-rem{width:136px}
 .year-sw{margin:0 0 10px;padding:8px 10px;border-radius:10px;background:#F6F5FD;border:1px solid #E5E2F6}
@@ -581,7 +586,7 @@ table.tight td{height:auto}
 .year-sw-add:hover{background:var(--brand-soft)}
 .year-sw select{width:100%;height:30px;padding:0 8px;border-radius:7px;border:1px solid #DCD5FF;background:#fff;color:var(--ink);font-size:12.5px;font-weight:600;cursor:pointer}
 .year-sw select:focus{outline:none;border-color:var(--brand)}
-@media (min-width:1900px){ #v-batch .c-bank{width:440px} }
+@media (min-width:1900px){ #v-batch .c-bank{width:480px} }
 #v-batch td.acct{font-weight:700;color:var(--ink)}
 #v-batch td.op{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #v-batch td.bank{overflow:hidden;text-overflow:ellipsis}

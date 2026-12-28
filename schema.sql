@@ -522,3 +522,33 @@ CREATE TABLE IF NOT EXISTS t_upload_commit_watch (
 );
 CREATE INDEX IF NOT EXISTS idx_upwatch_ledger_batch
     ON t_upload_commit_watch (ledger_code, batch_id, item_id);
+
+-- ==================== 系統主動通知設定與推播紀錄（門號到期提醒等） ====================
+
+CREATE TABLE IF NOT EXISTS t_notify_config (
+    ledger_code  TEXT NOT NULL,
+    notify_type  TEXT NOT NULL,
+    enabled      BOOLEAN NOT NULL DEFAULT FALSE,
+    config       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (ledger_code, notify_type)
+);
+
+CREATE TABLE IF NOT EXISTS t_notify_log (
+    id           BIGSERIAL PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    notify_type  TEXT NOT NULL,
+    send_date    TEXT NOT NULL DEFAULT '',
+    trigger_mode TEXT NOT NULL DEFAULT 'schedule',
+    status       TEXT NOT NULL DEFAULT 'sent',
+    due_count    INTEGER NOT NULL DEFAULT 0,
+    overdue_cnt  INTEGER NOT NULL DEFAULT 0,
+    soon_cnt     INTEGER NOT NULL DEFAULT 0,
+    summary      TEXT NOT NULL DEFAULT '',
+    error_msg    TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_notify_log_ledger_time
+    ON t_notify_log (ledger_code, notify_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notify_log_ledger_date
+    ON t_notify_log (ledger_code, notify_type, send_date, trigger_mode, status);

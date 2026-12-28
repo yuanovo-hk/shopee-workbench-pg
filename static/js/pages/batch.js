@@ -265,8 +265,8 @@ function renderBatch(){
     </tr>
     <tr>`+bs.map(b=>`<th class="num c-wlt">${esc(b)}</th>`).join("")
        +bs.map(b=>`<th class="num c-wd">${esc(b)}</th>`).join("")+`</tr>`;
-  // 表格最小寬度＝各欄固定寬度之和（146+96+252+96+110+110+130+136+136 + 110×nb×2），依批次數動態
-  head.closest("table").style.minWidth=(1212+220*nb)+"px";
+  // 表格最小寬度＝各欄固定寬度之和（146+96+440+96+110+110+130+136+136 + 110×nb×2），依批次數動態
+  head.closest("table").style.minWidth=(1400+220*nb)+"px";
   // 該批有錢包卻沒提領明細（或反過來）→ 標記，不猜
   const gapTag=(r,b)=>{
     const w=r.batch[b]||0,wd=(r.wd_batch||{})[b]||0;
@@ -372,7 +372,7 @@ function openBatchRow(i){
     <div class="form">
       <label>帳號</label><div class="mono" style="font-weight:700;color:var(--ink)">${esc(r.acct)}</div>
       <label>營運商</label><div>${r.op?esc(r.op):'<span class="na-s">—</span>'}</div>
-      <label>銀行</label><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(r.bank||"")}">${bankCell(r.bank)}</div>
+      <label>銀行</label><div style="line-height:1.5;overflow-wrap:anywhere" title="${esc(r.bank||"")}">${bankCell(r.bank)}</div>
       <label>類型</label><div>${typeTagOf(r)}</div>
       <label>營業額</label><div class="num" style="text-align:left">${fmt0(r.turnover)}</div>
       <label>期初餘額</label><div class="num" style="text-align:left;font-weight:700;color:${Number(r.opening||0)>=0?'var(--brand-deep)':'var(--red-ink)'}">${fmt0(r.opening||0)}${r.open_ym?` <span style="font-weight:400;font-size:12px;color:var(--ink3)">（基準 ${esc(r.open_ym)}${r.rolled_months?`，滾動 ${r.rolled_months} 期`:""}）</span>`:""}</div>

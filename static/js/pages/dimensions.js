@@ -423,8 +423,10 @@ function _addNaturalMonths(d,months){
 /* 門號儲值／續約到期判定：
    1) 優先取 04 門號「下次儲值/續約日」(next_date)
    2) 若為使用中之預付卡且未填 next_date，改以「儲值/月租起始日」(start_date) + 1 個自然月推算 */
-function phoneDueInfo(p){
+window._phoneAlertDays=window._phoneAlertDays||{advance:7,urgent:3};
+function phoneDueInfo(p,advanceDays){
   if(!p||p.stat!=="使用中")return {status:"inactive",days:null,due:"",est:false};
+  const adv=Number(advanceDays||(window._phoneAlertDays&&window._phoneAlertDays.advance)||7);
   const now=new Date();
   const today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
   let due=_parseIsoDate(p.next_date);
@@ -438,9 +440,98 @@ function phoneDueInfo(p){
   }
   const days=Math.round((due.getTime()-today.getTime())/86400000);
   const dueStr=`${due.getFullYear()}/${String(due.getMonth()+1).padStart(2,"0")}/${String(due.getDate()).padStart(2,"0")}`;
-  const status=days<0?"overdue":(days<=7?"soon":"ok");
+  const status=days<0?"overdue":(days<=adv?"soon":"ok");
   return {status,days,due:dueStr,est};
 }
+function updatePhoneAlertChrome(){
+  const badge=document.getElementById("sidePhoneBadge");
+  const bar=document.getElementById("phoneUrgentBar");
+  const adv=Number((window._phoneAlertDays&&window._phoneAlertDays.advance)||7);
+  const urg=Number((window._phoneAlertDays&&window._phoneAlertDays.urgent)??3);
+  const list=PHONE.map(p=>({p,di:phoneDueInfo(p,adv)}));
+  const over=list.filter(x=>x.di.status==="overdue");
+  const soon=list.filter(x=>x.di.status==="soon");
+  const need=[...over,...soon].sort((a,b)=>{
+    const sa=(a.p.shops&&a.p.shops.length)?0:1, sb=(b.p.shops&&b.p.shops.length)?0:1;
+    if(sa!==sb)return sa-sb;
+    return (a.di.days??9999)-(b.di.days??9999);
+  });
+  const urgSoon=soon.filter(x=>x.di.days!==null&&x.di.days<=urg);
+  const urgentAll=[...over,...urgSoon].sort((a,b)=>{
+    const sa=(a.p.shops&&a.p.shops.length)?0:1, sb=(b.p.shops&&b.p.shops.length)?0:1;
+    if(sa!==sb)return sa-sb;
+    return (a.di.days??9999)-(b.di.days??9999);
+  });
+
+  if(badge){
+    if(need.length>0){
+      badge.textContent=need.length>99?"99+":String(need.length);
+      badge.classList.toggle("warn",urgentAll.length===0);
+      badge.style.display="inline-flex";
+      badge.title=`${need.length} 支門號需儲值（已逾期 ${over.length} · ${adv}天內到期 ${soon.length}）`;
+    }else{
+      badge.style.display="none";
+      badge.textContent="";
+    }
+  }
+
+  if(!bar)return;
+  if(!urgentAll.length){
+    bar.style.display="none";
+    return;
+  }
+  const sig=urgentAll.map(x=>`${x.p.num}:${x.di.status}:${x.di.days}`).sort().join("|");
+  let dismissed="";
+  try{dismissed=sessionStorage.getItem("ph_urgent_dismiss_sig")||"";}catch(_){}
+  if(dismissed&&dismissed===sig){
+    bar.style.display="none";
+    return;
+  }
+  const hasOver=over.length>0;
+  bar.classList.toggle("is-urgent",!hasOver);
+  const ico=document.getElementById("phoneUrgentIco");
+  const ttl=document.getElementById("phoneUrgentTitle");
+  const sub=document.getElementById("phoneUrgentSub");
+  if(ico)ico.textContent=hasOver?"🚨":"⚠️";
+  const boundUrg=urgentAll.filter(x=>x.p.shops&&x.p.shops.length).length;
+  const parts=[];
+  if(over.length)parts.push(`${over.length} 支已逾期`);
+  if(urgSoon.length)parts.push(`${urgSoon.length} 支 ${urg} 天內到期`);
+  if(ttl)ttl.textContent=`門號儲值緊急提醒：${parts.join("、")}${boundUrg?`（含 ${boundUrg} 支已綁定賣場）`:""}`;
+  if(sub){
+    const topTxt=urgentAll.slice(0,3).map(x=>{
+      const who=x.p.name||x.p.owner||"未填";
+      const sh=(x.p.shops&&x.p.shops.length)?` [${x.p.shops[0]}${x.p.shops.length>1?`+${x.p.shops.length-1}`:""}]`:"";
+      const st=x.di.status==="overdue"?`逾期${Math.abs(x.di.days)}天`:(x.di.days===0?"今日到期":`剩${x.di.days}天`);
+      return `${x.p.num}（${who}${sh} · ${st}）`;
+    }).join("　／　");
+    sub.textContent=topTxt+(urgentAll.length>3?`　…等共 ${urgentAll.length} 支`:"");
+  }
+  bar.dataset.sig=sig;
+  bar.style.display="flex";
+}
+window.updatePhoneAlertChrome=updatePhoneAlertChrome;
+document.getElementById("phoneUrgentGo")?.addEventListener("click",()=>{
+  go("phone");
+  ["phQ","phStat","phTel","phType","phLink","phDue"].forEach(id=>{
+    const el=document.getElementById(id);if(el)el.value="";
+  });
+  const st=document.getElementById("phStat"), du=document.getElementById("phDue");
+  if(st)st.value="使用中";
+  if(du)du.value="need";
+  state.ph.page=0;
+  renderPhone();
+});
+document.getElementById("phoneUrgentCfg")?.addEventListener("click",()=>{
+  go("gov");
+  if(typeof switchGovTab==="function")switchGovTab("notify");
+});
+document.getElementById("phoneUrgentClose")?.addEventListener("click",()=>{
+  const bar=document.getElementById("phoneUrgentBar");
+  if(!bar)return;
+  try{if(bar.dataset.sig)sessionStorage.setItem("ph_urgent_dismiss_sig",bar.dataset.sig);}catch(_){}
+  bar.style.display="none";
+});
 function phoneDueBadge(info){
   if(!info||info.status==="inactive"||info.status==="none")return '<span class="na-s">—</span>';
   if(info.status==="nodate")return '<span class="tag n" title="預付卡尚未填寫儲值日期">未填日期</span>';
@@ -477,6 +568,7 @@ function rowsPhone(){
 }
 function renderPhone(){
   updateDimKpis();
+  updatePhoneAlertChrome();
   makeTable("ph",rowsPhone(),p=>{
     const di=phoneDueInfo(p);
     return `<tr data-ph="${esc(p.num)}" data-i="${PHONE.indexOf(p)}">

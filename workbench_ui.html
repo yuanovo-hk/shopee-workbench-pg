@@ -101,6 +101,7 @@
   <button class="nav" data-view="phone" data-group="基礎資訊" title="門號">
     <svg class="ic" aria-hidden="true" style="--c:#C4661F;--s:#FFF3E8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/></svg>
     <span class="nav-t">門號</span>
+    <span id="sidePhoneBadge" class="side-ph-badge" style="display:none" aria-label="待儲值門號數"></span>
   </button>
   <button class="nav" data-view="shop" data-group="基礎資訊" title="賣場">
     <svg class="ic" aria-hidden="true" style="--c:#2C5AC4;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l1.2-3h9.6L14 6M2 6v7h12V6M2 6h12M6 13V9h4v4"/></svg>
@@ -154,6 +155,22 @@
     </div>
   </header>
 
+  <!-- 全站門號儲值緊急橫幅（有逾期或急件門號時自動顯示於所有頁面頂部） -->
+  <div id="phoneUrgentBar" class="ph-urgent-bar" role="alert" style="display:none">
+    <div class="ph-ub-main">
+      <span class="ph-ub-ico" id="phoneUrgentIco" aria-hidden="true">🚨</span>
+      <div class="ph-ub-body">
+        <div class="ph-ub-title" id="phoneUrgentTitle"></div>
+        <div class="ph-ub-sub" id="phoneUrgentSub"></div>
+      </div>
+    </div>
+    <div class="ph-ub-acts">
+      <button type="button" class="btn sm pri" id="phoneUrgentGo">立即儲值處理 →</button>
+      <button type="button" class="btn sm" id="phoneUrgentCfg" title="設定 Lark 群組自動推播">Lark 通知設定</button>
+      <button type="button" class="ph-ub-close" id="phoneUrgentClose" aria-label="暫時隱藏此提醒" title="本次瀏覽暫時隱藏（有新急件時會再次顯示）">✕</button>
+    </div>
+  </div>
+
 
   <!-- ============ 總覽（關鍵指標、資金圖表、待辦事項、重要提醒） ============ -->
   <section class="view on" id="v-overview">
@@ -173,6 +190,15 @@
 
     <div class="kpis kbx" id="ovKpis"></div>
 
+    <div class="card">
+      <div class="card-h">
+        <h2>門號儲值提醒</h2>
+        <span class="sub" id="ovPhoneSub">預付卡與續約 7 天內到期監控</span>
+        <div class="sp"><button class="btn sm" id="ovGoPhoneDue">前往門號管理 →</button></div>
+      </div>
+      <div class="ov-card-b" id="ovPhoneBox"><div class="ov-empty">正在掃描門號儲值到期日…</div></div>
+    </div>
+
     <div class="ov-grid-2">
       <div class="card" style="margin-bottom:0">
         <div class="card-h">
@@ -190,15 +216,6 @@
         </div>
         <div class="ov-card-b" id="ovFlowChart"><div class="ov-empty">正在繪製資金流向圖表…</div></div>
       </div>
-    </div>
-
-    <div class="card">
-      <div class="card-h">
-        <h2>門號儲值提醒</h2>
-        <span class="sub" id="ovPhoneSub">預付卡與續約 7 天內到期監控</span>
-        <div class="sp"><button class="btn sm" id="ovGoPhoneDue">前往門號管理 →</button></div>
-      </div>
-      <div class="ov-card-b" id="ovPhoneBox"><div class="ov-empty">正在掃描門號儲值到期日…</div></div>
     </div>
 
     <div class="card" id="ovFundAlertCard">
@@ -1569,6 +1586,7 @@
       <button type="button" class="gov-tab on" data-gov="closing">🔒 月度關帳鎖定</button>
       <button type="button" class="gov-tab" data-gov="audit">📋 操作稽核紀錄</button>
       <button type="button" class="gov-tab" data-gov="backup">💾 資料庫一鍵備份</button>
+      <button type="button" class="gov-tab" data-gov="notify">🔔 門號提醒（Lark）</button>
       <button type="button" class="gov-tab" data-gov="update">🔄 檢查更新</button>
     </div>
 
@@ -1653,7 +1671,89 @@
       <div class="hint">備份檔採用 gzip 壓縮 SQL 格式（.sql.gz），同時相容 Windows 本機與群暉 NAS Docker 容器，隨時可點擊「下載」保存到其他磁碟；PDF／Excel 原件統一保存於 <code>storage/attachments/</code> 資料夾，建議定期隨 NAS 快照或外接硬碟同步。</div>
     </div>
 
-    <!-- Tab 4: 檢查更新 -->
+    <!-- Tab 4: 門號提醒（Lark 群組機器人） -->
+    <div class="gov-pane" id="govPane-notify">
+      <div class="kpis kbx" id="nfyKpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"></div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <h2>門號到期儲值通知設定（Lark／飛書群組機器人）</h2>
+          <span class="sub">每日定時掃描「04 門號」逾期與即將到期門號，主動推播卡片至群組</span>
+          <div class="sp" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="nfyTestBtn">📨 發送測試訊息</button>
+            <button type="button" class="btn sm" id="nfySendNowBtn">🚀 立即推播到期清單</button>
+            <button type="button" class="btn pri sm" id="nfySaveBtn">💾 儲存設定</button>
+          </div>
+        </div>
+        <div style="padding:16px 20px">
+          <div class="nfy-form">
+            <label class="nfy-chk-row">
+              <input type="checkbox" id="nfyEnabled">
+              <span><b>啟用每日自動 Lark 推播</b>（沒有到期門號時自動略過，不寄空白訊息；同日防重複寄送）</span>
+            </label>
+            <div class="nfy-grid">
+              <div class="nfy-field">
+                <label for="nfyAdvanceDays">提前通知天數（天）</label>
+                <input id="nfyAdvanceDays" type="number" min="1" max="60" value="7">
+                <div class="nfy-help">到期日落於此天數內（含已逾期）即納入推播與側欄紅點。</div>
+              </div>
+              <div class="nfy-field">
+                <label for="nfyUrgentDays">緊急提醒門檻（天）</label>
+                <input id="nfyUrgentDays" type="number" min="0" max="30" value="3">
+                <div class="nfy-help">已逾期或剩餘天數 ≤ 此值時，觸發全站頂部緊急橫幅與 Lark 急件標記。</div>
+              </div>
+              <div class="nfy-field">
+                <label for="nfySendTime">每日推播時間（台北時間）</label>
+                <input id="nfySendTime" type="time" value="09:00">
+                <div class="nfy-help">若當日電腦晚於此時間才啟動工作台，啟動後會自動補發一次。</div>
+              </div>
+            </div>
+            <div class="nfy-opts">
+              <label class="nfy-chk-inline"><input type="checkbox" id="nfyBoundOnly">僅通知已綁定賣場的門號</label>
+              <label class="nfy-chk-inline"><input type="checkbox" id="nfyAtAll">有逾期或急件時在群組 @所有人</label>
+              <label class="nfy-chk-inline"><input type="checkbox" id="nfyIncludeNoDate">附帶列出「未填儲值日期」的預付卡</label>
+            </div>
+            <div class="nfy-grid nfy-grid-2">
+              <div class="nfy-field">
+                <label for="nfyWebhook">Lark／飛書自訂機器人 Webhook 網址 <span id="nfyWebhookBadge" class="tag n" style="margin-left:6px;height:20px;font-size:11px">未設定</span></label>
+                <input id="nfyWebhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/...">
+                <div class="nfy-help" id="nfyWebhookHelp">同時支援 Lark 國際版（open.larksuite.com）與飛書（open.feishu.cn）；留空代表沿用已儲存網址。</div>
+                <label class="nfy-chk-inline" id="nfyClearWhWrap" style="margin-top:4px;display:none"><input type="checkbox" id="nfyClearWebhook">清除已儲存的 Webhook 網址</label>
+              </div>
+              <div class="nfy-field">
+                <label for="nfySecret">簽名密鑰（選填，若機器人有勾選「簽名校驗」再填） <span id="nfySecretBadge" class="tag n" style="margin-left:6px;height:20px;font-size:11px">未設定</span></label>
+                <input id="nfySecret" type="password" autocomplete="new-password" placeholder="留空代表不變或不使用簽名校驗">
+                <div class="nfy-help">密鑰僅儲存於本機 <code>config.local.json</code>（不進 Git、不進資料庫備份）。</div>
+                <label class="nfy-chk-inline" id="nfyClearSecWrap" style="margin-top:4px;display:none"><input type="checkbox" id="nfyClearSecret">清除已儲存的簽名密鑰</label>
+              </div>
+            </div>
+            <details class="ck-rule" style="margin-top:10px;margin-bottom:0">
+              <summary>如何取得 Lark／飛書群組機器人 Webhook 網址？（30 秒完成）</summary>
+              <div class="r-list">
+                <div><b>步驟 1</b>　打開要接收提醒的 Lark／飛書群組 → 點右上角「⋯（群設定）」→「群機器人」→「新增機器人」→ 選「自訂機器人」。</div>
+                <div><b>步驟 2</b>　取名（例如「門號儲值提醒機器人」）→ 複製產生的 Webhook 網址貼到上方欄位。</div>
+                <div><b>步驟 3</b>　（建議）若在機器人安全設定勾選「簽名校驗」，將密鑰貼入上方「簽名密鑰」欄；最後按「發送測試訊息」驗證即可。</div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">
+          <h2>最近推播紀錄</h2>
+          <span class="sub">保留每次定時／手動／測試的發送狀態與結果</span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>時間</th><th>觸發方式</th><th>狀態</th><th class="num">逾期</th><th class="num">即將到期</th><th>摘要／錯誤訊息</th>
+          </tr></thead>
+          <tbody id="tbNotifyLogs"></tbody>
+        </table></div>
+        <div class="empty" id="emNotifyLogs" style="display:none">尚無推播紀錄，設定完成後可點擊「發送測試訊息」驗證。</div>
+      </div>
+    </div>
+
+    <!-- Tab 5: 檢查更新 -->
     <div class="gov-pane" id="govPane-update">
       <div class="kpis kbx" style="grid-template-columns:repeat(2,minmax(0,1fr))">
         <div class="kpi">

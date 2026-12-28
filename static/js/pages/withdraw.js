@@ -327,8 +327,26 @@ function openWithdrawDrawer(item,prefill){
 
   openDrawer(
     isEdit?("編輯提領 · "+(item.id||item.acct)):(pf?("新增提領 · "+pf.acct):"新增提領"),
-    isEdit?"提領明細 · 修改後同步寫入 PostgreSQL":"提領明細 · 選賣場後自動查詢可提領金額與銀行資訊",
-    `<div class="sec">提領基本資料</div>
+    isEdit?"提領明細 · 修改後同步寫入 PostgreSQL":"提領明細 · 輸入銀行帳號即可自動帶出銀行、戶名、賣場與營運商",
+    `<div class="sec" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+       <span>銀行資訊（輸入銀行帳號自動帶出）</span>
+       <button type="button" class="btn sm" id="wf_bank_sync" hidden>帶入賣場最新銀行資訊</button>
+     </div>
+     <div class="form">
+       <label for="wf_bank_acct">銀行帳號</label>
+       <div class="wd-acct-picker">
+         <input id="wf_bank_acct" role="combobox" aria-autocomplete="list"
+           aria-controls="wf_bank_list" aria-expanded="false" autocomplete="off" spellcheck="false"
+           value="${esc(bankInfo.bank_acct)}" placeholder="輸入或選擇銀行帳號（自動帶出銀行、戶名、賣場與營運商）">
+         <div id="wf_bank_list" class="wd-acct-list" role="listbox" aria-label="銀行帳號" hidden></div>
+       </div>
+       <div id="wf_bank_hint" class="wd-bank-hint" style="display:none"></div>
+       <label for="wf_bank">銀行名稱</label>
+       <input id="wf_bank" class="wd-auto" readonly value="${esc(bankInfo.bank)}" placeholder="輸入銀行帳號或選取賣場後自動帶入">
+       <label for="wf_holder">銀行戶名</label>
+       <input id="wf_holder" class="wd-auto" readonly value="${esc(bankInfo.holder)}" placeholder="輸入銀行帳號或選取賣場後自動帶入">
+     </div>
+     <div class="sec">提領基本資料</div>
      <div class="form">
        <label for="wf_id">提領識別碼</label>
        <input id="wf_id" class="wd-auto" readonly value="${esc(isEdit?(item.id||""):"")}" placeholder="儲存時自動產生">
@@ -356,7 +374,7 @@ function openWithdrawDrawer(item,prefill){
        <select id="wf_batch">
          ${batchOpts.map(b=>`<option value="${esc(b)}" ${b===batchVal?"selected":""}>${esc(b)}</option>`).join("")}
        </select>
-       <div id="wf_avail_box" class="wd-avail-box">請先選擇賣場帳號，系統將自動顯示該批與當月可提領金額。</div>
+       <div id="wf_avail_box" class="wd-avail-box">請先輸入銀行帳號或選擇賣場帳號，系統將自動顯示該批與當月可提領金額。</div>
        <label>提款金額<span class="req">*</span></label>
        <div style="display:flex;gap:6px;align-items:center">
          <input id="wf_amt" type="number" step="0.01" value="${esc(initAmt)}" placeholder="輸入實匯金額" style="flex:1">
@@ -369,18 +387,6 @@ function openWithdrawDrawer(item,prefill){
        <label>手續費</label>
        <input id="wf_fee" type="number" step="0.01" value="${esc(isEdit?String(item.fee??0):"0")}" placeholder="預設 0（例：15）">
      </div>
-     <div class="sec" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-       <span>銀行資訊（自動帶入，唯讀）</span>
-       <button type="button" class="btn sm" id="wf_bank_sync" hidden>帶入賣場最新銀行資訊</button>
-     </div>
-     <div class="form">
-       <label for="wf_bank">銀行名稱</label>
-       <input id="wf_bank" class="wd-auto" readonly value="${esc(bankInfo.bank)}" placeholder="選取賣場後自動帶入">
-       <label for="wf_holder">銀行戶名</label>
-       <input id="wf_holder" class="wd-auto" readonly value="${esc(bankInfo.holder)}" placeholder="選取賣場後自動帶入">
-       <label for="wf_bank_acct">銀行帳號</label>
-       <input id="wf_bank_acct" class="wd-auto" readonly value="${esc(bankInfo.bank_acct)}" placeholder="選取賣場後自動帶入">
-     </div>
      ${dangerHtml}`,
     async ()=>{
       const acct=document.getElementById("wf_acct").value.trim();
@@ -389,7 +395,7 @@ function openWithdrawDrawer(item,prefill){
       const batch=document.getElementById("wf_batch").value.trim();
       const amtRaw=document.getElementById("wf_amt").value.trim();
       const feeRaw=document.getElementById("wf_fee").value.trim();
-      if(!acct){toast("請先選擇賣場帳號",true);return false;}
+      if(!acct){toast("請先輸入銀行帳號或選擇賣場帳號",true);return false;}
       if(!date){toast("提款日期必填",true);return false;}
       if(!/^\d{6}$/.test(ym)){toast("結算年月KEY 須為 6 碼數字（例如 202611）",true);return false;}
       if(!batch){toast("批次選擇必填",true);return false;}
@@ -399,11 +405,14 @@ function openWithdrawDrawer(item,prefill){
       const chk=validateAmt();
       if(!chk.ok){toast(chk.err||"金額檢核未通過，請確認",true);return false;}
 
+      const typedBankAcct=(document.getElementById("wf_bank_acct")?.value||"").trim();
       const payload={
         acct, date, ym, batch,
         amt:Number(amtRaw),
         fee:feeRaw===""?0:Number(feeRaw),
-        ...bankInfo,
+        bank:bankInfo.bank||"",
+        holder:bankInfo.holder||"",
+        bank_acct:typedBankAcct||bankInfo.bank_acct||"",
         op:document.getElementById("wf_op").value.trim()
       };
       try{
@@ -444,7 +453,7 @@ function openWithdrawDrawer(item,prefill){
     const acct=(acctEl?.value||"").trim();
     const ym=(ymEl?.value||"").trim();
     if(!acct){
-      boxEl.innerHTML="請先選擇賣場帳號，系統將自動顯示該批與當月可提領金額。";
+      boxEl.innerHTML="請先輸入銀行帳號或選擇賣場帳號，系統將自動顯示該批與當月可提領金額。";
       validateAmt();
       return;
     }
@@ -584,6 +593,7 @@ function openWithdrawDrawer(item,prefill){
     if(acctEl.value===acct)return;
     acctEl.value=acct;
     ackChk.checked=false;
+    bankAutoLinkedShop="";
     fillBankByAcct(acct);
     refreshAvail(true);
   };
@@ -651,6 +661,53 @@ function openWithdrawDrawer(item,prefill){
       bank_acct:s?.bank_acct||fb?.acct||""
     };
   };
+
+  // 建立「銀行帳號 → {銀行名稱, 銀行戶名, 銀行帳號, 關聯賣場[]}」對照表（忽略空白與連字號）
+  const normBankKey=v=>String(v||"").replace(/[\s\-]/g,"").toLowerCase();
+  const bankEntryMap=new Map();
+  const addBankEntry=(acct,bank,holder,shops)=>{
+    const a=String(acct||"").trim();
+    const k=normBankKey(a);
+    if(!k)return;
+    let e=bankEntryMap.get(k);
+    if(!e){
+      e={key:k,bank_acct:a,bank:String(bank||"").trim(),holder:String(holder||"").trim(),shops:[]};
+      bankEntryMap.set(k,e);
+    }else{
+      if(!e.bank&&bank)e.bank=String(bank).trim();
+      if(!e.holder&&holder)e.holder=String(holder).trim();
+    }
+    for(const sh of (shops||[])){
+      const sn=String(sh||"").trim();
+      if(sn&&!e.shops.includes(sn))e.shops.push(sn);
+    }
+  };
+  BANK.forEach(b=>addBankEntry(b.acct,b.bank,b.holder,Array.isArray(b.shops)?b.shops:[]));
+  SHOP.forEach(s=>{
+    if(s.bank_acct){
+      addBankEntry(s.bank_acct,(s.bank||"").split("、")[0].trim(),s.bank_holder,[s.acct]);
+    }
+  });
+  const bankEntries=[...bankEntryMap.values()].sort((a,b)=>a.bank_acct.localeCompare(b.bank_acct));
+
+  const bankAcctEl=document.getElementById("wf_bank_acct");
+  const bankListEl=document.getElementById("wf_bank_list");
+  const bankHintEl=document.getElementById("wf_bank_hint");
+  let bankMatches=[], bankActive=-1, bankAutoLinkedShop="";
+
+  const setBankHint=(html,cls)=>{
+    if(!bankHintEl)return;
+    if(!html){
+      bankHintEl.style.display="none";
+      bankHintEl.className="wd-bank-hint";
+      bankHintEl.innerHTML="";
+      return;
+    }
+    bankHintEl.style.display="block";
+    bankHintEl.className="wd-bank-hint"+(cls?" "+cls:"");
+    bankHintEl.innerHTML=html;
+  };
+
   const syncBankBtn=document.getElementById("wf_bank_sync");
   const updateBankSyncBtn=(acct)=>{
     if(!syncBankBtn)return;
@@ -660,28 +717,225 @@ function openWithdrawDrawer(item,prefill){
     const diff=latest.bank!==bankInfo.bank||latest.holder!==bankInfo.holder||latest.bank_acct!==bankInfo.bank_acct;
     syncBankBtn.hidden=!(hasLatest&&diff);
   };
-  const applyBankInputs=(acct)=>{
-    for(const key of ["bank","holder","bank_acct"]){
+  const applyBankInputs=(acct,keepBankAcctInput=false)=>{
+    for(const key of ["bank","holder"]){
       const field=document.getElementById("wf_"+key);
-      field.value=bankInfo[key];
-      field.placeholder=acct?"未設定":"選取賣場後自動帶入";
+      if(!field)continue;
+      field.value=bankInfo[key]||"";
+      field.placeholder=acct?"未設定":"輸入銀行帳號或選取賣場後自動帶入";
+    }
+    if(bankAcctEl&&!keepBankAcctInput){
+      bankAcctEl.value=bankInfo.bank_acct||"";
     }
     updateBankSyncBtn(acct);
   };
+
+  const bindShopAndOp=(shopAcct,fromBankEntry)=>{
+    const s=shopAcct?SHOP.find(x=>x.acct===shopAcct):null;
+    const firstOp=s&&s.op?String(s.op).split("、")[0].trim():"";
+    if(opEl){
+      opEl.value=(firstOp&&[...opEl.options].some(o=>o.value===firstOp))?firstOp:"";
+    }
+    renderShopSelect(opEl?opEl.value:"",shopAcct);
+    ackChk.checked=false;
+    bankAutoLinkedShop=fromBankEntry?shopAcct:"";
+    if(fromBankEntry){
+      updateBankSyncBtn(shopAcct);
+    }
+    refreshAvail(true);
+    return firstOp;
+  };
+
+  const applyMatchedBankEntry=(entry,{updateInput=true,autoSelectShop=true}={})=>{
+    bankInfo={bank:entry.bank||"",holder:entry.holder||"",bank_acct:entry.bank_acct||""};
+    applyBankInputs(acctEl?.value||"",!updateInput);
+    if(!autoSelectShop)return;
+    const linked=entry.shops.filter(Boolean);
+    if(linked.length===1){
+      const sh=linked[0];
+      const opName=bindShopAndOp(sh,true);
+      setBankHint(
+        `✓ 已帶出賣場 <b>${esc(sh)}</b>${opName?`（營運商：<b>${esc(opName)}</b>）`:""}`,
+        "ok"
+      );
+    }else if(linked.length>1){
+      const ops=[...new Set(linked.map(sh=>{
+        const s=SHOP.find(x=>x.acct===sh);
+        return s&&s.op?String(s.op).split("、")[0].trim():"";
+      }).filter(Boolean))];
+      const sharedOp=(ops.length===1&&opEl&&[...opEl.options].some(o=>o.value===ops[0]))?ops[0]:"";
+      const curAcct=(acctEl?.value||"").trim();
+      const keepAcct=linked.includes(curAcct)?curAcct:"";
+      if(opEl)opEl.value=sharedOp;
+      renderShopSelect(sharedOp,keepAcct);
+      bankAutoLinkedShop=keepAcct;
+      if(!keepAcct)refreshAvail(false);
+      else updateBankSyncBtn(keepAcct);
+      const chips=linked.map(sh=>
+        `<button type="button" class="wd-chip-btn${sh===keepAcct?" on":""}" data-pick-bank-shop="${esc(sh)}">${esc(sh)}</button>`
+      ).join("");
+      setBankHint(
+        `此銀行帳號關聯 ${linked.length} 家賣場，請點選賣場帳號：<span class="wd-bank-picked-op"></span><div class="wd-avail-chips">${chips}</div>`,
+        "warn"
+      );
+      bankHintEl?.querySelectorAll("[data-pick-bank-shop]").forEach(btn=>{
+        btn.onclick=()=>{
+          const sh=btn.dataset.pickBankShop;
+          const opName=bindShopAndOp(sh,true);
+          bankHintEl.querySelectorAll("[data-pick-bank-shop]").forEach(b=>b.classList.toggle("on",b.dataset.pickBankShop===sh));
+          if(opName){
+            const curNote=bankHintEl.querySelector(".wd-bank-picked-op");
+            if(curNote)curNote.textContent=`（已選 ${sh} · 營運商：${opName}）`;
+          }
+        };
+      });
+    }else{
+      if(!isEdit&&bankAutoLinkedShop&&acctEl.value===bankAutoLinkedShop){
+        if(opEl)opEl.value="";
+        renderShopSelect("","");
+        bankAutoLinkedShop="";
+        refreshAvail(false);
+      }
+      setBankHint("已帶出銀行名稱與戶名，但此銀行帳號尚未關聯賣場，請於下方選取賣場帳號。","warn");
+    }
+  };
+
+  const closeBankList=()=>{
+    if(!bankListEl||!bankAcctEl)return;
+    bankListEl.hidden=true;
+    bankAcctEl.setAttribute("aria-expanded","false");
+    bankAcctEl.removeAttribute("aria-activedescendant");
+    bankActive=-1;
+  };
+  const highlightBank=(i)=>{
+    if(!bankListEl||!bankAcctEl)return;
+    bankListEl.children[bankActive]?.classList.remove("active");
+    bankActive=i;
+    const row=bankListEl.children[i];
+    if(!row){bankAcctEl.removeAttribute("aria-activedescendant");return;}
+    row.classList.add("active");
+    bankAcctEl.setAttribute("aria-activedescendant",row.id);
+    row.scrollIntoView({block:"nearest"});
+  };
+  const showBankList=()=>{
+    if(!bankListEl||!bankAcctEl)return;
+    const raw=bankAcctEl.value.trim();
+    const qNorm=normBankKey(raw);
+    const qLow=raw.toLowerCase();
+    const curKey=normBankKey(bankInfo.bank_acct);
+    // 若輸入值等於目前精準命中的帳號且剛點開，列出全部方便切換；否則依輸入篩選
+    const filterActive=raw&&!(curKey&&qNorm===curKey&&document.activeElement===bankAcctEl&&bankListEl.hidden);
+    bankMatches=filterActive?bankEntries.filter(e=>{
+      return e.key.includes(qNorm)
+        ||e.bank.toLowerCase().includes(qLow)
+        ||e.holder.toLowerCase().includes(qLow)
+        ||e.shops.some(sh=>sh.toLowerCase().includes(qLow));
+    }):bankEntries;
+    bankListEl.innerHTML=bankMatches.length?bankMatches.map((e,i)=>{
+      const meta=[e.bank,e.holder,e.shops.length?("賣場："+e.shops.join("、")):""].filter(Boolean).join(" · ");
+      return `<div role="option" id="wf_bank_choice_${i}" data-bidx="${i}" aria-selected="${e.key===curKey}">`
+        +`<div class="wd-bank-opt-main">${esc(e.bank_acct)}</div>`
+        +(meta?`<div class="wd-bank-opt-sub">${esc(meta)}</div>`:"")
+        +`</div>`;
+    }).join(""):'<div class="wd-acct-empty" role="status">查無符合的銀行帳號</div>';
+    bankListEl.hidden=false;
+    bankListEl.scrollTop=0;
+    bankAcctEl.setAttribute("aria-expanded","true");
+    const exactIdx=bankMatches.findIndex(e=>e.key===qNorm);
+    highlightBank(exactIdx>=0?exactIdx:(qNorm&&bankMatches.length?0:-1));
+  };
+
+  if(bankAcctEl&&bankListEl){
+    bankAcctEl.onfocus=()=>{showBankList();bankAcctEl.select();};
+    bankAcctEl.onclick=()=>{if(bankListEl.hidden){showBankList();bankAcctEl.select();}};
+    bankAcctEl.oninput=()=>{
+      const raw=bankAcctEl.value.trim();
+      const key=normBankKey(raw);
+      const exact=key?bankEntryMap.get(key):null;
+      if(exact){
+        applyMatchedBankEntry(exact,{updateInput:false,autoSelectShop:true});
+        const others=bankEntries.some(e=>e.key!==exact.key&&e.key.includes(key));
+        if(others)showBankList();
+        else closeBankList();
+        return;
+      }
+      // 未完整匹配時清空唯讀的銀行名稱與戶名，避免殘留舊帳號資料
+      bankInfo={bank:"",holder:"",bank_acct:raw};
+      applyBankInputs(acctEl?.value||"",true);
+      if(!raw&&bankAutoLinkedShop&&acctEl.value===bankAutoLinkedShop){
+        if(opEl)opEl.value="";
+        renderShopSelect("","");
+        bankAutoLinkedShop="";
+        refreshAvail(false);
+      }
+      showBankList();
+      if(raw&&!bankMatches.length){
+        setBankHint(`查無符合「${esc(raw)}」的銀行帳號（「03 銀行帳戶」無此帳號）`,"warn");
+      }else{
+        setBankHint("");
+      }
+    };
+    bankAcctEl.onkeydown=e=>{
+      if(e.isComposing)return;
+      if(e.key==="Escape"&&!bankListEl.hidden){
+        e.preventDefault();e.stopPropagation();closeBankList();
+      }else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+        e.preventDefault();
+        if(bankListEl.hidden)showBankList();
+        if(!bankMatches.length)return;
+        const step=e.key==="ArrowDown"?1:-1;
+        highlightBank(bankActive<0?(step===1?0:bankMatches.length-1):(bankActive+step+bankMatches.length)%bankMatches.length);
+      }else if(e.key==="Enter"&&!bankListEl.hidden){
+        e.preventDefault();
+        if(bankMatches[bankActive]){
+          applyMatchedBankEntry(bankMatches[bankActive],{updateInput:true,autoSelectShop:true});
+          closeBankList();
+        }
+      }
+    };
+    bankListEl.onmousedown=e=>e.preventDefault();
+    bankListEl.onclick=e=>{
+      const row=e.target.closest("[data-bidx]");
+      if(row&&bankMatches[Number(row.dataset.bidx)]){
+        applyMatchedBankEntry(bankMatches[Number(row.dataset.bidx)],{updateInput:true,autoSelectShop:true});
+        closeBankList();
+      }
+    };
+    bankAcctEl.onblur=()=>{
+      const raw=bankAcctEl.value.trim();
+      const key=normBankKey(raw);
+      const exact=key?bankEntryMap.get(key):null;
+      if(exact){
+        const needShop=!acctEl.value||(exact.shops.length===1&&acctEl.value!==exact.shops[0]&&!bankInfo.bank);
+        applyMatchedBankEntry(exact,{updateInput:true,autoSelectShop:needShop});
+      }
+      closeBankList();
+    };
+  }
+
   if(syncBankBtn){
     syncBankBtn.onclick=()=>{
       const acct=(acctEl?.value||"").trim();
       if(!acct)return;
       bankInfo=shopBankOf(acct);
       applyBankInputs(acct);
+      setBankHint("");
       toast("已帶入賣場最新銀行資訊，請按儲存套用");
     };
   }
   const fillBankByAcct=(acct)=>{
     const s=acct?SHOP.find(x=>x.acct===acct):null;
-    bankInfo=isEdit&&acct===initAcct
-      ?{bank:item.bank||"",holder:item.holder||"",bank_acct:item.bank_acct||""}
-      :shopBankOf(acct);
+    // 若使用者剛透過多賣場共用銀行帳號選中該賣場，保留該銀行帳號資訊
+    const curKey=normBankKey(bankInfo.bank_acct);
+    const curEntry=curKey?bankEntryMap.get(curKey):null;
+    if(acct&&curEntry&&curEntry.shops.includes(acct)){
+      bankInfo={bank:curEntry.bank||"",holder:curEntry.holder||"",bank_acct:curEntry.bank_acct||""};
+    }else{
+      bankInfo=isEdit&&acct===initAcct
+        ?{bank:item.bank||"",holder:item.holder||"",bank_acct:item.bank_acct||""}
+        :shopBankOf(acct);
+      setBankHint("");
+    }
     applyBankInputs(acct);
     if(opEl&&!opEl.value&&s&&s.op){
       const firstOp=String(s.op).split("、")[0].trim();
@@ -700,6 +954,7 @@ function openWithdrawDrawer(item,prefill){
 
   if(opEl){
     opEl.onchange=()=>{
+      bankAutoLinkedShop="";
       renderShopSelect(opEl.value,"");
       fillBankByAcct("");
       refreshAvail(false);

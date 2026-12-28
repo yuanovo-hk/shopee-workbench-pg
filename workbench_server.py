@@ -15,6 +15,7 @@ import pg_db as DB
 import v3_common as V
 import wb_backup as BKP
 import wb_core as C
+import wb_notify as NFY
 import wb_tax_review as TR
 import wb_update as UPD
 import wb_upload_batch as UB
@@ -2010,6 +2011,8 @@ class H(BaseHTTPRequestHandler):
                 else:
                     ctype = "application/gzip" if fp.name.endswith(".gz") else "application/sql; charset=utf-8"
                     self._send_file(str(fp), ctype=ctype, download_name=fp.name)
+            elif p == "/api/notify/phone-due/config":
+                self._send(NFY.get_status_payload(_B()))
             elif p == "/api/income-list":
                 self._send(fetch_income_list(force))
             elif p == "/api/income-report":
@@ -2542,6 +2545,28 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:
                     self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
 
+            elif p == "/api/notify/phone-due/config":
+                try:
+                    res = NFY.save_config(_B(), body or {})
+                    self._send(res)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/notify/phone-due/test":
+                b = body or {}
+                try:
+                    res = NFY.send_test(_B(), webhook_url=b.get("webhook_url") or "", secret=b.get("secret") or "")
+                    self._send(res, 200 if res.get("ok") else 400)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
+            elif p == "/api/notify/phone-due/send-now":
+                try:
+                    res = NFY.trigger_phone_due_notify(_B(), trigger_mode="manual")
+                    self._send(res, 200 if res.get("ok") else 400)
+                except ValueError as e:
+                    self._send(api_err(str(e), "ERR_BAD_REQUEST"), 400)
+
             elif p == "/api/upload-batches/create":
                 b_in = body or {}
                 ledger = _B()
@@ -3001,8 +3026,13 @@ def run_workbench_server() -> None:
             print(f"  資料庫: PostgreSQL ({DB.pg_dsn().split('password=')[0].strip()})")
             print(f"  單一帳套識別: {single_ledger}")
             print(f"  檔案庫目錄: {DB.storage_root()}")
+            try:
+                NFY.start_scheduler(_B)
+            except Exception as _nfy_err:
+                print(f"  [警告] 啟動門號提醒排程略過：{_nfy_err}", file=sys.stderr)
             srv.serve_forever()
     finally:
+        NFY.stop_scheduler()
         DB.release_server_run_lock()
         _HTTP_SRV = None
 
