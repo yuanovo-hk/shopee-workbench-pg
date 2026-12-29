@@ -23,98 +23,141 @@
     <span class="nav-t">營運總覽</span>
   </button>
 
-  <div class="nav-label">資料匯入</div>
-  <button class="nav" data-view="upload" data-group="資料匯入" title="上傳報表">
-    <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 11V3M5 6l3-3 3 3M2.5 11v2.5h11V11"/></svg>
-    <span class="nav-t">上傳報表</span>
-  </button>
-  <button class="nav" data-view="upload-history" data-group="資料匯入" title="上傳歷史">
-    <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
-    <span class="nav-t">上傳歷史</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="資料匯入">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">資料匯入</span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="upload" data-group="資料匯入" title="上傳報表">
+        <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 11V3M5 6l3-3 3 3M2.5 11v2.5h11V11"/></svg>
+        <span class="nav-t">上傳報表</span>
+      </button>
+      <button class="nav" data-view="upload-history" data-group="資料匯入" title="上傳歷史">
+        <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+        <span class="nav-t">上傳歷史</span>
+      </button>
+    </div>
+  </div>
 
-  <div class="nav-label">海關進口快遞貨物稅費繳納證明</div>
-  <button class="nav" data-view="tax" data-group="海關稅費證明" title="稅單明細">
-    <svg class="ic" aria-hidden="true" style="--c:#F79009;--s:#FFF6E5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>
-    <span class="nav-t">稅單明細</span>
-  </button>
-  <button class="nav" data-view="taxstat" data-group="海關稅費證明" title="稅費統計">
-    <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 13V6M6 13V3M10 13V8M14 13V5"/></svg>
-    <span class="nav-t">稅費統計</span>
-  </button>
-  <button class="nav" data-view="taxquery" data-group="海關稅費證明" title="稅單查詢">
-    <svg class="ic" aria-hidden="true" style="--c:#3B82F6;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-    <span class="nav-t">稅單查詢</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="海關稅費證明">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">海關進口快遞貨物稅費繳納證明</span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="tax" data-group="海關稅費證明" title="稅單明細">
+        <svg class="ic" aria-hidden="true" style="--c:#F79009;--s:#FFF6E5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>
+        <span class="nav-t">稅單明細</span>
+      </button>
+      <button class="nav" data-view="taxstat" data-group="海關稅費證明" title="稅費統計">
+        <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 13V6M6 13V3M10 13V8M14 13V5"/></svg>
+        <span class="nav-t">稅費統計</span>
+      </button>
+      <button class="nav" data-view="taxquery" data-group="海關稅費證明" title="稅單查詢">
+        <svg class="ic" aria-hidden="true" style="--c:#3B82F6;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+        <span class="nav-t">稅單查詢</span>
+      </button>
+    </div>
+  </div>
 
-  <div class="nav-label">蝦皮代收轉付開立發票對帳單</div>
-  <button class="nav" data-view="stl" data-group="代收轉付對帳單" title="對帳單彙總">
-    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2.5-1.5L8 14l-2.5-1.5L3 14zM5.5 6h5M5.5 9h5"/></svg>
-    <span class="nav-t">對帳單彙總</span>
-  </button>
-  <button class="nav" data-view="std" data-group="代收轉付對帳單" title="對帳單明細">
-    <svg class="ic" aria-hidden="true" style="--c:#5B4BD6;--s:#EEECFC" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
-    <span class="nav-t">對帳單明細</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="代收轉付對帳單">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">蝦皮代收轉付開立發票對帳單</span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="stl" data-group="代收轉付對帳單" title="對帳單彙總">
+        <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2.5-1.5L8 14l-2.5-1.5L3 14zM5.5 6h5M5.5 9h5"/></svg>
+        <span class="nav-t">對帳單彙總</span>
+      </button>
+      <button class="nav" data-view="std" data-group="代收轉付對帳單" title="對帳單明細">
+        <svg class="ic" aria-hidden="true" style="--c:#5B4BD6;--s:#EEECFC" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+        <span class="nav-t">對帳單明細</span>
+      </button>
+    </div>
+  </div>
 
-  <div class="nav-label">蝦皮賣場資金結算</div>
-  <button class="nav" data-view="inc" data-group="賣場資金結算" title="進帳報表">
-    <svg class="ic" aria-hidden="true" style="--c:#0E7C86;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12H3zM5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
-    <span class="nav-t">進帳報表</span>
-  </button>
-  <button class="nav" data-view="wlt" data-group="賣場資金結算" title="錢包報表">
-    <svg class="ic" aria-hidden="true" style="--c:#A05A00;--s:#FFF6E5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h12v8H2z"/><path d="M2 5l2-3h8l2 3"/><path d="M6 9h4"/></svg>
-    <span class="nav-t">錢包報表</span>
-  </button>
-  <button class="nav" data-view="batch" data-group="賣場資金結算" title="批次提領">
-    <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h12v10H2z"/><path d="M2 6.5h12M5.5 3v10M10 6.5v6.5"/></svg>
-    <span class="nav-t">批次提領</span>
-  </button>
-  <button class="nav" data-view="withdraw" data-group="賣場資金結算" title="新增提領">
-    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3v10M3 8h10"/><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.5"/></svg>
-    <span class="nav-t">新增提領</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="賣場資金結算">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">蝦皮賣場資金結算</span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="inc" data-group="賣場資金結算" title="進帳報表">
+        <svg class="ic" aria-hidden="true" style="--c:#0E7C86;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12H3zM5.5 5h5M5.5 8h5M5.5 11h3"/></svg>
+        <span class="nav-t">進帳報表</span>
+      </button>
+      <button class="nav" data-view="wlt" data-group="賣場資金結算" title="錢包報表">
+        <svg class="ic" aria-hidden="true" style="--c:#A05A00;--s:#FFF6E5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h12v8H2z"/><path d="M2 5l2-3h8l2 3"/><path d="M6 9h4"/></svg>
+        <span class="nav-t">錢包報表</span>
+      </button>
+      <button class="nav" data-view="batch" data-group="賣場資金結算" title="批次提領">
+        <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3h12v10H2z"/><path d="M2 6.5h12M5.5 3v10M10 6.5v6.5"/></svg>
+        <span class="nav-t">批次提領</span>
+      </button>
+      <button class="nav" data-view="withdraw" data-group="賣場資金結算" title="新增提領">
+        <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3v10M3 8h10"/><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2.5"/></svg>
+        <span class="nav-t">新增提領</span>
+      </button>
+    </div>
+  </div>
 
-  <div class="nav-label">收支管理</div>
-  <button class="nav" data-view="cashflow" data-group="收支管理" title="收支明細">
-    <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
-    <span class="nav-t">收支明細</span>
-  </button>
-  <button class="nav" data-view="cf-summary" data-group="收支管理" title="收支彙總">
-    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 13.5h11M4 11V7.5M8 11V4M12 11V6"/></svg>
-    <span class="nav-t">收支彙總</span>
-  </button>
-  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="收支設定">
-    <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
-    <span class="nav-t">收支設定</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="收支管理">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">收支管理</span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="cashflow" data-group="收支管理" title="收支明細">
+        <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
+        <span class="nav-t">收支明細</span>
+      </button>
+      <button class="nav" data-view="cf-summary" data-group="收支管理" title="收支彙總">
+        <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 13.5h11M4 11V7.5M8 11V4M12 11V6"/></svg>
+        <span class="nav-t">收支彙總</span>
+      </button>
+      <button class="nav" data-view="cf-subjects" data-group="收支管理" title="收支設定">
+        <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
+        <span class="nav-t">收支設定</span>
+      </button>
+    </div>
+  </div>
 
-  <div class="nav-label">基礎資訊</div>
-  <button class="nav" data-view="company" data-group="基礎資訊" title="公司">
-    <svg class="ic" aria-hidden="true" style="--c:#3B4A6B;--s:#EFF1F6" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V5l6-3 6 3v9M2 14h12M5.5 8h1M9.5 8h1M5.5 11h1M9.5 11h1"/></svg>
-    <span class="nav-t">公司</span>
-  </button>
-  <button class="nav" data-view="person" data-group="基礎資訊" title="人員">
-    <svg class="ic" aria-hidden="true" style="--c:#8B5CF6;--s:#F3EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5" r="2.6"/><path d="M3 14c0-2.8 2.2-5 5-5s5 2.2 5 5"/></svg>
-    <span class="nav-t">人員</span>
-  </button>
-  <button class="nav" data-view="bank" data-group="基礎資訊" title="銀行帳戶">
-    <svg class="ic" aria-hidden="true" style="--c:#1E7A46;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l6-3.5L14 6M3 6v6M6.5 6v6M9.5 6v6M13 6v6M2 13.5h12"/></svg>
-    <span class="nav-t">銀行帳戶</span>
-  </button>
-  <button class="nav" data-view="phone" data-group="基礎資訊" title="門號">
-    <svg class="ic" aria-hidden="true" style="--c:#C4661F;--s:#FFF3E8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/></svg>
-    <span class="nav-t">門號</span>
-    <span id="sidePhoneBadge" class="side-ph-badge" style="display:none" aria-label="待儲值門號數"></span>
-  </button>
-  <button class="nav" data-view="shop" data-group="基礎資訊" title="賣場">
-    <svg class="ic" aria-hidden="true" style="--c:#2C5AC4;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l1.2-3h9.6L14 6M2 6v7h12V6M2 6h12M6 13V9h4v4"/></svg>
-    <span class="nav-t">賣場</span>
-  </button>
-  <button class="nav" data-view="rate" data-group="基礎資訊" title="匯率參數">
-    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5h10M10.5 2.5 13 5l-2.5 2.5M13 11H3M5.5 8.5 3 11l2.5 2.5"/></svg>
-    <span class="nav-t">匯率參數</span>
-  </button>
+  <div class="nav-grp is-collapsed" data-nav-grp="基礎資訊">
+    <button type="button" class="nav-grp-hd" aria-expanded="false">
+      <span class="nav-grp-t">基礎資訊</span>
+      <span class="side-ph-badge nav-grp-ph-badge" id="navGrpPhoneBadge" style="display:none" aria-hidden="true"></span>
+      <svg class="nav-grp-chev" aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+    </button>
+    <div class="nav-grp-items">
+      <button class="nav" data-view="company" data-group="基礎資訊" title="公司">
+        <svg class="ic" aria-hidden="true" style="--c:#3B4A6B;--s:#EFF1F6" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V5l6-3 6 3v9M2 14h12M5.5 8h1M9.5 8h1M5.5 11h1M9.5 11h1"/></svg>
+        <span class="nav-t">公司</span>
+      </button>
+      <button class="nav" data-view="person" data-group="基礎資訊" title="人員">
+        <svg class="ic" aria-hidden="true" style="--c:#8B5CF6;--s:#F3EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5" r="2.6"/><path d="M3 14c0-2.8 2.2-5 5-5s5 2.2 5 5"/></svg>
+        <span class="nav-t">人員</span>
+      </button>
+      <button class="nav" data-view="bank" data-group="基礎資訊" title="銀行帳戶">
+        <svg class="ic" aria-hidden="true" style="--c:#1E7A46;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l6-3.5L14 6M3 6v6M6.5 6v6M9.5 6v6M13 6v6M2 13.5h12"/></svg>
+        <span class="nav-t">銀行帳戶</span>
+      </button>
+      <button class="nav" data-view="phone" data-group="基礎資訊" title="門號">
+        <svg class="ic" aria-hidden="true" style="--c:#C4661F;--s:#FFF3E8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/></svg>
+        <span class="nav-t">門號</span>
+        <span id="sidePhoneBadge" class="side-ph-badge" style="display:none" aria-label="待儲值門號數"></span>
+      </button>
+      <button class="nav" data-view="shop" data-group="基礎資訊" title="賣場">
+        <svg class="ic" aria-hidden="true" style="--c:#2C5AC4;--s:#EAF2FE" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6l1.2-3h9.6L14 6M2 6v7h12V6M2 6h12M6 13V9h4v4"/></svg>
+        <span class="nav-t">賣場</span>
+      </button>
+      <button class="nav" data-view="rate" data-group="基礎資訊" title="匯率參數">
+        <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5h10M10.5 2.5 13 5l-2.5 2.5M13 11H3M5.5 8.5 3 11l2.5 2.5"/></svg>
+        <span class="nav-t">匯率參數</span>
+      </button>
+    </div>
+  </div>
 
   <div class="nav-label">系統設定</div>
   <button class="nav" data-view="gov" data-group="系統設定" title="系統設定（關帳・稽核・備份・更新）">

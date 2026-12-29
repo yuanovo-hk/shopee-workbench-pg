@@ -853,3 +853,23 @@ table.tight td{padding:7px 8px;font-size:13.5px}
   .cf-opt-inline-add{margin-left:0;width:100%}
   .cf-opt-inline-add input{flex:1;width:auto}
 }
+
+/* 左側導航分組折疊設計 */
+.nav-grp{display:flex;flex-direction:column;margin-top:6px}
+.nav-grp-hd{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;cursor:pointer;
+  padding:7px 9px;border-radius:8px;text-align:left;font-family:inherit;font-size:12px;font-weight:700;
+  color:#6E7187;letter-spacing:.02em;transition:background .12s,color .12s}
+.nav-grp-hd:hover{background:#F5F6FA;color:var(--ink)}
+.nav-grp.has-on > .nav-grp-hd{color:var(--brand-deep)}
+.nav-grp.is-collapsed.has-on > .nav-grp-hd{background:#F4F2FF}
+.nav-grp-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-grp-chev{width:13px;height:13px;flex:0 0 auto;color:#98A2B3;transition:transform .16s ease}
+.nav-grp.is-collapsed .nav-grp-chev{transform:rotate(-90deg)}
+.nav-grp-items{display:flex;flex-direction:column;gap:2px;padding-top:2px;padding-left:6px}
+.nav-grp.is-collapsed .nav-grp-items{display:none}
+.nav-grp:not(.is-collapsed) .nav-grp-ph-badge{display:none !important}
+@media (min-width:901px){
+  body.side-collapsed .nav-grp{margin-top:0}
+  body.side-collapsed .nav-grp-hd{display:none}
+  body.side-collapsed .nav-grp-items{display:flex !important;padding:0}
+}

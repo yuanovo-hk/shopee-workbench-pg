@@ -246,6 +246,7 @@ function go(v){
     const pg=document.getElementById("crumbPage");
     if(grp)grp.textContent=b.dataset.group||"工作台";
     if(pg)pg.textContent=(b.querySelector(".nav-t")?.textContent||b.title||b.textContent||"").trim();
+    if(typeof _syncNavGroupActive==="function")_syncNavGroupActive(b,true);
   }
   document.querySelectorAll(".view").forEach(x=>x.classList.remove("on"));
   const target=document.getElementById("v-"+v);
@@ -545,6 +546,69 @@ document.querySelectorAll(".nav[data-view]").forEach(b=>b.onclick=()=>{
   // 初始化預設頁面的麵包屑與 aria-current
   const activeNav=document.querySelector(".nav.on");
   if(activeNav) activeNav.setAttribute("aria-current","page");
+})();
+
+/* ---------- 左側導航分組折疊與記憶 ---------- */
+function _saveNavGroupsState(){
+  const openList=[];
+  document.querySelectorAll(".nav-grp[data-nav-grp]").forEach(g=>{
+    if(!g.classList.contains("is-collapsed"))openList.push(g.dataset.navGrp);
+  });
+  try{localStorage.setItem("wb_nav_grp_open",JSON.stringify(openList));}catch(_){}
+}
+function _setNavGroupOpen(g,open){
+  if(!g)return;
+  g.classList.toggle("is-collapsed",!open);
+  const hd=g.querySelector(".nav-grp-hd");
+  if(hd)hd.setAttribute("aria-expanded",open?"true":"false");
+}
+function _syncNavGroupActive(activeBtn,autoExpand=false){
+  document.querySelectorAll(".nav-grp").forEach(g=>g.classList.remove("has-on"));
+  const parentGrp=activeBtn?.closest?.(".nav-grp");
+  if(parentGrp){
+    parentGrp.classList.add("has-on");
+    if(autoExpand&&parentGrp.classList.contains("is-collapsed")){
+      _setNavGroupOpen(parentGrp,true);
+      _saveNavGroupsState();
+    }
+  }
+}
+(function initNavGroups(){
+  const groups=[...document.querySelectorAll(".nav-grp[data-nav-grp]")];
+  if(!groups.length)return;
+  let saved=null;
+  try{
+    const raw=localStorage.getItem("wb_nav_grp_open");
+    if(raw!==null)saved=JSON.parse(raw);
+  }catch(_){}
+  groups.forEach(g=>{
+    const key=g.dataset.navGrp;
+    const shouldOpen=Array.isArray(saved)?saved.includes(key):false;
+    _setNavGroupOpen(g,shouldOpen);
+    const hd=g.querySelector(".nav-grp-hd");
+    if(hd){
+      hd.addEventListener("click",()=>{
+        const nextOpen=g.classList.contains("is-collapsed");
+        _setNavGroupOpen(g,nextOpen);
+        _saveNavGroupsState();
+      });
+    }
+  });
+  const curOn=document.querySelector(".nav.on");
+  if(curOn)_syncNavGroupActive(curOn,true);
+
+  // 同步「門號」待儲值紅點到收合後的「基礎資訊」分組標頭，避免收合時漏看警報
+  const phBadge=document.getElementById("sidePhoneBadge");
+  const grpBadge=document.getElementById("navGrpPhoneBadge");
+  if(phBadge&&grpBadge&&typeof MutationObserver==="function"){
+    const syncPh=()=>{
+      grpBadge.textContent=phBadge.textContent;
+      grpBadge.style.display=phBadge.style.display;
+      grpBadge.className="side-ph-badge nav-grp-ph-badge"+(phBadge.classList.contains("is-warn")?" is-warn":"");
+    };
+    syncPh();
+    new MutationObserver(syncPh).observe(phBadge,{attributes:true,childList:true,characterData:true});
+  }
 })();
 /* 統一風格確認／輸入彈窗（取代瀏覽器原生 confirm / prompt） */
 function uiConfirm(opts={}){
