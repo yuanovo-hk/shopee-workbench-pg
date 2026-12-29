@@ -814,41 +814,38 @@ table.tight td{padding:7px 8px;font-size:13.5px}
   .cf-fx-grid{grid-template-columns:1fr}
 }
 
-/* 項目設定：方案 B 三欄並排工作台（左：營業項目 ｜ 中：會計科目 ｜ 右：支出人／金流／憑證） */
-.cf-meta-grid{display:grid;grid-template-columns:252px minmax(0,1fr) 296px;gap:12px;align-items:start}
-.cf-meta-left,.cf-meta-mid,.cf-meta-right{min-width:0}
-.cf-proj-list{display:flex;flex-direction:column;max-height:660px;overflow-y:auto}
-.cf-proj-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:9px 12px;border-bottom:1px solid var(--line2);cursor:pointer;transition:background .12s,border-color .12s;border-left:3px solid transparent}
-.cf-proj-item:last-child{border-bottom:none}
-.cf-proj-item:hover{background:#F8FAFC}
-.cf-proj-item.on{background:#F4F2FF;border-left-color:var(--brand)}
-.cf-proj-main{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
-.cf-proj-name{font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cf-proj-sub{font-size:11px;color:var(--ink3);white-space:nowrap}
-.cf-proj-acts{display:flex;align-items:center;gap:3px;flex-shrink:0}
-.cf-icon-btn{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;line-height:1.5}
-.cf-icon-btn:hover{border-color:var(--brand);color:var(--brand-deep);background:#FAF9FF}
-.cf-icon-btn.dng:hover{border-color:#DC3B2E;color:#B42318;background:#FFF1F0}
-.cf-opt-stack{display:flex;flex-direction:column;gap:12px}
-.cf-opt-card .card-h{padding:10px 13px}
-.cf-opt-card .card-h h2{font-size:13.5px}
-.cf-opt-add{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line2);background:#FAFBFD}
-.cf-opt-add input{flex:1;min-width:0;height:30px;padding:0 9px;border:1px solid var(--line);border-radius:7px;font-size:12.5px;background:#fff}
-.cf-opt-add input:focus{outline:none;border-color:var(--brand)}
-.cf-opt-chips{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;min-height:46px;align-content:flex-start}
-.cf-opt-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 6px 3px 9px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12.5px;color:var(--ink);transition:border-color .12s,background .12s}
-.cf-opt-chip:hover{border-color:var(--brand);background:#FAF9FF}
+/* 項目設定：方案 A（頂部超薄 3 行膠囊條 ＋ 下方左右雙欄營業項目｜會計科目） */
+.cf-opt-bar-card{margin-bottom:12px}
+.cf-opt-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--line2);flex-wrap:wrap}
+.cf-opt-row:last-child{border-bottom:none}
+.cf-opt-row-h{flex:0 0 92px;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--ink)}
+.cf-opt-chips{flex:1 1 260px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.cf-opt-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 6px 3px 10px;border-radius:999px;border:1px solid var(--line);background:#FAFBFD;font-size:12.5px;color:var(--ink);transition:border-color .12s,background .12s}
+.cf-opt-chip:hover{border-color:var(--brand);background:#F4F2FF}
 .cf-opt-lbl{cursor:pointer;font-weight:500}
 .cf-opt-cnt{font-size:10.5px;color:var(--ink3);font-family:var(--font-mono)}
 .cf-opt-x{border:none;background:transparent;color:var(--ink3);font-size:13px;line-height:1;width:18px;height:18px;border-radius:50%;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
 .cf-opt-x:hover{background:#FEE2E2;color:#B91C1C}
-@media (max-width:1200px){
-  .cf-meta-grid{grid-template-columns:236px minmax(0,1fr)}
-  .cf-meta-right{grid-column:1 / -1}
-  .cf-opt-stack{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-}
-@media (max-width:860px){
+.cf-opt-inline-add{flex:0 0 auto;display:flex;align-items:center;gap:5px;margin-left:auto}
+.cf-opt-inline-add input{width:158px;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:7px;font-size:12.5px;background:#fff}
+.cf-opt-inline-add input:focus{outline:none;border-color:var(--brand)}
+.cf-meta-grid{display:grid;grid-template-columns:290px minmax(0,1fr);gap:14px;align-items:start}
+.cf-meta-left,.cf-meta-mid{min-width:0}
+.cf-proj-list{display:flex;flex-direction:column;max-height:580px;overflow-y:auto}
+.cf-proj-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 13px;border-bottom:1px solid var(--line2);cursor:pointer;transition:background .12s,border-color .12s;border-left:3px solid transparent}
+.cf-proj-item:last-child{border-bottom:none}
+.cf-proj-item:hover{background:#F8FAFC}
+.cf-proj-item.on{background:#F4F2FF;border-left-color:var(--brand)}
+.cf-proj-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.cf-proj-name{font-size:13.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-proj-sub{font-size:11.5px;color:var(--ink3);white-space:nowrap}
+.cf-proj-acts{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.cf-icon-btn{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:6px;padding:1px 7px;font-size:11.5px;cursor:pointer;line-height:1.5}
+.cf-icon-btn:hover{border-color:var(--brand);color:var(--brand-deep);background:#FAF9FF}
+.cf-icon-btn.dng:hover{border-color:#DC3B2E;color:#B42318;background:#FFF1F0}
+@media (max-width:900px){
   .cf-meta-grid{grid-template-columns:1fr}
   .cf-proj-list{max-height:280px}
-  .cf-opt-stack{grid-template-columns:1fr}
+  .cf-opt-inline-add{margin-left:0;width:100%}
+  .cf-opt-inline-add input{flex:1;width:auto}
 }
