@@ -1202,6 +1202,16 @@
           <tbody id="tbCfSubjects"></tbody>
         </table></div>
         <div class="empty" id="emCfSubjects" style="display:none">此營業項目底下尚無啟用中的會計科目，可於上方直接新增</div>
+        <div class="filters" id="cfMetaSubjPager" style="border-top:1px solid var(--line2);padding:8px 12px">
+          <button type="button" class="btn sm" id="cfMetaSubjPrev">← 上一頁</button>
+          <span class="found" id="cfMetaSubjPage" style="margin-left:0">第 1 頁</span>
+          <button type="button" class="btn sm" id="cfMetaSubjNext">下一頁 →</button>
+          <span class="fl">每頁</span>
+          <select id="cfMetaSubjSize">
+            <option value="10">10 筆</option><option value="20">20 筆</option><option value="50">50 筆</option>
+          </select>
+          <span class="found" id="cfMetaSubjRange"></span>
+        </div>
       </div>
     </div>
 

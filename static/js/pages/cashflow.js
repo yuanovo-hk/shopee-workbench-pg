@@ -23,6 +23,8 @@ const CF = {
   metaLoaded: false,
   listPage: 0,
   listSize: 20,
+  metaSubjPage: 0,
+  metaSubjSize: 10,
 };
 
 let _cfReqSeq = 0;
@@ -1206,15 +1208,22 @@ function renderCfMeta() {
   const sFound = document.getElementById("cfMetaSubjFound");
   if (sFound) sFound.textContent = `${sRows.length} / ${totalInScope} 科目`;
 
+  const sz = CF.metaSubjSize || 10;
+  const totalPages = Math.max(1, Math.ceil(sRows.length / sz));
+  if (CF.metaSubjPage >= totalPages) CF.metaSubjPage = totalPages - 1;
+  if (CF.metaSubjPage < 0) CF.metaSubjPage = 0;
+  const start = CF.metaSubjPage * sz;
+  const slice = sRows.slice(start, start + sz);
+
   const tbS = document.getElementById("tbCfSubjects");
   const emS = document.getElementById("emCfSubjects");
   if (tbS) {
-    if (!sRows.length) {
+    if (!slice.length) {
       tbS.innerHTML = "";
       if (emS) emS.style.display = "block";
     } else {
       if (emS) emS.style.display = "none";
-      tbS.innerHTML = sRows.map(s => `<tr>
+      tbS.innerHTML = slice.map(s => `<tr>
         <td class="mono">${s.sort_order}</td>
         <td class="mono"><b>${esc(s.code)}</b></td>
         <td>${esc(s.name)}</td>
@@ -1227,6 +1236,15 @@ function renderCfMeta() {
       </tr>`).join("");
     }
   }
+
+  const pEl = document.getElementById("cfMetaSubjPage");
+  const rEl = document.getElementById("cfMetaSubjRange");
+  const prevBtn = document.getElementById("cfMetaSubjPrev");
+  const nextBtn = document.getElementById("cfMetaSubjNext");
+  if (pEl) pEl.textContent = `第 ${sRows.length ? CF.metaSubjPage + 1 : 0} / ${totalPages} 頁`;
+  if (rEl) rEl.textContent = sRows.length ? `顯示第 ${start + 1}–${Math.min(sRows.length, start + sz)} 筆` : "";
+  if (prevBtn) prevBtn.disabled = CF.metaSubjPage <= 0;
+  if (nextBtn) nextBtn.disabled = CF.metaSubjPage >= totalPages - 1;
 
   // 第 3 欄（右）：支出人／金流／憑證
   renderCfOptionsCol();
@@ -1601,9 +1619,22 @@ document.getElementById("cfQuickSubjName")?.addEventListener("keydown", e => {
 });
 
 document.getElementById("cfMetaProjQ")?.addEventListener("input", renderCfMeta);
-document.getElementById("cfMetaSubjQ")?.addEventListener("input", renderCfMeta);
+document.getElementById("cfMetaSubjQ")?.addEventListener("input", () => { CF.metaSubjPage = 0; renderCfMeta(); });
 document.getElementById("cfMetaSubjReset")?.addEventListener("click", () => {
   const q = document.getElementById("cfMetaSubjQ"); if (q) q.value = "";
+  CF.metaSubjPage = 0;
+  renderCfMeta();
+});
+document.getElementById("cfMetaSubjPrev")?.addEventListener("click", () => {
+  if (CF.metaSubjPage > 0) { CF.metaSubjPage--; renderCfMeta(); }
+});
+document.getElementById("cfMetaSubjNext")?.addEventListener("click", () => {
+  CF.metaSubjPage++;
+  renderCfMeta();
+});
+document.getElementById("cfMetaSubjSize")?.addEventListener("change", e => {
+  CF.metaSubjSize = Number(e.target.value) || 10;
+  CF.metaSubjPage = 0;
   renderCfMeta();
 });
 
@@ -1640,6 +1671,7 @@ document.getElementById("cfProjList")?.addEventListener("click", async e => {
   const sel = e.target.closest("[data-cf-select-proj]");
   if (sel) {
     CF.selectedProj = sel.dataset.cfSelectProj || "";
+    CF.metaSubjPage = 0;
     renderCfMeta();
     _syncQuickSubjCode(CF.selectedProj, true);
   }
