@@ -8030,11 +8030,13 @@ def add_cf_attachment(ledger, record_id, filename, raw_bytes, mime="", operator=
                     cand_rel = (rel_dir / cand_name).as_posix()
                     cand_abs = root / cand_rel
                     try:
-                        fd = os.open(str(cand_abs), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                        try:
-                            os.write(fd, raw_bytes)
-                        finally:
-                            os.close(fd)
+                        fd = os.open(
+                            str(cand_abs),
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                            0o644,
+                        )
+                        with os.fdopen(fd, "wb") as fp:
+                            fp.write(raw_bytes)
                         written_rel = cand_rel
                         abs_path = cand_abs
                         break
