@@ -7028,46 +7028,51 @@ DEFAULT_CF_PROJECTS = (
 )
 
 DEFAULT_CF_SUBJECTS = (
-    ("A001", "取貨代付", "A", 10),
-    ("A002", "刷單/測評", "A", 20),
-    ("A003", "暫無", "A", 30),
-    ("A004", "嘉義貼單", "A", 40),
-    ("B001", "平分帳務", "B", 50),
-    ("B002", "平分燃料費", "B", 60),
-    ("C001", "辦公室", "C", 70),
-    ("C002", "辦公室人事費用", "C", 80),
-    ("C003", "辦公室裝潢花費", "C", 90),
-    ("C004", "西平路-裝潢/裝修", "C", 100),
-    ("E001", "蝦皮管銷", "E", 110),
-    ("E002", "蝦皮稅金", "E", 120),
-    ("E003", "蝦皮匯差", "E", 130),
-    ("E004", "蝦皮買手", "E", 140),
-    ("E005", "蝦皮雜支", "E", 150),
-    ("E006", "蝦皮信用卡充值", "E", 160),
-    ("E007", "蝦皮物流", "E", 170),
-    ("F001", "本鋪/網購", "F", 180),
-    ("G001", "門市/水門店", "G", 190),
-    ("G002", "門市/廈門店", "G", 200),
-    ("H001", "三和倉庫", "H", 210),
-    ("I001", "電商", "I", 220),
-    ("J001", "備貨/空衣", "J", 230),
-    ("J002", "備貨/耗材/自黏袋", "J", 240),
-    ("J003", "備貨/耗材/快遞袋", "J", 250),
-    ("J004", "備貨/耗材/DTF(轉印機)", "J", 260),
-    ("J005", "備貨/耗材/DTF(直噴機)", "J", 270),
-    ("L001", "代印代發", "L", 280),
-    ("L002", "現貨倉儲", "L", 290),
-    ("L003", "客製服飾/團體服", "L", 300),
-    ("M001", "線下", "M", 310),
-    ("M002", "線下運費", "M", 320),
-    ("N001", "直播", "N", 330),
-    ("O001", "酷彭", "O", 340),
-    ("P001", "系統", "P", 350),
-    ("Y001", "其他暫付", "Y", 360),
-    ("Y002", "其他人事費用", "Y", 370),
+    ("A001", "取貨代付", "A", 10, "both"),
+    ("A002", "刷單/測評", "A", 20, "both"),
+    ("A003", "暫無", "A", 30, "both"),
+    ("A004", "嘉義貼單", "A", 40, "both"),
+    ("B001", "平分帳務", "B", 50, "expense"),
+    ("B002", "平分燃料費", "B", 60, "expense"),
+    ("C001", "辦公室", "C", 70, "expense"),
+    ("C002", "辦公室人事費用", "C", 80, "expense"),
+    ("C003", "辦公室裝潢花費", "C", 90, "expense"),
+    ("C004", "西平路-裝潢/裝修", "C", 100, "expense"),
+    ("E001", "蝦皮管銷", "E", 110, "expense"),
+    ("E002", "蝦皮稅金", "E", 120, "expense"),
+    ("E003", "蝦皮匯差", "E", 130, "both"),
+    ("E004", "蝦皮買手", "E", 140, "both"),
+    ("E005", "蝦皮雜支", "E", 150, "expense"),
+    ("E006", "蝦皮信用卡充值", "E", 160, "expense"),
+    ("E007", "蝦皮物流", "E", 170, "expense"),
+    ("F001", "本鋪/網購", "F", 180, "both"),
+    ("G001", "門市/水門店", "G", 190, "both"),
+    ("G002", "門市/廈門店", "G", 200, "both"),
+    ("H001", "三和倉庫", "H", 210, "both"),
+    ("I001", "電商", "I", 220, "both"),
+    ("J001", "備貨/空衣", "J", 230, "expense"),
+    ("J002", "備貨/耗材/自黏袋", "J", 240, "expense"),
+    ("J003", "備貨/耗材/快遞袋", "J", 250, "expense"),
+    ("J004", "備貨/耗材/DTF(轉印機)", "J", 260, "expense"),
+    ("J005", "備貨/耗材/DTF(直噴機)", "J", 270, "expense"),
+    ("L001", "代印代發", "L", 280, "both"),
+    ("L002", "現貨倉儲", "L", 290, "both"),
+    ("L003", "客製服飾/團體服", "L", 300, "both"),
+    ("M001", "線下", "M", 310, "both"),
+    ("M002", "線下運費", "M", 320, "expense"),
+    ("N001", "直播", "N", 330, "both"),
+    ("O001", "酷彭", "O", 340, "both"),
+    ("P001", "系統", "P", 350, "both"),
+    ("Y001", "其他暫付", "Y", 360, "both"),
+    ("Y002", "其他人事費用", "Y", 370, "expense"),
 )
 
 CF_TXN_TYPES = ("支出", "收入")
+CF_TXN_SCOPES = {
+    "expense": "僅限支出",
+    "income": "僅限收入",
+    "both": "收支皆可",
+}
 CF_VOUCHER_TYPES = ("無", "收據", "發票")
 CF_CHANNELS = ("零用金", "信用卡", "存/匯", "現金", "支付寶", "其他")
 CF_PAYERS = ("BOSS", "岑", "A")
@@ -7113,6 +7118,26 @@ def _cf_clean_sort(raw, default=100):
     return n
 
 
+def _cf_clean_txn_scope(raw, default="both"):
+    s = str(raw if raw is not None else default).strip().lower()
+    if not s:
+        s = default
+    if s not in CF_TXN_SCOPES:
+        raise ValueError("收支屬性僅支援：expense（僅限支出）、income（僅限收入）、both（收支皆可）")
+    return s
+
+
+def _assert_cf_subject_scope(subj, txn_type):
+    if not subj:
+        return
+    scope = str(subj.get("txn_scope") or "both").strip().lower()
+    lbl = f"{subj.get('code') or ''}{subj.get('name') or ''}"
+    if scope == "expense" and txn_type != "支出":
+        raise ValueError(f"會計科目「{lbl}」限定為「僅限支出」，不可記為「{txn_type}」")
+    if scope == "income" and txn_type != "收入":
+        raise ValueError(f"會計科目「{lbl}」限定為「僅限收入」，不可記為「{txn_type}」")
+
+
 def _ensure_cf_seeded_cur(cur, ledger):
     """首次使用收支管理時，以交易鎖一次性預載預設營業項目、會計科目與記帳選項主檔。"""
     cur.execute("SELECT 1 FROM t_cf_project WHERE ledger_code = %s LIMIT 1", (ledger,))
@@ -7142,14 +7167,14 @@ def _ensure_cf_seeded_cur(cur, ledger):
 
     cur.execute("SELECT 1 FROM t_cf_subject WHERE ledger_code = %s LIMIT 1", (ledger,))
     if cur.fetchone() is None:
-        for code, name, proj_code, sort_order in DEFAULT_CF_SUBJECTS:
+        for code, name, proj_code, sort_order, txn_scope in DEFAULT_CF_SUBJECTS:
             cur.execute(
                 """
-                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, sort_order, is_active)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
+                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, txn_scope, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, TRUE)
                 ON CONFLICT DO NOTHING
                 """,
-                (_new_rid(), ledger, code, code.lower(), name, proj_code, sort_order),
+                (_new_rid(), ledger, code, code.lower(), name, proj_code, txn_scope, sort_order),
             )
         seeded = True
 
@@ -7449,7 +7474,7 @@ def list_cf_subjects(ledger, include_inactive=False):
             where = "ledger_code = %s" if include_inactive else "ledger_code = %s AND is_active = TRUE"
             cur.execute(
                 f"""
-                SELECT record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                SELECT record_id, code, name, project_code, txn_scope, sort_order, is_active, created_at, updated_at
                 FROM t_cf_subject
                 WHERE {where}
                 ORDER BY sort_order ASC, code ASC
@@ -7473,6 +7498,7 @@ def list_cf_subjects(ledger, include_inactive=False):
         code = r["code"]
         pcode = r["project_code"]
         pname = proj_map.get(pcode, "")
+        scope = r.get("txn_scope") or "both"
         items.append({
             "record_id": r["record_id"],
             "code": code,
@@ -7481,6 +7507,8 @@ def list_cf_subjects(ledger, include_inactive=False):
             "project_code": pcode,
             "project_name": pname,
             "project_label": f"{pcode}{pname}" if pname else pcode,
+            "txn_scope": scope,
+            "txn_scope_label": CF_TXN_SCOPES.get(scope, "收支皆可"),
             "sort_order": int(r["sort_order"] or 100),
             "is_active": bool(r["is_active"]),
             "usage_count": usage_map.get(code, 0),
@@ -7490,11 +7518,12 @@ def list_cf_subjects(ledger, include_inactive=False):
     return {"ok": True, "items": items}
 
 
-def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator="管理者"):
+def create_cf_subject(ledger, code, name, project_code, sort_order=100, txn_scope="both", operator="管理者"):
     code_clean, norm = _cf_clean_code(code, max_len=20, label="科目代碼")
     name_clean = _cf_clean_name(name, max_len=60, label="科目名稱")
     pcode_clean, pnorm = _cf_clean_code(project_code, max_len=10, label="歸屬項目代號")
     sort_val = _cf_clean_sort(sort_order, 100)
+    scope_val = _cf_clean_txn_scope(txn_scope, "both")
     rid = _new_rid()
     who = (operator or "管理者").strip() or "管理者"
     pool = get_pool()
@@ -7521,11 +7550,11 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator
                 raise ValueError(f"科目代碼「{code_clean}」已存在")
             cur.execute(
                 """
-                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, sort_order, is_active)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
-                RETURNING record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, txn_scope, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, TRUE)
+                RETURNING record_id, code, name, project_code, txn_scope, sort_order, is_active, created_at, updated_at
                 """,
-                (rid, ledger, code_clean, norm, name_clean, proj["code"], sort_val),
+                (rid, ledger, code_clean, norm, name_clean, proj["code"], scope_val, sort_val),
             )
             row = cur.fetchone()
             cur.execute(
@@ -7533,8 +7562,8 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator
                 INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
                 VALUES (%s, '收支科目管理', %s, 'CREATE', '', %s, %s, %s)
                 """,
-                (ledger, rid, who, f"新增會計科目：{code_clean}{name_clean}（歸屬 {proj['code']}）",
-                 Jsonb({"code": code_clean, "name": name_clean, "project_code": proj["code"], "sort_order": sort_val})),
+                (ledger, rid, who, f"新增會計科目：{code_clean}{name_clean}（歸屬 {proj['code']}，{CF_TXN_SCOPES[scope_val]}）",
+                 Jsonb({"code": code_clean, "name": name_clean, "project_code": proj["code"], "txn_scope": scope_val, "sort_order": sort_val})),
             )
             _assert_single_ledger_write(cur, ledger)
         conn.commit()
@@ -7548,6 +7577,8 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator
             "project_code": row["project_code"],
             "project_name": proj["name"],
             "project_label": f"{proj['code']}{proj['name']}",
+            "txn_scope": row["txn_scope"],
+            "txn_scope_label": CF_TXN_SCOPES.get(row["txn_scope"], "收支皆可"),
             "sort_order": int(row["sort_order"] or 100),
             "is_active": True,
             "usage_count": 0,
@@ -7557,7 +7588,7 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator
     }
 
 
-def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_order=None, operator="管理者"):
+def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_order=None, txn_scope=None, operator="管理者"):
     rid = str(record_id or "").strip()
     if not rid:
         raise ValueError("缺少科目 record_id")
@@ -7568,7 +7599,7 @@ def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_orde
             _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
-                SELECT record_id, code, name, project_code, sort_order
+                SELECT record_id, code, name, project_code, txn_scope, sort_order
                 FROM t_cf_subject
                 WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
                 FOR UPDATE
@@ -7580,6 +7611,7 @@ def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_orde
                 raise LookupError("找不到此啟用中的會計科目")
             new_name = _cf_clean_name(name, max_len=60, label="科目名稱") if name is not None else old["name"]
             new_sort = _cf_clean_sort(sort_order, int(old["sort_order"] or 100)) if sort_order is not None else int(old["sort_order"] or 100)
+            new_scope = _cf_clean_txn_scope(txn_scope, old.get("txn_scope") or "both") if txn_scope is not None else (old.get("txn_scope") or "both")
             new_pcode = old["project_code"]
             if project_code is not None and str(project_code).strip():
                 pcode_clean, pnorm = _cf_clean_code(project_code, max_len=10, label="歸屬項目代號")
@@ -7598,11 +7630,11 @@ def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_orde
             cur.execute(
                 """
                 UPDATE t_cf_subject
-                SET name = %s, project_code = %s, sort_order = %s, updated_at = now()
+                SET name = %s, project_code = %s, txn_scope = %s, sort_order = %s, updated_at = now()
                 WHERE ledger_code = %s AND record_id = %s
-                RETURNING record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                RETURNING record_id, code, name, project_code, txn_scope, sort_order, is_active, created_at, updated_at
                 """,
-                (new_name, new_pcode, new_sort, ledger, rid),
+                (new_name, new_pcode, new_scope, new_sort, ledger, rid),
             )
             row = cur.fetchone()
             cur.execute(
@@ -7611,9 +7643,9 @@ def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_orde
                 VALUES (%s, '收支科目管理', %s, 'UPDATE', '', %s, %s, %s, %s)
                 """,
                 (
-                    ledger, rid, who, f"修改會計科目：{old['code']}{new_name}（歸屬 {new_pcode}）",
-                    Jsonb({"code": old["code"], "name": old["name"], "project_code": old["project_code"], "sort_order": int(old["sort_order"] or 100)}),
-                    Jsonb({"code": row["code"], "name": row["name"], "project_code": row["project_code"], "sort_order": int(row["sort_order"] or 100)}),
+                    ledger, rid, who, f"修改會計科目：{old['code']}{new_name}（歸屬 {new_pcode}，{CF_TXN_SCOPES[new_scope]}）",
+                    Jsonb({"code": old["code"], "name": old["name"], "project_code": old["project_code"], "txn_scope": old.get("txn_scope") or "both", "sort_order": int(old["sort_order"] or 100)}),
+                    Jsonb({"code": row["code"], "name": row["name"], "project_code": row["project_code"], "txn_scope": row["txn_scope"], "sort_order": int(row["sort_order"] or 100)}),
                 ),
             )
             _assert_single_ledger_write(cur, ledger)
@@ -7626,6 +7658,8 @@ def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_orde
             "name": row["name"],
             "label": f"{row['code']}{row['name']}",
             "project_code": row["project_code"],
+            "txn_scope": row["txn_scope"],
+            "txn_scope_label": CF_TXN_SCOPES.get(row["txn_scope"], "收支皆可"),
             "sort_order": int(row["sort_order"] or 100),
             "is_active": True,
             "created_at": _fmt_ts(row.get("created_at")),
@@ -7720,7 +7754,7 @@ def create_cf_entry(ledger, data, operator="管理者"):
             _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
             cur.execute(
                 """
-                SELECT code, name, project_code
+                SELECT code, name, project_code, txn_scope
                 FROM t_cf_subject
                 WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
                 FOR SHARE
@@ -7729,7 +7763,8 @@ def create_cf_entry(ledger, data, operator="管理者"):
             )
             subj = cur.fetchone()
             if not subj:
-                raise ValueError(f"找不到啟用中的會計科目「{subj_code}」，請先至科目管理確認")
+                raise ValueError(f"找不到啟用中的會計科目「{subj_code}」，請先至收支設定確認")
+            _assert_cf_subject_scope(subj, data["txn_type"])
             cur.execute(
                 """
                 INSERT INTO t_cf_entry (
@@ -7803,7 +7838,7 @@ def update_cf_entry(ledger, record_id, data, operator="管理者"):
                 # 若未更換科目，允許保留已停用歷史科目；若仍啟用則同步最新名稱與項目
                 cur.execute(
                     """
-                    SELECT code, name, project_code
+                    SELECT code, name, project_code, txn_scope
                     FROM t_cf_subject
                     WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
                     FOR SHARE
@@ -7811,13 +7846,15 @@ def update_cf_entry(ledger, record_id, data, operator="管理者"):
                     (ledger, subj_norm),
                 )
                 subj = cur.fetchone()
+                if subj and data["txn_type"] != old_row["txn_type"]:
+                    _assert_cf_subject_scope(subj, data["txn_type"])
                 final_proj = subj["project_code"] if subj else old_row["project_code"]
                 final_scode = subj["code"] if subj else old_row["subject_code"]
                 final_sname = subj["name"] if subj else old_row["subject_name"]
             else:
                 cur.execute(
                     """
-                    SELECT code, name, project_code
+                    SELECT code, name, project_code, txn_scope
                     FROM t_cf_subject
                     WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
                     FOR SHARE
@@ -7827,6 +7864,7 @@ def update_cf_entry(ledger, record_id, data, operator="管理者"):
                 subj = cur.fetchone()
                 if not subj:
                     raise ValueError(f"找不到啟用中的會計科目「{subj_code}」")
+                _assert_cf_subject_scope(subj, data["txn_type"])
                 final_proj = subj["project_code"]
                 final_scode = subj["code"]
                 final_sname = subj["name"]

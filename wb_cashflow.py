@@ -598,6 +598,7 @@ def cf_create_subject(body):
             body.get("name"),
             body.get("project_code"),
             body.get("sort_order", 100),
+            txn_scope=body.get("txn_scope", "both"),
         )
     except ValueError as e:
         return api_err(str(e), "ERR_BAD_REQUEST")
@@ -618,6 +619,7 @@ def cf_update_subject(body):
             name=body.get("name") if "name" in body else None,
             project_code=body.get("project_code") if "project_code" in body else None,
             sort_order=body.get("sort_order") if "sort_order" in body else None,
+            txn_scope=body.get("txn_scope") if "txn_scope" in body else None,
         )
     except LookupError as e:
         return api_err(str(e), "ERR_NOT_FOUND")

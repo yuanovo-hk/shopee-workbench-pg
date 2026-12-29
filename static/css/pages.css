@@ -873,3 +873,25 @@ table.tight td{padding:7px 8px;font-size:13.5px}
   body.side-collapsed .nav-grp-hd{display:none}
   body.side-collapsed .nav-grp-items{display:flex !important;padding:0}
 }
+
+/* 收支管理三層防呆樣式（雙色入口、模式橫幅、鎖定提示、關鍵字警告、科目屬性快選） */
+.btn.cf-btn-exp{background:#DC3B2E;border-color:#DC3B2E;color:#fff;font-weight:700}
+.btn.cf-btn-exp:hover{background:#C22F23;border-color:#C22F23;color:#fff}
+.btn.cf-btn-inc{background:#0E8A5F;border-color:#0E8A5F;color:#fff;font-weight:700}
+.btn.cf-btn-inc:hover{background:#0A724E;border-color:#0A724E;color:#fff}
+.cf-mode-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-radius:10px;font-size:13px;font-weight:700;border:1.5px solid transparent}
+.cf-mode-banner.is-exp{background:#FFF1F0;border-color:#F5B8B3;color:#B42318}
+.cf-mode-banner.is-inc{background:#ECFDF3;border-color:#A6F4C5;color:#067647}
+.cf-mode-banner small{font-weight:500;font-size:11.5px;opacity:.88}
+.cf-type-btn.is-locked{opacity:.42;background:#F4F5F7;border-style:dashed;color:var(--ink3)}
+.cf-scope-lock-tip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;margin-left:6px}
+.cf-scope-lock-tip.exp{background:#FFF1F0;color:#B42318;border:1px solid #F5B8B3}
+.cf-scope-lock-tip.inc{background:#ECFDF3;color:#067647;border:1px solid #A6F4C5}
+.cf-amt-exp{border-color:#E8837B !important;background:#FFFAFA !important;color:#B42318 !important;font-weight:700}
+.cf-amt-inc{border-color:#6CE9A6 !important;background:#F6FEF9 !important;color:#067647 !important;font-weight:700}
+.cf-kw-warn{display:none;padding:9px 12px;border-radius:9px;background:#FFFBEB;border:1px solid #FCD34D;color:#92400E;font-size:12.5px;line-height:1.5}
+.cf-kw-warn.on{display:block}
+.cf-scope-sel{height:28px;padding:0 6px;border-radius:7px;font-size:12px;font-weight:600;border:1px solid var(--line);cursor:pointer;background:#fff}
+.cf-scope-sel.sc-expense{background:#FFF5F5;border-color:#F5B8B3;color:#B42318}
+.cf-scope-sel.sc-income{background:#ECFDF3;border-color:#A6F4C5;color:#067647}
+.cf-scope-sel.sc-both{background:#F8FAFC;border-color:var(--line);color:var(--ink2)}

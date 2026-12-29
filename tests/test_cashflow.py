@@ -99,8 +99,8 @@ class _InMemoryCashflowBackend:
             for c, n, s in DB.DEFAULT_CF_PROJECTS
         ]
         self.subjects = [
-            {"record_id": f"s_{c}", "code": c, "name": n, "label": f"{c}{n}", "project_code": p, "project_name": "", "project_label": p, "sort_order": s, "is_active": True, "usage_count": 0}
-            for c, n, p, s in DB.DEFAULT_CF_SUBJECTS
+            {"record_id": f"s_{c}", "code": c, "name": n, "label": f"{c}{n}", "project_code": p, "project_name": "", "project_label": p, "txn_scope": sc, "txn_scope_label": DB.CF_TXN_SCOPES.get(sc, "收支皆可"), "sort_order": s, "is_active": True, "usage_count": 0}
+            for c, n, p, s, sc in DB.DEFAULT_CF_SUBJECTS
         ]
         self.entries = {}
         self.attachments = {}
@@ -167,6 +167,7 @@ class _InMemoryCashflowBackend:
         subj = next((s for s in self.subjects if s["is_active"] and s["code"] == data["subject_code"]), None)
         if not subj:
             raise ValueError(f"找不到啟用中的會計科目「{data['subject_code']}」")
+        DB._assert_cf_subject_scope(subj, data["txn_type"])
         self._seq += 1
         rid = f"cf_{self._seq}"
         item = {
@@ -403,6 +404,17 @@ class TestCashflowHTTPAndVoucherUpload(unittest.TestCase):
 
         st, _, raw = self._req("/api/cashflow/options/delete", {"record_id": oid})
         self.assertEqual(st, 200)
+
+        # 驗證第 1 層防呆：C001 為僅限支出，不可記為收入
+        st, _, raw = self._req("/api/cashflow/create", {
+            "record": {
+                "date": "2026-11-10", "ym": "202611", "subject_code": "C001",
+                "summary": "誤記收入", "voucher": "無", "txn_type": "收入",
+                "amount": 500, "channel": "零用金",
+            }
+        })
+        self.assertEqual(st, 400)
+        self.assertIn("僅限支出", json.loads(raw)["error"])
 
 
 if __name__ == "__main__":

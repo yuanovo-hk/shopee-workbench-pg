@@ -580,12 +580,14 @@ CREATE TABLE IF NOT EXISTS t_cf_subject (
     norm_code    TEXT NOT NULL,
     name         TEXT NOT NULL,
     project_code TEXT NOT NULL,
+    txn_scope    TEXT NOT NULL DEFAULT 'both',
     sort_order   INTEGER NOT NULL DEFAULT 100,
     is_active    BOOLEAN NOT NULL DEFAULT TRUE,
     deleted_at   TIMESTAMPTZ,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE t_cf_subject ADD COLUMN IF NOT EXISTS txn_scope TEXT NOT NULL DEFAULT 'both';
 CREATE INDEX IF NOT EXISTS idx_cf_subject_ledger_active
     ON t_cf_subject (ledger_code, is_active, sort_order, code);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_subject_ledger_norm_active

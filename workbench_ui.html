@@ -1054,7 +1054,8 @@
         <span class="chip" id="cfCount">—</span>
         <button type="button" class="btn" id="cfGoSummary">查看收支彙總 →</button>
         <button type="button" class="btn" id="cfExport">匯出 CSV</button>
-        <button type="button" class="btn pri" id="cfAdd">＋ 新增一筆</button>
+        <button type="button" class="btn cf-btn-exp" id="cfAddExp">－ 新增支出</button>
+        <button type="button" class="btn cf-btn-inc" id="cfAddInc">＋ 新增收入</button>
       </div>
     </div>
 
@@ -1257,9 +1258,14 @@
 
         <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2);padding:8px 12px;gap:6px">
           <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增</span>
-          <select id="cfQuickSubjProj" style="min-width:140px"><option value="">選擇營業項目</option></select>
-          <input id="cfQuickSubjCode" placeholder="代碼（如 E008）" maxlength="20" style="width:130px">
-          <input id="cfQuickSubjName" placeholder="輸入會計科目名稱按 Enter" maxlength="60" style="flex:1 1 180px;min-width:150px">
+          <select id="cfQuickSubjProj" style="min-width:130px"><option value="">選擇營業項目</option></select>
+          <input id="cfQuickSubjCode" placeholder="代碼（如 E008）" maxlength="20" style="width:118px">
+          <input id="cfQuickSubjName" placeholder="輸入會計科目名稱按 Enter" maxlength="60" style="flex:1 1 150px;min-width:130px">
+          <select id="cfQuickSubjScope" style="width:108px" title="收支屬性防呆設定">
+            <option value="expense">僅限支出</option>
+            <option value="income">僅限收入</option>
+            <option value="both" selected>收支皆可</option>
+          </select>
           <button type="button" class="btn pri sm" id="cfQuickSubjAdd">＋ 新增</button>
         </div>
 
@@ -1270,10 +1276,11 @@
 
         <div class="tw"><table class="tight">
           <thead><tr>
-            <th style="width:68px">排序</th><th style="width:100px">科目代碼</th>
-            <th>會計科目名稱</th><th style="width:145px">歸屬項目</th>
-            <th class="num" style="width:88px">歷史引用</th>
-            <th style="width:130px">操作</th>
+            <th style="width:58px">排序</th><th style="width:92px">科目代碼</th>
+            <th>會計科目名稱</th><th style="width:132px">歸屬項目</th>
+            <th style="width:116px">收支屬性</th>
+            <th class="num" style="width:74px">引用</th>
+            <th style="width:120px">操作</th>
           </tr></thead>
           <tbody id="tbCfSubjects"></tbody>
         </table></div>

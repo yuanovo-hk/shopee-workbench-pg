@@ -763,7 +763,34 @@ function cfDrillToList({ ym = "", proj = "", subj = "", chan = "" }) {
   renderCashflow();
 }
 
-/* ==================== 新增／編輯收支抽屜 ＋ 憑證圖片上傳 ==================== */
+/* ==================== 新增／編輯收支抽屜（三層防呆 ＋ 憑證圖片上傳） ==================== */
+const CF_EXP_KW_RE = /(租金|房租|月租|電費|水費|網路費|市話|電話費|郵資|運費|工費|檢修|維修|薪資|人事|所得稅|營業稅|稅金|滯納金|儲值|叫貨|進貨|紙箱|耗材|裝潢|裝修|退款|補發|採購|包材|快遞|燃料費|購買|支付)/;
+const CF_INC_KW_RE = /(營收|貨款收入|營業收入|收入|收款|進帳|入帳|收回|客戶付款|客人付款|業績)/;
+
+function cfSubjectAllowsType(subj, txnType) {
+  if (!subj) return true;
+  const sc = String(subj.txn_scope || "both").toLowerCase();
+  if (sc === "expense") return txnType === "支出";
+  if (sc === "income") return txnType === "收入";
+  return true;
+}
+
+function cfDetectKeywordMismatch(summary, txnType) {
+  const s = String(summary || "").trim();
+  if (!s) return null;
+  if (txnType === "收入") {
+    // 若摘要同時明確寫了收入類關鍵字則不誤報
+    if (CF_INC_KW_RE.test(s)) return null;
+    const m = CF_EXP_KW_RE.exec(s);
+    if (m) return { keyword: m[1], expected: "支出" };
+  } else if (txnType === "支出") {
+    if (CF_EXP_KW_RE.test(s)) return null;
+    const m = CF_INC_KW_RE.exec(s);
+    if (m) return { keyword: m[1], expected: "收入" };
+  }
+  return null;
+}
+
 function _fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
@@ -780,7 +807,7 @@ function _detachCfPasteHandler() {
   }
 }
 
-async function openCfEntryForm(recordId = "") {
+async function openCfEntryForm(recordId = "", defaultType = "支出") {
   if (!CF.loaded) await loadCashflow(false);
   const existing = recordId ? CF.items.find(x => x.record_id === recordId) : null;
   if (recordId && !existing) { toast("找不到該筆收支紀錄", true); return; }
@@ -788,7 +815,7 @@ async function openCfEntryForm(recordId = "") {
   const isEdit = !!existing;
   const initDate = existing ? existing.date : cfToday();
   const initYm = existing ? existing.ym : (document.getElementById("cfYm")?.value || cfYmOfDate(initDate));
-  const initType = existing ? existing.txn_type : "支出";
+  const initType = existing ? existing.txn_type : (defaultType === "收入" ? "收入" : "支出");
   const initProjCode = existing ? (existing.project_code || "") : (document.getElementById("cfProj")?.value || "");
   const initSubj = existing ? existing.subject_code : "";
   const initVoucher = existing ? existing.voucher : (CF.vouchers[0] || "無");
@@ -821,8 +848,16 @@ async function openCfEntryForm(recordId = "") {
 
   const html = `
     <div style="display:grid;gap:14px">
+      <div class="cf-mode-banner ${initType === "收入" ? "is-inc" : "is-exp"}" id="cfModeBanner">
+        <span id="cfModeBannerTitle">${initType === "收入" ? "＋ 正在登記「收入」" : "－ 正在登記「支出」"}</span>
+        <small id="cfModeBannerSub">${initType === "收入" ? "僅顯示可用於收入的會計科目" : "僅顯示可用於支出的會計科目"}</small>
+      </div>
+
       <div>
-        <label style="display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:6px">收／支類型 *</label>
+        <label style="display:flex;align-items:center;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:6px">
+          <span>收／支類型 *</span>
+          <span id="cfScopeLockTip" class="cf-scope-lock-tip" style="display:none"></span>
+        </label>
         <div class="cf-type-seg" id="cfFormTypeSeg">
           <button type="button" class="cf-type-btn exp${initType === "支出" ? " on" : ""}" data-t="支出">－ 支出</button>
           <button type="button" class="cf-type-btn inc${initType === "收入" ? " on" : ""}" data-t="收入">＋ 收入</button>
@@ -850,9 +885,12 @@ async function openCfEntryForm(recordId = "") {
           <label>摘要</label>
           <input id="cfFSummary" value="${esc(existing?.summary || "")}" placeholder="例：西平100號租金、郵資、電費…" maxlength="300">
         </div>
+        <div style="grid-column:1 / -1">
+          <div class="cf-kw-warn" id="cfKwWarn"></div>
+        </div>
         <div>
-          <label>金額 (TWD) *</label>
-          <input type="number" step="0.01" min="0.01" id="cfFAmt" value="${existing ? esc(String(existing.amount)) : ""}" placeholder="請輸入金額">
+          <label id="cfFAmtLbl">${initType === "收入" ? "＋ 收入金額 (TWD) *" : "－ 支出金額 (TWD) *"}</label>
+          <input type="number" step="0.01" min="0.01" id="cfFAmt" class="${initType === "收入" ? "cf-amt-inc" : "cf-amt-exp"}" value="${existing ? esc(String(existing.amount)) : ""}" placeholder="請輸入金額">
         </div>
         <div>
           <label>金流（付款方式）*</label>
@@ -996,7 +1034,7 @@ async function openCfEntryForm(recordId = "") {
   }
 
   openDrawer(
-    isEdit ? "編輯收支紀錄" : "新增收支紀錄",
+    isEdit ? "編輯收支紀錄" : (initType === "收入" ? "新增收入紀錄" : "新增支出紀錄"),
     isEdit ? `${existing.ym} · ${existing.subject_label}` : "寫入收支明細並支援上傳憑證圖片／PDF",
     html,
     async () => {
@@ -1021,6 +1059,26 @@ async function openCfEntryForm(recordId = "") {
       if (!payload.subject_code) { toast("請選擇二級會計科目", true); return false; }
       if (!payload.amount && !(payload.orig_cur && payload.orig_amt && payload.fx_rate)) {
         toast("請輸入金額", true); return false;
+      }
+
+      // 第 1 層前端檢查：科目限定收支屬性
+      const pickedSubj = CF.subjects.find(s => s.code === payload.subject_code);
+      const isUnchangedHist = isEdit && existing.subject_code === payload.subject_code && existing.txn_type === curType;
+      if (pickedSubj && !isUnchangedHist && !cfSubjectAllowsType(pickedSubj, curType)) {
+        toast(`會計科目「${pickedSubj.label}」限定為「${pickedSubj.txn_scope_label}」，不可記為「${curType}」`, true);
+        return false;
+      }
+
+      // 第 3 層防呆：摘要關鍵字與收支類型相反時二次確認
+      const mismatch = cfDetectKeywordMismatch(payload.summary, curType);
+      if (mismatch) {
+        const ok = await uiConfirm({
+          title: "確認收支類型是否正確",
+          msg: `摘要「${payload.summary}」包含常見「${mismatch.expected}」關鍵字（${mismatch.keyword}），但目前選擇的收支類型為「${curType}」。\n\n確定要以「${curType}」儲存嗎？`,
+          okText: `確認以「${curType}」儲存`,
+          icon: "⚠",
+        });
+        if (!ok) return false;
       }
 
       const url = isEdit ? `${API_BASE}/api/cashflow/update` : `${API_BASE}/api/cashflow/create`;
@@ -1050,7 +1108,7 @@ async function openCfEntryForm(recordId = "") {
         queuedFiles = [];
         toast(upFail ? `已新增收支（憑證成功 ${upOk}、失敗 ${upFail}）` : `✓ 已新增收支並上傳 ${upOk} 張憑證`);
       } else {
-        toast(isEdit ? "✓ 已更新收支紀錄" : "✓ 已新增收支紀錄");
+        toast(isEdit ? "✓ 已更新收支紀錄" : `✓ 已新增${curType}紀錄`);
       }
       _detachCfPasteHandler();
       await loadCashflow(true);
@@ -1059,11 +1117,126 @@ async function openCfEntryForm(recordId = "") {
   );
   document.getElementById("drawer")?.classList.add("wide");
 
-  // 綁定抽屜內部互動事件
+  // 綁定抽屜內部互動事件（第 1、2、3 層防呆聯動）
+  const projEl = document.getElementById("cfFProj");
+  const subjEl = document.getElementById("cfFSubj");
+  const sumEl = document.getElementById("cfFSummary");
+  const kwWarnEl = document.getElementById("cfKwWarn");
+
+  function syncKeywordWarn() {
+    if (!kwWarnEl) return;
+    const hit = cfDetectKeywordMismatch(sumEl?.value || "", curType);
+    if (hit) {
+      kwWarnEl.innerHTML = `⚠️ <b>防呆提醒</b>：摘要包含「<b>${esc(hit.keyword)}</b>」，通常屬於「<b>${esc(hit.expected)}</b>」，但目前選的是「<b>${esc(curType)}</b>」，請確認沒有選錯收支類型。`;
+      kwWarnEl.classList.add("on");
+    } else {
+      kwWarnEl.innerHTML = "";
+      kwWarnEl.classList.remove("on");
+    }
+  }
+
+  function syncModeVisuals() {
+    const isInc = curType === "收入";
+    const drTitle = document.getElementById("drTitle");
+    if (drTitle && !isEdit) drTitle.textContent = isInc ? "新增收入紀錄" : "新增支出紀錄";
+    const banner = document.getElementById("cfModeBanner");
+    if (banner) {
+      banner.className = `cf-mode-banner ${isInc ? "is-inc" : "is-exp"}`;
+      const bt = document.getElementById("cfModeBannerTitle");
+      const bs = document.getElementById("cfModeBannerSub");
+      if (bt) bt.textContent = isInc ? "＋ 正在登記「收入」" : "－ 正在登記「支出」";
+      if (bs) bs.textContent = isInc ? "二級科目已自動篩選為可用於收入的科目" : "二級科目已自動篩選為可用於支出的科目";
+    }
+    const amtLbl = document.getElementById("cfFAmtLbl");
+    const amtEl = document.getElementById("cfFAmt");
+    if (amtLbl) amtLbl.textContent = isInc ? "＋ 收入金額 (TWD) *" : "－ 支出金額 (TWD) *";
+    if (amtEl) {
+      amtEl.classList.toggle("cf-amt-inc", isInc);
+      amtEl.classList.toggle("cf-amt-exp", !isInc);
+    }
+
+    // 依所選科目檢查是否鎖定收支方向
+    const curSubjObj = CF.subjects.find(s => s.code === (subjEl?.value || ""));
+    const scope = curSubjObj ? String(curSubjObj.txn_scope || "both").toLowerCase() : "both";
+    const tip = document.getElementById("cfScopeLockTip");
+    document.querySelectorAll("#cfFormTypeSeg .cf-type-btn").forEach(b => {
+      const t = b.dataset.t;
+      b.classList.toggle("on", t === curType);
+      const lockedOut = (scope === "expense" && t === "收入") || (scope === "income" && t === "支出");
+      b.classList.toggle("is-locked", lockedOut);
+    });
+    if (tip) {
+      if (scope === "expense") {
+        tip.textContent = `🔒 ${curSubjObj.code} 僅限支出`;
+        tip.className = "cf-scope-lock-tip exp";
+        tip.style.display = "inline-flex";
+      } else if (scope === "income") {
+        tip.textContent = `🔒 ${curSubjObj.code} 僅限收入`;
+        tip.className = "cf-scope-lock-tip inc";
+        tip.style.display = "inline-flex";
+      } else {
+        tip.style.display = "none";
+      }
+    }
+    syncKeywordWarn();
+  }
+
+  function syncFormSubjects(pcode, preferSubj = "") {
+    if (!subjEl) return;
+    if (!pcode) {
+      subjEl.disabled = true;
+      subjEl.innerHTML = `<option value="">請先選擇營業項目</option>`;
+      syncModeVisuals();
+      return;
+    }
+    const allInProj = CF.subjects.filter(s => s.project_code === pcode);
+    const list = allInProj.filter(s => cfSubjectAllowsType(s, curType));
+    const hasHistOwn = isEdit && existing.project_code === pcode && existing.txn_type === curType
+      && !list.some(s => s.code === existing.subject_code);
+    if (!list.length && !hasHistOwn) {
+      subjEl.disabled = true;
+      subjEl.innerHTML = allInProj.length
+        ? `<option value="">此項目下無可用於「${esc(curType)}」的科目</option>`
+        : `<option value="">此項目尚無啟用科目（請先至收支設定新增）</option>`;
+      syncModeVisuals();
+      return;
+    }
+    subjEl.disabled = false;
+    let opts = "";
+    if (list.length > 1 || hasHistOwn) {
+      opts += `<option value="">請選擇會計科目…</option>`;
+    }
+    if (hasHistOwn) {
+      opts += `<option value="${esc(existing.subject_code)}">${esc(existing.subject_code)} ${esc(existing.subject_name)}（原歷史科目）</option>`;
+    }
+    opts += list.map(s => {
+      const tagTxt = s.txn_scope === "expense" ? " [僅支出]" : (s.txn_scope === "income" ? " [僅收入]" : "");
+      return `<option value="${esc(s.code)}">${esc(s.code)} ${esc(s.name)}${tagTxt}</option>`;
+    }).join("");
+    subjEl.innerHTML = opts;
+    if (preferSubj && [...subjEl.options].some(o => o.value === preferSubj)) {
+      subjEl.value = preferSubj;
+    } else if (list.length === 1 && !hasHistOwn) {
+      subjEl.value = list[0].code;
+    } else {
+      subjEl.value = "";
+    }
+    syncModeVisuals();
+  }
+
   document.querySelectorAll("#cfFormTypeSeg .cf-type-btn").forEach(btn => {
     btn.addEventListener("click", () => {
-      curType = btn.dataset.t || "支出";
-      document.querySelectorAll("#cfFormTypeSeg .cf-type-btn").forEach(b => b.classList.toggle("on", b.dataset.t === curType));
+      const nextType = btn.dataset.t || "支出";
+      if (nextType === curType) return;
+      const oldSubjCode = subjEl?.value || "";
+      const oldSubjObj = CF.subjects.find(s => s.code === oldSubjCode);
+      curType = nextType;
+      if (oldSubjObj && !cfSubjectAllowsType(oldSubjObj, curType)) {
+        toast(`已切換為「${curType}」，原科目「${oldSubjObj.label}」限定「${oldSubjObj.txn_scope_label}」已自動清除，請重選科目`);
+        syncFormSubjects(projEl?.value || "", "");
+      } else {
+        syncFormSubjects(projEl?.value || "", oldSubjCode);
+      }
     });
   });
 
@@ -1075,43 +1248,11 @@ async function openCfEntryForm(recordId = "") {
     if (!ymTouched && ymEl) ymEl.value = cfYmOfDate(dateEl.value);
   });
 
-  const projEl = document.getElementById("cfFProj");
-  const subjEl = document.getElementById("cfFSubj");
-  function syncFormSubjects(pcode, preferSubj = "") {
-    if (!subjEl) return;
-    if (!pcode) {
-      subjEl.disabled = true;
-      subjEl.innerHTML = `<option value="">請先選擇營業項目</option>`;
-      return;
-    }
-    const list = CF.subjects.filter(s => s.project_code === pcode);
-    const hasInactiveOwn = existing && existing.project_code === pcode && !list.some(s => s.code === existing.subject_code);
-    if (!list.length && !hasInactiveOwn) {
-      subjEl.disabled = true;
-      subjEl.innerHTML = `<option value="">此項目尚無啟用科目（請先至收支設定新增）</option>`;
-      return;
-    }
-    subjEl.disabled = false;
-    let opts = "";
-    if (list.length > 1 || hasInactiveOwn) {
-      opts += `<option value="">請選擇會計科目…</option>`;
-    }
-    if (hasInactiveOwn) {
-      opts += `<option value="${esc(existing.subject_code)}">${esc(existing.subject_code)} ${esc(existing.subject_name)}（已停用歷史科目）</option>`;
-    }
-    opts += list.map(s => `<option value="${esc(s.code)}">${esc(s.code)} ${esc(s.name)}</option>`).join("");
-    subjEl.innerHTML = opts;
-    if (preferSubj && [...subjEl.options].some(o => o.value === preferSubj)) {
-      subjEl.value = preferSubj;
-    } else if (list.length === 1 && !hasInactiveOwn) {
-      // 該營業項目僅有單一會計科目時自動選取，免多點一次
-      subjEl.value = list[0].code;
-    } else {
-      subjEl.value = "";
-    }
-  }
-  syncFormSubjects(initProjCode, initSubj);
   projEl?.addEventListener("change", () => syncFormSubjects(projEl.value, ""));
+  subjEl?.addEventListener("change", syncModeVisuals);
+  sumEl?.addEventListener("input", syncKeywordWarn);
+
+  syncFormSubjects(initProjCode, initSubj);
 
   const recalcFx = () => {
     const cur = document.getElementById("cfFOrigCur")?.value || "";
@@ -1399,17 +1540,27 @@ function renderCfMeta() {
       if (emS) emS.style.display = "block";
     } else {
       if (emS) emS.style.display = "none";
-      tbS.innerHTML = slice.map(s => `<tr>
-        <td class="mono">${s.sort_order}</td>
-        <td class="mono"><b>${esc(s.code)}</b></td>
-        <td>${esc(s.name)}</td>
-        <td><span class="tag p">${esc(s.project_code)} ${esc(s.project_name || "")}</span></td>
-        <td class="num">${s.usage_count || 0}</td>
-        <td style="white-space:nowrap">
-          <button type="button" class="btn sm" data-cf-subj-edit="${esc(s.record_id)}">編輯</button>
-          <button type="button" class="btn sm dng" data-cf-subj-del="${esc(s.record_id)}">停用</button>
-        </td>
-      </tr>`).join("");
+      tbS.innerHTML = slice.map(s => {
+        const sc = s.txn_scope || "both";
+        return `<tr>
+          <td class="mono">${s.sort_order}</td>
+          <td class="mono"><b>${esc(s.code)}</b></td>
+          <td>${esc(s.name)}</td>
+          <td><span class="tag p">${esc(s.project_code)} ${esc(s.project_name || "")}</span></td>
+          <td>
+            <select class="cf-scope-sel sc-${esc(sc)}" data-cf-subj-scope="${esc(s.record_id)}" title="快速切換此科目的收支防呆屬性">
+              <option value="expense"${sc === "expense" ? " selected" : ""}>僅限支出</option>
+              <option value="income"${sc === "income" ? " selected" : ""}>僅限收入</option>
+              <option value="both"${sc === "both" ? " selected" : ""}>收支皆可</option>
+            </select>
+          </td>
+          <td class="num">${s.usage_count || 0}</td>
+          <td style="white-space:nowrap">
+            <button type="button" class="btn sm" data-cf-subj-edit="${esc(s.record_id)}">編輯</button>
+            <button type="button" class="btn sm dng" data-cf-subj-del="${esc(s.record_id)}">停用</button>
+          </td>
+        </tr>`;
+      }).join("");
     }
   }
 
@@ -1550,6 +1701,14 @@ function openCfSubjectDrawer(recordId = "") {
         <input id="cfSubjDName" value="${esc(existing?.name || "")}" placeholder="例：蝦皮包材" maxlength="60">
       </div>
       <div>
+        <label>收支屬性（記帳防呆）</label>
+        <select id="cfSubjDScope">
+          <option value="expense"${(existing?.txn_scope || "both") === "expense" ? " selected" : ""}>僅限支出（記帳自動鎖定為支出）</option>
+          <option value="income"${(existing?.txn_scope || "both") === "income" ? " selected" : ""}>僅限收入（記帳自動鎖定為收入）</option>
+          <option value="both"${(existing?.txn_scope || "both") === "both" ? " selected" : ""}>收支皆可（自由切換支出／收入）</option>
+        </select>
+      </div>
+      <div>
         <label>排序（數字越小越前面）</label>
         <input type="number" id="cfSubjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
       </div>
@@ -1560,12 +1719,14 @@ function openCfSubjectDrawer(recordId = "") {
         record_id: existing.record_id,
         name: document.getElementById("cfSubjDName")?.value,
         project_code: document.getElementById("cfSubjDProj")?.value,
+        txn_scope: document.getElementById("cfSubjDScope")?.value,
         sort_order: document.getElementById("cfSubjDSort")?.value,
       }
       : {
         code: document.getElementById("cfSubjDCode")?.value,
         name: document.getElementById("cfSubjDName")?.value,
         project_code: document.getElementById("cfSubjDProj")?.value,
+        txn_scope: document.getElementById("cfSubjDScope")?.value,
         sort_order: document.getElementById("cfSubjDSort")?.value,
       };
     const res = await fetch(`${API_BASE}/api/cashflow/subjects/${isEdit ? "update" : "create"}`, {
@@ -1690,7 +1851,8 @@ document.getElementById("cfReset")?.addEventListener("click", () => {
 document.getElementById("cfListPrev")?.addEventListener("click", () => { if (CF.listPage > 0) { CF.listPage--; renderCfList(); } });
 document.getElementById("cfListNext")?.addEventListener("click", () => { CF.listPage++; renderCfList(); });
 document.getElementById("cfListSize")?.addEventListener("change", e => { CF.listSize = Number(e.target.value) || 20; CF.listPage = 0; renderCfList(); });
-document.getElementById("cfAdd")?.addEventListener("click", () => openCfEntryForm(""));
+document.getElementById("cfAddExp")?.addEventListener("click", () => openCfEntryForm("", "支出"));
+document.getElementById("cfAddInc")?.addEventListener("click", () => openCfEntryForm("", "收入"));
 document.getElementById("cfExport")?.addEventListener("click", exportCfCsv);
 
 document.getElementById("tbCfList")?.addEventListener("click", e => {
@@ -1819,13 +1981,14 @@ async function _submitQuickSubj() {
   const project_code = (document.getElementById("cfQuickSubjProj")?.value || "").trim();
   const code = (document.getElementById("cfQuickSubjCode")?.value || "").trim();
   const name = (document.getElementById("cfQuickSubjName")?.value || "").trim();
+  const txn_scope = (document.getElementById("cfQuickSubjScope")?.value || "both").trim();
   if (!project_code) { toast("請先選擇一級營業項目", true); return; }
   if (!code || !name) { toast("請填寫科目代碼與科目名稱", true); return; }
   try {
     const res = await fetch(`${API_BASE}/api/cashflow/subjects/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, name, project_code }),
+      body: JSON.stringify({ code, name, project_code, txn_scope }),
     });
     const d = await res.json();
     if (!d.ok) throw Error(d.error || "新增科目失敗");
@@ -1901,7 +2064,29 @@ document.getElementById("cfProjList")?.addEventListener("click", async e => {
   }
 });
 
-// 右欄：編輯／停用二級會計科目
+// 右欄：編輯／停用二級會計科目 ＋ 1 鍵切換收支屬性
+document.getElementById("tbCfSubjects")?.addEventListener("change", async e => {
+  const sel = e.target.closest("[data-cf-subj-scope]");
+  if (!sel) return;
+  const rid = sel.dataset.cfSubjScope;
+  const nextScope = sel.value;
+  try {
+    const res = await fetch(`${API_BASE}/api/cashflow/subjects/update`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ record_id: rid, txn_scope: nextScope }),
+    });
+    const d = await res.json();
+    if (!d.ok) throw Error(d.error || "更新收支屬性失敗");
+    sel.className = `cf-scope-sel sc-${nextScope}`;
+    toast(`✓ ${d.item.label} 已設為「${d.item.txn_scope_label}」`);
+    CF.loaded = false;
+    await loadCfMeta(true);
+  } catch (err) {
+    toast(err.message, true);
+    await loadCfMeta(true);
+  }
+});
 document.getElementById("tbCfSubjects")?.addEventListener("click", async e => {
   const ed = e.target.closest("[data-cf-subj-edit]");
   if (ed) { openCfSubjectDrawer(ed.dataset.cfSubjEdit); return; }
