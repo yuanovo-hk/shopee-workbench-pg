@@ -1605,14 +1605,14 @@ function openCfOptionDrawer(optType, recordId) {
   const existing = (CF.options?.[optType] || []).find(x => x.record_id === recordId);
   if (!existing) return;
   const html = `
-    <div class="form" style="display:grid;gap:12px">
-      <div>
+    <div class="form" style="display:grid;grid-template-columns:1fr;gap:14px">
+      <div style="display:grid;gap:6px">
         <label>${esc(meta.label)}名稱 *</label>
-        <input id="cfOptDName" value="${esc(existing.name)}" maxlength="40">
+        <input id="cfOptDName" value="${esc(existing.name)}" maxlength="40" style="width:100%">
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>排序（數字越小越前面）</label>
-        <input type="number" id="cfOptDSort" value="${existing.sort_order}" min="0" max="999999">
+        <input type="number" id="cfOptDSort" value="${existing.sort_order}" min="0" max="999999" style="width:100%">
       </div>
     </div>`;
   openDrawer(`編輯${meta.label}選項`, "異動後即時同步至收支明細選單（不改動歷史帳目原值）", html, async () => {
@@ -1687,30 +1687,30 @@ function openCfSubjectDrawer(recordId = "") {
   const defaultProj = existing ? existing.project_code : (CF.selectedProj || CF.projects[0]?.code || "");
   const defaultCode = existing ? existing.code : cfSuggestNextSubjectCode(defaultProj);
   const html = `
-    <div class="form" style="display:grid;gap:12px">
-      <div>
+    <div class="form" style="display:grid;grid-template-columns:1fr;gap:14px">
+      <div style="display:grid;gap:6px">
         <label>一級 · 歸屬營業項目 *</label>
-        <select id="cfSubjDProj">${CF.projects.map(p => `<option value="${esc(p.code)}"${p.code === defaultProj ? " selected" : ""}>${esc(p.code)} · ${esc(p.name)}</option>`).join("")}</select>
+        <select id="cfSubjDProj" style="width:100%">${CF.projects.map(p => `<option value="${esc(p.code)}"${p.code === defaultProj ? " selected" : ""}>${esc(p.code)} · ${esc(p.name)}</option>`).join("")}</select>
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>二級 · 科目代碼 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
-        <input id="cfSubjDCode" value="${esc(defaultCode)}" placeholder="例：E008" maxlength="20"${isEdit ? " disabled" : ""}>
+        <input id="cfSubjDCode" value="${esc(defaultCode)}" placeholder="例：E008" maxlength="20" style="width:100%"${isEdit ? " disabled" : ""}>
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>二級 · 科目名稱 *</label>
-        <input id="cfSubjDName" value="${esc(existing?.name || "")}" placeholder="例：蝦皮包材" maxlength="60">
+        <input id="cfSubjDName" value="${esc(existing?.name || "")}" placeholder="例：蝦皮包材" maxlength="60" style="width:100%">
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>收支屬性（記帳防呆）</label>
-        <select id="cfSubjDScope">
+        <select id="cfSubjDScope" style="width:100%">
           <option value="expense"${(existing?.txn_scope || "both") === "expense" ? " selected" : ""}>僅限支出（記帳自動鎖定為支出）</option>
           <option value="income"${(existing?.txn_scope || "both") === "income" ? " selected" : ""}>僅限收入（記帳自動鎖定為收入）</option>
           <option value="both"${(existing?.txn_scope || "both") === "both" ? " selected" : ""}>收支皆可（自由切換支出／收入）</option>
         </select>
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>排序（數字越小越前面）</label>
-        <input type="number" id="cfSubjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
+        <input type="number" id="cfSubjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999" style="width:100%">
       </div>
     </div>`;
   openDrawer(isEdit ? `編輯會計科目 · ${existing.code}` : "新增會計科目", "異動後即時同步至收支明細分級選單", html, async () => {
@@ -1756,18 +1756,18 @@ function openCfProjectDrawer(recordId = "") {
   const existing = recordId ? CF.projects.find(x => x.record_id === recordId) : null;
   const isEdit = !!existing;
   const html = `
-    <div class="form" style="display:grid;gap:12px">
-      <div>
+    <div class="form" style="display:grid;grid-template-columns:1fr;gap:14px">
+      <div style="display:grid;gap:6px">
         <label>一級 · 項目代號 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
-        <input id="cfProjDCode" value="${esc(existing?.code || "")}" placeholder="例：Q" maxlength="10"${isEdit ? " disabled" : ""}>
+        <input id="cfProjDCode" value="${esc(existing?.code || "")}" placeholder="例：Q" maxlength="10" style="width:100%"${isEdit ? " disabled" : ""}>
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>一級 · 營業項目名稱 *</label>
-        <input id="cfProjDName" value="${esc(existing?.name || "")}" placeholder="例：新業務線" maxlength="40">
+        <input id="cfProjDName" value="${esc(existing?.name || "")}" placeholder="例：新業務線" maxlength="40" style="width:100%">
       </div>
-      <div>
+      <div style="display:grid;gap:6px">
         <label>排序（數字越小越前面）</label>
-        <input type="number" id="cfProjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
+        <input type="number" id="cfProjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999" style="width:100%">
       </div>
     </div>`;
   openDrawer(isEdit ? `編輯營業項目 · ${existing.code}` : "新增營業項目", "新增後可直接在右側為該項目建立二級會計科目", html, async () => {
