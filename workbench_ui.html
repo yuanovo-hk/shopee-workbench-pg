@@ -1089,9 +1089,11 @@
       </div>
       <div class="tw"><table class="tight cf-list-tbl">
         <thead><tr>
-          <th style="width:112px">日期 / 帳期</th><th style="min-width:170px">項目 / 會計科目</th>
+          <th class="cf-sort-th on" data-cf-sort="date" style="width:112px" title="點擊切換日期升冪／降冪排序">日期 / 帳期 <span class="cf-sort-ic" id="cfSortIcDate">▼</span></th>
+          <th style="min-width:170px">項目 / 會計科目</th>
           <th class="cf-col-sum">摘要</th><th>憑證</th><th>收/支</th>
-          <th class="num">金額 (TWD)</th><th>金流</th>
+          <th class="num cf-sort-th" data-cf-sort="amount" title="點擊切換金額由大到小／由小到大排序">金額 (TWD) <span class="cf-sort-ic" id="cfSortIcAmount">⇅</span></th>
+          <th>金流</th>
           <th>廠商</th><th>支付人</th><th class="cf-col-note">備註</th><th class="cf-col-act">操作</th>
         </tr></thead>
         <tbody id="tbCfList"></tbody>

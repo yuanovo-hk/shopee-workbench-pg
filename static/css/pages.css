@@ -911,3 +911,10 @@ table.tight td{padding:7px 8px;font-size:13.5px}
 #v-cashflow .cf-col-act{position:sticky;right:0;background:#fff;box-shadow:-6px 0 10px -8px rgba(15,23,42,.18);white-space:nowrap;z-index:2}
 #v-cashflow thead .cf-col-act{background:#F8F9FC;z-index:3}
 #v-cashflow tbody tr:hover .cf-col-act{background:#F7F6FC}
+
+/* 收支明細表頭排序與重複入帳提醒 */
+#v-cashflow .cf-sort-th{cursor:pointer;user-select:none;transition:color .12s,background .12s}
+#v-cashflow .cf-sort-th:hover{color:var(--brand-deep);background:#F2F0FD}
+#v-cashflow .cf-sort-th.on{color:var(--brand-deep)}
+#v-cashflow .cf-sort-ic{display:inline-block;margin-left:3px;font-size:10.5px;opacity:.65}
+#v-cashflow .cf-sort-th.on .cf-sort-ic{opacity:1;color:var(--brand)}

@@ -22,6 +22,8 @@ const CF = {
   options: { payer: [], channel: [], voucher: [] },
   loaded: false,
   metaLoaded: false,
+  sortBy: "date",      // "date" | "amount"
+  sortDir: "desc",     // "desc" | "asc"
   listPage: 0,
   listSize: 20,
   metaSubjPage: 0,
@@ -268,7 +270,33 @@ function cfListBase() {
 
 function cfListFiltered() {
   const base = cfListBase();
-  return CF.txnType ? base.filter(it => it.txn_type === CF.txnType) : base;
+  const rows = CF.txnType ? base.filter(it => it.txn_type === CF.txnType) : base.slice();
+  const dir = CF.sortDir === "asc" ? 1 : -1;
+  if (CF.sortBy === "amount") {
+    rows.sort((a, b) => {
+      const diff = (Number(a.amount || 0) - Number(b.amount || 0)) * dir;
+      if (Math.abs(diff) > 0.0001) return diff;
+      const dt = String(b.date || "").localeCompare(String(a.date || ""));
+      return dt !== 0 ? dt : (Number(b.seq || 0) - Number(a.seq || 0));
+    });
+  } else {
+    rows.sort((a, b) => {
+      const dt = String(a.date || "").localeCompare(String(b.date || "")) * dir;
+      if (dt !== 0) return dt;
+      return (Number(a.seq || 0) - Number(b.seq || 0)) * dir;
+    });
+  }
+  return rows;
+}
+
+function syncCfSortHeaders() {
+  document.querySelectorAll("#v-cashflow .cf-sort-th[data-cf-sort]").forEach(th => {
+    const col = th.dataset.cfSort;
+    const isOn = CF.sortBy === col;
+    th.classList.toggle("on", isOn);
+    const ic = th.querySelector(".cf-sort-ic");
+    if (ic) ic.textContent = isOn ? (CF.sortDir === "asc" ? "▲" : "▼") : "⇅";
+  });
 }
 
 function cfSumSourceItems() {
@@ -352,6 +380,7 @@ function renderCfList() {
   });
 
   const rows = cfListFiltered();
+  syncCfSortHeaders();
   const found = document.getElementById("cfListFound");
   if (found) found.textContent = `符合 ${rows.length} 筆（共 ${CF.items.length} 筆）`;
 
@@ -778,6 +807,18 @@ function cfDetectKeywordMismatch(summary, txnType) {
   return null;
 }
 
+function cfFindDuplicateEntries({ date, subject_code, txn_type, amount, excludeId = "" }) {
+  const amtNum = Number(amount);
+  if (!date || !subject_code || !txn_type || !Number.isFinite(amtNum) || amtNum <= 0) return [];
+  return CF.items.filter(it => {
+    if (excludeId && it.record_id === excludeId) return false;
+    if (it.date !== date) return false;
+    if (it.subject_code !== subject_code) return false;
+    if (it.txn_type !== txn_type) return false;
+    return Math.abs(Number(it.amount || 0) - amtNum) < 0.005;
+  });
+}
+
 function _fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
@@ -874,6 +915,7 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
         </div>
         <div style="grid-column:1 / -1">
           <div class="cf-kw-warn" id="cfKwWarn"></div>
+          <div class="cf-kw-warn" id="cfDupWarn" style="margin-top:6px"></div>
         </div>
         <div>
           <label id="cfFAmtLbl">${initType === "收入" ? "＋ 收入金額 (TWD) *" : "－ 支出金額 (TWD) *"}</label>
@@ -1068,6 +1110,32 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
         if (!ok) return false;
       }
 
+      // 疑似重複入帳防呆（同日期＋同科目＋同收支＋同金額）
+      let calcAmt = parseFloat(payload.amount);
+      if ((!Number.isFinite(calcAmt) || calcAmt <= 0) && payload.orig_cur && payload.orig_amt && payload.fx_rate) {
+        calcAmt = parseFloat(payload.orig_amt) * parseFloat(payload.fx_rate);
+      }
+      const dups = cfFindDuplicateEntries({
+        date: payload.date,
+        subject_code: payload.subject_code,
+        txn_type: curType,
+        amount: calcAmt,
+        excludeId: isEdit ? existing.record_id : "",
+      });
+      if (dups.length) {
+        const previewLines = dups.slice(0, 3).map(d =>
+          `• ${d.subject_label}｜${d.summary || "（無摘要）"}｜${d.channel}${d.payer ? ` · ${d.payer}` : ""}`
+        ).join("\n");
+        const moreTxt = dups.length > 3 ? `\n…另有 ${dups.length - 3} 筆相同紀錄` : "";
+        const okDup = await uiConfirm({
+          title: "疑似重複入帳提醒",
+          msg: `${payload.date} 已有 ${dups.length} 筆同科目、同金額（${cfFmt(calcAmt, false)} TWD）的「${curType}」紀錄：\n\n${previewLines}${moreTxt}\n\n確定非重複記帳，仍要儲存嗎？`,
+          okText: "確認非重複並儲存",
+          icon: "⚠",
+        });
+        if (!okDup) return false;
+      }
+
       const url = isEdit ? `${API_BASE}/api/cashflow/update` : `${API_BASE}/api/cashflow/create`;
       const body = isEdit ? { record_id: existing.record_id, record: payload } : { record: payload };
       const res = await fetch(url, {
@@ -1109,6 +1177,29 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
   const subjEl = document.getElementById("cfFSubj");
   const sumEl = document.getElementById("cfFSummary");
   const kwWarnEl = document.getElementById("cfKwWarn");
+  const dupWarnEl = document.getElementById("cfDupWarn");
+
+  function syncDupWarn() {
+    if (!dupWarnEl) return;
+    const dt = (document.getElementById("cfFDate")?.value || "").trim();
+    const sc = (subjEl?.value || "").trim();
+    const amt = parseFloat(document.getElementById("cfFAmt")?.value || "");
+    const dups = cfFindDuplicateEntries({
+      date: dt,
+      subject_code: sc,
+      txn_type: curType,
+      amount: amt,
+      excludeId: isEdit ? existing.record_id : "",
+    });
+    if (dups.length) {
+      const sample = dups[0].summary ? `（例：${dups[0].summary.slice(0, 24)}）` : "";
+      dupWarnEl.innerHTML = `⚠️ <b>疑似重複提醒</b>：${esc(dt)} 已有 <b>${dups.length}</b> 筆同科目、同金額 <b>${cfFmt(amt, false)}</b> 的${esc(curType)}紀錄${esc(sample)}，請確認是否重複入帳。`;
+      dupWarnEl.classList.add("on");
+    } else {
+      dupWarnEl.innerHTML = "";
+      dupWarnEl.classList.remove("on");
+    }
+  }
 
   function syncKeywordWarn() {
     if (!kwWarnEl) return;
@@ -1120,6 +1211,7 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
       kwWarnEl.innerHTML = "";
       kwWarnEl.classList.remove("on");
     }
+    syncDupWarn();
   }
 
   function syncModeVisuals() {
@@ -1233,11 +1325,13 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
   ymEl?.addEventListener("input", () => { ymTouched = true; });
   dateEl?.addEventListener("change", () => {
     if (!ymTouched && ymEl) ymEl.value = cfYmOfDate(dateEl.value);
+    syncDupWarn();
   });
 
   projEl?.addEventListener("change", () => syncFormSubjects(projEl.value, ""));
   subjEl?.addEventListener("change", syncModeVisuals);
   sumEl?.addEventListener("input", syncKeywordWarn);
+  document.getElementById("cfFAmt")?.addEventListener("input", syncDupWarn);
 
   syncFormSubjects(initProjCode, initSubj);
 
@@ -1248,6 +1342,7 @@ async function openCfEntryForm(recordId = "", defaultType = "支出") {
     const amtEl = document.getElementById("cfFAmt");
     if (cur && oa > 0 && fx > 0 && amtEl) {
       amtEl.value = (oa * fx).toFixed(2);
+      syncDupWarn();
     }
   };
   document.getElementById("cfFOrigCur")?.addEventListener("change", recalcFx);
@@ -1838,6 +1933,19 @@ document.getElementById("cfReset")?.addEventListener("click", () => {
 document.getElementById("cfListPrev")?.addEventListener("click", () => { if (CF.listPage > 0) { CF.listPage--; renderCfList(); } });
 document.getElementById("cfListNext")?.addEventListener("click", () => { CF.listPage++; renderCfList(); });
 document.getElementById("cfListSize")?.addEventListener("change", e => { CF.listSize = Number(e.target.value) || 20; CF.listPage = 0; renderCfList(); });
+document.querySelectorAll("#v-cashflow .cf-sort-th[data-cf-sort]").forEach(th => {
+  th.addEventListener("click", () => {
+    const col = th.dataset.cfSort || "date";
+    if (CF.sortBy === col) {
+      CF.sortDir = CF.sortDir === "desc" ? "asc" : "desc";
+    } else {
+      CF.sortBy = col;
+      CF.sortDir = "desc";
+    }
+    CF.listPage = 0;
+    renderCfList();
+  });
+});
 document.getElementById("cfAddExp")?.addEventListener("click", () => openCfEntryForm("", "支出"));
 document.getElementById("cfAddInc")?.addEventListener("click", () => openCfEntryForm("", "收入"));
 document.getElementById("cfExport")?.addEventListener("click", exportCfCsv);
