@@ -4,7 +4,7 @@
 const CF = {
   view: "list",        // "list" | "summary"
   txnType: "",         // "" | "支出" | "收入"
-  metaTab: "subjects", // "subjects" | "projects"
+  selectedProj: "",    // "" = 全部營業項目，否則為單一項目代號（如 "E"）
   items: [],
   projects: [],
   allProjects: [],
@@ -145,23 +145,56 @@ function _fillCfSelect(id, allLabel, list, mapFn) {
   if (cur && [...el.options].some(o => o.value === cur)) el.value = cur;
 }
 
+function _allCfSubjectsForFilter() {
+  const subjMap = new Map();
+  CF.allSubjects.forEach(s => subjMap.set(s.code, {
+    code: s.code,
+    label: s.label || `${s.code}${s.name}`,
+    project_code: s.project_code || "",
+  }));
+  CF.items.forEach(it => {
+    if (it.subject_code && !subjMap.has(it.subject_code)) {
+      subjMap.set(it.subject_code, {
+        code: it.subject_code,
+        label: it.subject_label || it.subject_code,
+        project_code: it.project_code || "",
+      });
+    }
+  });
+  return [...subjMap.values()];
+}
+
+function fillCfSubjFilter(projCode = "", keepSubj = null) {
+  const el = document.getElementById("cfSubj");
+  if (!el) return;
+  const targetCur = keepSubj !== null ? keepSubj : el.value;
+  const allSubjs = _allCfSubjectsForFilter();
+  const filtered = projCode ? allSubjs.filter(s => s.project_code === projCode) : allSubjs;
+  const allLbl = projCode ? `此項目全部科目（${filtered.length}）` : "全部科目";
+  el.innerHTML = `<option value="">${esc(allLbl)}</option>` +
+    filtered.map(s => `<option value="${esc(s.code)}">${esc(s.label)}</option>`).join("");
+  if (targetCur && filtered.some(s => s.code === targetCur)) {
+    el.value = targetCur;
+  } else {
+    el.value = "";
+  }
+}
+
 function fillCfFilters() {
   const ymFmt = ym => (ym && ym.length === 6 ? `${ym.slice(0, 4)}-${ym.slice(4)}` : ym);
   _fillCfSelect("cfYm", "全部年月", CF.yms, y => ({ v: y, t: ymFmt(y) }));
   _fillCfSelect("cfSumYm", "全部年月", CF.yms, y => ({ v: y, t: ymFmt(y) }));
 
-  // 項目與科目下拉：包含啟用與歷史有帳目的項目
+  // 一級：營業項目下拉（包含啟用與歷史有帳目的項目）
   const projMap = new Map();
   CF.allProjects.forEach(p => projMap.set(p.code, p.label || `${p.code}${p.name}`));
   CF.items.forEach(it => { if (it.project_code && !projMap.has(it.project_code)) projMap.set(it.project_code, it.project_label || it.project_code); });
   const projList = [...projMap.entries()].map(([v, t]) => ({ v, t }));
-  _fillCfSelect("cfProj", "全部項目", projList, x => x);
+  _fillCfSelect("cfProj", "全部營業項目", projList, x => x);
 
-  const subjMap = new Map();
-  CF.allSubjects.forEach(s => subjMap.set(s.code, s.label || `${s.code}${s.name}`));
-  CF.items.forEach(it => { if (it.subject_code && !subjMap.has(it.subject_code)) subjMap.set(it.subject_code, it.subject_label || it.subject_code); });
-  const subjList = [...subjMap.entries()].map(([v, t]) => ({ v, t }));
-  _fillCfSelect("cfSubj", "全部科目", subjList, x => x);
+  // 二級：會計科目下拉（依目前所選營業項目聯動）
+  const curProj = document.getElementById("cfProj")?.value || "";
+  fillCfSubjFilter(curProj);
 
   _fillCfSelect("cfChan", "全部金流", CF.channels, c => ({ v: c, t: c }));
   _fillCfSelect("cfVouch", "全部憑證", CF.vouchers, v => ({ v: v, t: v }));
@@ -524,10 +557,15 @@ function cfDrillToList({ ym = "", proj = "", subj = "", chan = "" }) {
   CF.view = "list";
   CF.txnType = "";
   CF.listPage = 0;
+  let finalProj = proj;
+  if (!finalProj && subj) {
+    const foundSubj = _allCfSubjectsForFilter().find(s => s.code === subj);
+    if (foundSubj) finalProj = foundSubj.project_code || "";
+  }
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
   setVal("cfYm", ym);
-  setVal("cfProj", proj);
-  setVal("cfSubj", subj);
+  setVal("cfProj", finalProj);
+  fillCfSubjFilter(finalProj, subj);
   setVal("cfChan", chan);
   setVal("cfVouch", "");
   setVal("cfHasAtt", "");
@@ -561,29 +599,20 @@ async function openCfEntryForm(recordId = "") {
   const initDate = existing ? existing.date : cfToday();
   const initYm = existing ? existing.ym : (document.getElementById("cfYm")?.value || cfYmOfDate(initDate));
   const initType = existing ? existing.txn_type : "支出";
+  const initProjCode = existing ? (existing.project_code || "") : (document.getElementById("cfProj")?.value || "");
   const initSubj = existing ? existing.subject_code : "";
-  const initProj = existing ? (existing.project_label || existing.project_code) : "—";
   const initVoucher = existing ? existing.voucher : "無";
   const initChan = existing ? existing.channel : "零用金";
   const hasFx = !!(existing && existing.orig_cur);
 
-  // 構建科目選項（依營業項目分組；若編輯的是已停用歷史科目也保留在選單內）
-  const grouped = new Map();
-  CF.projects.forEach(p => grouped.set(p.code, { label: p.label || `${p.code}${p.name}`, items: [] }));
-  CF.subjects.forEach(s => {
-    if (!grouped.has(s.project_code)) grouped.set(s.project_code, { label: s.project_label || s.project_code, items: [] });
-    grouped.get(s.project_code).items.push(s);
-  });
-  let subjOptsHtml = `<option value="">請選擇會計科目…</option>`;
-  if (existing && !CF.subjects.some(s => s.code === existing.subject_code)) {
-    subjOptsHtml += `<option value="${esc(existing.subject_code)}" selected>${esc(existing.subject_code)}${esc(existing.subject_name)}（已停用歷史科目）</option>`;
+  // 一級：營業項目選項（若編輯的是已停用歷史項目亦保留）
+  let projOptsHtml = `<option value="">請先選擇營業項目…</option>`;
+  if (existing && initProjCode && !CF.projects.some(p => p.code === initProjCode)) {
+    projOptsHtml += `<option value="${esc(initProjCode)}" selected>${esc(existing.project_label || initProjCode)}（已停用歷史項目）</option>`;
   }
-  grouped.forEach(g => {
-    if (!g.items.length) return;
-    subjOptsHtml += `<optgroup label="${esc(g.label)}">` + g.items.map(s =>
-      `<option value="${esc(s.code)}"${s.code === initSubj ? " selected" : ""}>${esc(s.code)} ${esc(s.name)}</option>`
-    ).join("") + `</optgroup>`;
-  });
+  projOptsHtml += CF.projects.map(p =>
+    `<option value="${esc(p.code)}"${p.code === initProjCode ? " selected" : ""}>${esc(p.code)} · ${esc(p.name)}</option>`
+  ).join("");
 
   const vendorDatalist = `<datalist id="cfVendorDl">${CF.vendors.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
   const payerDatalist = `<datalist id="cfPayerDl">${CF.payers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
@@ -607,9 +636,13 @@ async function openCfEntryForm(recordId = "") {
           <label>歸屬年月 (YYYYMM) *</label>
           <input id="cfFYm" value="${esc(initYm)}" placeholder="例：202611" maxlength="6">
         </div>
-        <div style="grid-column:1 / -1">
-          <label>會計科目 * <span id="cfFProjBadge" class="tag p" style="margin-left:6px">${esc(initProj)}</span></label>
-          <select id="cfFSubj">${subjOptsHtml}</select>
+        <div>
+          <label>一級 · 營業項目 *</label>
+          <select id="cfFProj">${projOptsHtml}</select>
+        </div>
+        <div>
+          <label>二級 · 會計科目 *</label>
+          <select id="cfFSubj"><option value="">請先選擇營業項目</option></select>
         </div>
         <div style="grid-column:1 / -1">
           <label>摘要</label>
@@ -782,7 +815,8 @@ async function openCfEntryForm(recordId = "") {
         fx_rate: (document.getElementById("cfFFxRate")?.value || "").trim(),
       };
       if (!payload.date) { toast("請選擇日期", true); return false; }
-      if (!payload.subject_code) { toast("請選擇會計科目", true); return false; }
+      if (!(document.getElementById("cfFProj")?.value || "").trim()) { toast("請先選擇一級營業項目", true); return false; }
+      if (!payload.subject_code) { toast("請選擇二級會計科目", true); return false; }
       if (!payload.amount && !(payload.orig_cur && payload.orig_amt && payload.fx_rate)) {
         toast("請輸入金額", true); return false;
       }
@@ -839,12 +873,43 @@ async function openCfEntryForm(recordId = "") {
     if (!ymTouched && ymEl) ymEl.value = cfYmOfDate(dateEl.value);
   });
 
+  const projEl = document.getElementById("cfFProj");
   const subjEl = document.getElementById("cfFSubj");
-  const projBadge = document.getElementById("cfFProjBadge");
-  subjEl?.addEventListener("change", () => {
-    const s = CF.allSubjects.find(x => x.code === subjEl.value);
-    if (projBadge) projBadge.textContent = s ? (s.project_label || s.project_code) : "—";
-  });
+  function syncFormSubjects(pcode, preferSubj = "") {
+    if (!subjEl) return;
+    if (!pcode) {
+      subjEl.disabled = true;
+      subjEl.innerHTML = `<option value="">請先選擇營業項目</option>`;
+      return;
+    }
+    const list = CF.subjects.filter(s => s.project_code === pcode);
+    const hasInactiveOwn = existing && existing.project_code === pcode && !list.some(s => s.code === existing.subject_code);
+    if (!list.length && !hasInactiveOwn) {
+      subjEl.disabled = true;
+      subjEl.innerHTML = `<option value="">此項目尚無啟用科目（請先至科目管理新增）</option>`;
+      return;
+    }
+    subjEl.disabled = false;
+    let opts = "";
+    if (list.length > 1 || hasInactiveOwn) {
+      opts += `<option value="">請選擇會計科目…</option>`;
+    }
+    if (hasInactiveOwn) {
+      opts += `<option value="${esc(existing.subject_code)}">${esc(existing.subject_code)} ${esc(existing.subject_name)}（已停用歷史科目）</option>`;
+    }
+    opts += list.map(s => `<option value="${esc(s.code)}">${esc(s.code)} ${esc(s.name)}</option>`).join("");
+    subjEl.innerHTML = opts;
+    if (preferSubj && [...subjEl.options].some(o => o.value === preferSubj)) {
+      subjEl.value = preferSubj;
+    } else if (list.length === 1 && !hasInactiveOwn) {
+      // 該營業項目僅有單一會計科目時自動選取，免多點一次
+      subjEl.value = list[0].code;
+    } else {
+      subjEl.value = "";
+    }
+  }
+  syncFormSubjects(initProjCode, initSubj);
+  projEl?.addEventListener("change", () => syncFormSubjects(projEl.value, ""));
 
   const recalcFx = () => {
     const cur = document.getElementById("cfFOrigCur")?.value || "";
@@ -998,25 +1063,43 @@ function exportCfCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-/* ==================== 科目管理（營業項目 & 會計科目） ==================== */
+/* ==================== 科目管理（單頁分級聯動：左一級營業項目 × 右二級會計科目） ==================== */
+function cfSuggestNextSubjectCode(projCode) {
+  const p = String(projCode || "").trim().toUpperCase();
+  if (!p) return "";
+  const re = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)$`, "i");
+  let maxN = 0;
+  CF.subjects.forEach(s => {
+    if (s.project_code !== p) return;
+    const m = re.exec(s.code || "");
+    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
+  });
+  return `${p}${String(maxN + 1).padStart(3, "0")}`;
+}
+
+function _syncQuickSubjCode(projCode, force = false) {
+  const codeEl = document.getElementById("cfQuickSubjCode");
+  if (!codeEl) return;
+  if (force || !codeEl.value.trim() || codeEl.dataset.autoSuggested === "1") {
+    const sug = cfSuggestNextSubjectCode(projCode);
+    codeEl.value = sug;
+    codeEl.dataset.autoSuggested = sug ? "1" : "0";
+  }
+}
+
 function renderCfMeta() {
-  const isSubj = CF.metaTab === "subjects";
-  document.getElementById("cfMetaTabSubj")?.classList.toggle("on", isSubj);
-  document.getElementById("cfMetaTabProj")?.classList.toggle("on", !isSubj);
-  const sp = document.getElementById("cfMetaSubjPane");
-  const pp = document.getElementById("cfMetaProjPane");
-  if (sp) sp.style.display = isSubj ? "" : "none";
-  if (pp) pp.style.display = isSubj ? "none" : "";
-  const addBtn = document.getElementById("cfMetaAddBtn");
-  if (addBtn) addBtn.textContent = isSubj ? "＋ 新增會計科目" : "＋ 新增營業項目";
+  // 若目前選取的項目已不存在（被停用），自動切回「全部項目」
+  if (CF.selectedProj && !CF.projects.some(p => p.code === CF.selectedProj)) {
+    CF.selectedProj = "";
+  }
 
   const usedSubjN = CF.subjects.filter(s => (s.usage_count || 0) > 0).length;
   const totUsage = CF.subjects.reduce((acc, s) => acc + Number(s.usage_count || 0), 0);
   const kpis = document.getElementById("cfMetaKpis");
   if (kpis) {
     kpis.innerHTML =
-      kpiCard({ ttl: "啟用營業項目", c: "#6C5CE7", s: "#F1EEFF", ic: KIC.tag, vc: "var(--brand-deep)", val: `${CF.projects.length} 個`, pc: "p", pill: "A～Y 主檔", side: "用於彙總與分類歸屬" })
-      + kpiCard({ ttl: "啟用會計科目", c: "#0891B2", s: "#E6F6FA", ic: KIC.doc, vc: "var(--ink)", val: `${CF.subjects.length} 個`, pc: "b", pill: "即時同步表單", side: "選科目自動帶出項目代號" })
+      kpiCard({ ttl: "一級 · 營業項目", c: "#6C5CE7", s: "#F1EEFF", ic: KIC.tag, vc: "var(--brand-deep)", val: `${CF.projects.length} 個`, pc: "p", pill: "A～Y 主檔", side: "點左側項目篩選右側二級科目" })
+      + kpiCard({ ttl: "二級 · 會計科目", c: "#0891B2", s: "#E6F6FA", ic: KIC.doc, vc: "var(--ink)", val: `${CF.subjects.length} 個`, pc: "b", pill: "分級聯動", side: "新增收支先選項目再選科目" })
       + kpiCard({ ttl: "已引用科目", c: "#0E8A5F", s: "#E7F7EF", ic: KIC.chk, vc: "var(--green-ink)", val: `${usedSubjN} 個`, pc: "g", pill: "軟刪除保護", side: "停用不影響歷史帳目" })
       + kpiCard({ ttl: "累計引用筆數", c: "#F79009", s: "#FFF6E5", ic: KIC.coin, vc: "var(--ink)", val: `${totUsage} 筆`, pc: "w", pill: "收支帳本", side: "啟用中科目合計筆數" });
   }
@@ -1024,19 +1107,73 @@ function renderCfMeta() {
   const cnt = document.getElementById("cfMetaCount");
   if (cnt) cnt.textContent = `${CF.projects.length} 項目 · ${CF.subjects.length} 科目`;
 
-  _fillCfSelect("cfQuickSubjProj", "選擇歸屬項目", CF.projects, p => ({ v: p.code, t: p.label }));
-  _fillCfSelect("cfMetaSubjProjFilter", "全部營業項目", CF.projects, p => ({ v: p.code, t: p.label }));
+  // 1. 左欄：一級營業項目清單
+  const pq = (document.getElementById("cfMetaProjQ")?.value || "").trim().toLowerCase();
+  const pRows = CF.projects.filter(p => !pq || `${p.code} ${p.name}`.toLowerCase().includes(pq));
+  const listEl = document.getElementById("cfProjList");
+  if (listEl) {
+    const allRowHtml = `
+      <div class="cf-proj-item${CF.selectedProj === "" ? " on" : ""}" data-cf-select-proj="">
+        <div class="cf-proj-main">
+          <span class="tag n">全部</span>
+          <div style="min-width:0">
+            <div class="cf-proj-name">全部營業項目</div>
+            <div class="cf-proj-sub">${CF.projects.length} 個項目 · 共 ${CF.subjects.length} 個科目</div>
+          </div>
+        </div>
+      </div>`;
+    const itemsHtml = pRows.map(p => `
+      <div class="cf-proj-item${CF.selectedProj === p.code ? " on" : ""}" data-cf-select-proj="${esc(p.code)}">
+        <div class="cf-proj-main">
+          <span class="tag p"><b>${esc(p.code)}</b></span>
+          <div style="min-width:0">
+            <div class="cf-proj-name" title="${esc(p.name)}">${esc(p.name)}</div>
+            <div class="cf-proj-sub">${p.subject_count || 0} 科目 · ${p.usage_count || 0} 筆帳</div>
+          </div>
+        </div>
+        <div class="cf-proj-acts">
+          <button type="button" class="cf-icon-btn" data-cf-proj-edit="${esc(p.record_id)}" title="編輯項目">改</button>
+          <button type="button" class="cf-icon-btn dng" data-cf-proj-del="${esc(p.record_id)}" title="停用項目">停</button>
+        </div>
+      </div>`).join("");
+    listEl.innerHTML = allRowHtml + (itemsHtml || `<div class="empty" style="padding:20px 12px">沒有符合條件的營業項目</div>`);
+  }
 
-  // 渲染會計科目表
-  const pf = document.getElementById("cfMetaSubjProjFilter")?.value || "";
+  // 2. 右欄：所選營業項目之二級會計科目
+  const selProjObj = CF.selectedProj ? CF.projects.find(p => p.code === CF.selectedProj) : null;
+  const rTitle = document.getElementById("cfMetaRightTitle");
+  const rSub = document.getElementById("cfMetaRightSub");
+  if (rTitle) {
+    rTitle.textContent = selProjObj
+      ? `二級 · 會計科目（${selProjObj.code} ${selProjObj.name}）`
+      : "二級 · 全部會計科目";
+  }
+  if (rSub) {
+    rSub.textContent = selProjObj
+      ? `目前僅顯示「${selProjObj.code} ${selProjObj.name}」底下的會計科目，上方快速新增已自動帶入歸屬項目與建議代碼`
+      : "顯示所有營業項目底下的會計科目；點擊左側任一項目可聚焦管理";
+  }
+
+  // 快速新增科目下拉同步左側選取
+  _fillCfSelect("cfQuickSubjProj", "選擇一級營業項目", CF.projects, p => ({ v: p.code, t: `${p.code} · ${p.name}` }));
+  const qProjEl = document.getElementById("cfQuickSubjProj");
+  if (qProjEl) {
+    qProjEl.value = CF.selectedProj || "";
+    _syncQuickSubjCode(CF.selectedProj || "", false);
+  }
+
   const sq = (document.getElementById("cfMetaSubjQ")?.value || "").trim().toLowerCase();
   const sRows = CF.subjects.filter(s => {
-    if (pf && s.project_code !== pf) return false;
+    if (CF.selectedProj && s.project_code !== CF.selectedProj) return false;
     if (sq && !`${s.code} ${s.name} ${s.project_code} ${s.project_name}`.toLowerCase().includes(sq)) return false;
     return true;
   });
+  const totalInScope = CF.selectedProj
+    ? CF.subjects.filter(s => s.project_code === CF.selectedProj).length
+    : CF.subjects.length;
   const sFound = document.getElementById("cfMetaSubjFound");
-  if (sFound) sFound.textContent = `顯示 ${sRows.length} / ${CF.subjects.length} 個會計科目`;
+  if (sFound) sFound.textContent = `顯示 ${sRows.length} / ${totalInScope} 個會計科目`;
+
   const tbS = document.getElementById("tbCfSubjects");
   const emS = document.getElementById("emCfSubjects");
   if (tbS) {
@@ -1055,34 +1192,6 @@ function renderCfMeta() {
         <td style="white-space:nowrap">
           <button type="button" class="btn sm" data-cf-subj-edit="${esc(s.record_id)}">編輯</button>
           <button type="button" class="btn sm dng" data-cf-subj-del="${esc(s.record_id)}">停用</button>
-        </td>
-      </tr>`).join("");
-    }
-  }
-
-  // 渲染營業項目表
-  const pq = (document.getElementById("cfMetaProjQ")?.value || "").trim().toLowerCase();
-  const pRows = CF.projects.filter(p => !pq || `${p.code} ${p.name}`.toLowerCase().includes(pq));
-  const pFound = document.getElementById("cfMetaProjFound");
-  if (pFound) pFound.textContent = `顯示 ${pRows.length} / ${CF.projects.length} 個營業項目`;
-  const tbP = document.getElementById("tbCfProjects");
-  const emP = document.getElementById("emCfProjects");
-  if (tbP) {
-    if (!pRows.length) {
-      tbP.innerHTML = "";
-      if (emP) emP.style.display = "block";
-    } else {
-      if (emP) emP.style.display = "none";
-      tbP.innerHTML = pRows.map(p => `<tr>
-        <td class="mono">${p.sort_order}</td>
-        <td><span class="tag p"><b>${esc(p.code)}</b></span></td>
-        <td><b>${esc(p.name)}</b></td>
-        <td class="num">${p.subject_count || 0} 個</td>
-        <td class="num">${p.usage_count || 0} 筆</td>
-        <td class="mono" style="font-size:12px;color:var(--ink3)">${esc((p.updated_at || "").slice(0, 16).replace("T", " "))}</td>
-        <td style="white-space:nowrap">
-          <button type="button" class="btn sm" data-cf-proj-edit="${esc(p.record_id)}">編輯</button>
-          <button type="button" class="btn sm dng" data-cf-proj-del="${esc(p.record_id)}">停用</button>
         </td>
       </tr>`).join("");
     }
@@ -1110,18 +1219,20 @@ async function loadCfMeta(force = false) {
 function openCfSubjectDrawer(recordId = "") {
   const existing = recordId ? CF.subjects.find(x => x.record_id === recordId) : null;
   const isEdit = !!existing;
+  const defaultProj = existing ? existing.project_code : (CF.selectedProj || CF.projects[0]?.code || "");
+  const defaultCode = existing ? existing.code : cfSuggestNextSubjectCode(defaultProj);
   const html = `
     <div class="form" style="display:grid;gap:12px">
       <div>
-        <label>歸屬營業項目 *</label>
-        <select id="cfSubjDProj">${CF.projects.map(p => `<option value="${esc(p.code)}"${p.code === existing?.project_code ? " selected" : ""}>${esc(p.label)}</option>`).join("")}</select>
+        <label>一級 · 歸屬營業項目 *</label>
+        <select id="cfSubjDProj">${CF.projects.map(p => `<option value="${esc(p.code)}"${p.code === defaultProj ? " selected" : ""}>${esc(p.code)} · ${esc(p.name)}</option>`).join("")}</select>
       </div>
       <div>
-        <label>科目代碼 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
-        <input id="cfSubjDCode" value="${esc(existing?.code || "")}" placeholder="例：E008" maxlength="20"${isEdit ? " disabled" : ""}>
+        <label>二級 · 科目代碼 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
+        <input id="cfSubjDCode" value="${esc(defaultCode)}" placeholder="例：E008" maxlength="20"${isEdit ? " disabled" : ""}>
       </div>
       <div>
-        <label>科目名稱 *</label>
+        <label>二級 · 科目名稱 *</label>
         <input id="cfSubjDName" value="${esc(existing?.name || "")}" placeholder="例：蝦皮包材" maxlength="60">
       </div>
       <div>
@@ -1129,7 +1240,7 @@ function openCfSubjectDrawer(recordId = "") {
         <input type="number" id="cfSubjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
       </div>
     </div>`;
-  openDrawer(isEdit ? `編輯會計科目 · ${existing.code}` : "新增會計科目", "異動後即時同步至收支帳本新增表單", html, async () => {
+  openDrawer(isEdit ? `編輯會計科目 · ${existing.code}` : "新增會計科目", "異動後即時同步至收支帳本分級選單", html, async () => {
     const body = isEdit
       ? {
         record_id: existing.record_id,
@@ -1155,6 +1266,15 @@ function openCfSubjectDrawer(recordId = "") {
     await loadCfMeta(true);
     return true;
   });
+  if (!isEdit) {
+    const dp = document.getElementById("cfSubjDProj");
+    const dc = document.getElementById("cfSubjDCode");
+    let codeEdited = false;
+    dc?.addEventListener("input", () => { codeEdited = true; });
+    dp?.addEventListener("change", () => {
+      if (!codeEdited && dc) dc.value = cfSuggestNextSubjectCode(dp.value);
+    });
+  }
 }
 
 function openCfProjectDrawer(recordId = "") {
@@ -1163,11 +1283,11 @@ function openCfProjectDrawer(recordId = "") {
   const html = `
     <div class="form" style="display:grid;gap:12px">
       <div>
-        <label>項目代號 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
+        <label>一級 · 項目代號 * ${isEdit ? '<span style="color:var(--ink3);font-weight:400">（建立後不可修改）</span>' : ""}</label>
         <input id="cfProjDCode" value="${esc(existing?.code || "")}" placeholder="例：Q" maxlength="10"${isEdit ? " disabled" : ""}>
       </div>
       <div>
-        <label>營業項目名稱 *</label>
+        <label>一級 · 營業項目名稱 *</label>
         <input id="cfProjDName" value="${esc(existing?.name || "")}" placeholder="例：新業務線" maxlength="40">
       </div>
       <div>
@@ -1175,7 +1295,7 @@ function openCfProjectDrawer(recordId = "") {
         <input type="number" id="cfProjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
       </div>
     </div>`;
-  openDrawer(isEdit ? `編輯營業項目 · ${existing.code}` : "新增營業項目", "用於收支流水歸類與營業項目結餘彙總", html, async () => {
+  openDrawer(isEdit ? `編輯營業項目 · ${existing.code}` : "新增營業項目", "新增後可直接在右側為該項目建立二級會計科目", html, async () => {
     const body = isEdit
       ? {
         record_id: existing.record_id,
@@ -1194,9 +1314,16 @@ function openCfProjectDrawer(recordId = "") {
     });
     const d = await res.json();
     if (!d.ok) { toast(d.error || "儲存失敗", true); return false; }
-    toast(isEdit ? "✓ 已更新營業項目" : "✓ 已新增營業項目");
+    if (!isEdit && d.item?.code) {
+      CF.selectedProj = d.item.code;
+    }
+    toast(isEdit ? "✓ 已更新營業項目" : `✓ 已新增營業項目 ${d.item?.label || ""}`);
     CF.loaded = false;
     await loadCfMeta(true);
+    if (!isEdit && d.item?.code) {
+      _syncQuickSubjCode(d.item.code, true);
+      document.getElementById("cfQuickSubjName")?.focus();
+    }
     return true;
   });
 }
@@ -1217,15 +1344,36 @@ document.querySelectorAll("#cfTypeTabs [data-cf-type]").forEach(b => {
   });
 });
 
-["cfYm", "cfProj", "cfSubj", "cfChan", "cfVouch", "cfHasAtt"].forEach(id => {
+// 流水帳篩選列：營業項目 → 會計科目 雙向分級聯動
+document.getElementById("cfProj")?.addEventListener("change", () => {
+  const p = document.getElementById("cfProj")?.value || "";
+  fillCfSubjFilter(p);
+  CF.listPage = 0;
+  renderCashflow();
+});
+document.getElementById("cfSubj")?.addEventListener("change", () => {
+  const subj = document.getElementById("cfSubj")?.value || "";
+  const projEl = document.getElementById("cfProj");
+  if (subj && projEl && !projEl.value) {
+    const found = _allCfSubjectsForFilter().find(s => s.code === subj);
+    if (found && found.project_code) {
+      projEl.value = found.project_code;
+      fillCfSubjFilter(found.project_code, subj);
+    }
+  }
+  CF.listPage = 0;
+  renderCashflow();
+});
+["cfYm", "cfChan", "cfVouch", "cfHasAtt"].forEach(id => {
   document.getElementById(id)?.addEventListener("change", () => { CF.listPage = 0; renderCashflow(); });
 });
 document.getElementById("cfQ")?.addEventListener("input", () => { CF.listPage = 0; renderCashflow(); });
 document.getElementById("cfReset")?.addEventListener("click", () => {
   CF.txnType = ""; CF.listPage = 0;
-  ["cfYm", "cfProj", "cfSubj", "cfChan", "cfVouch", "cfHasAtt", "cfQ"].forEach(id => {
+  ["cfYm", "cfProj", "cfChan", "cfVouch", "cfHasAtt", "cfQ"].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = "";
   });
+  fillCfSubjFilter("", "");
   renderCashflow();
 });
 document.getElementById("cfListPrev")?.addEventListener("click", () => { if (CF.listPage > 0) { CF.listPage--; renderCfList(); } });
@@ -1276,23 +1424,25 @@ document.getElementById("tbCfSubjSum")?.addEventListener("click", e => {
   cfDrillToList({ ym: document.getElementById("cfSumYm")?.value || "", subj: hit.dataset.cfDrillSubj || "" });
 });
 
-// 科目管理事件
-document.querySelectorAll("[data-cf-mtab]").forEach(b => {
-  b.addEventListener("click", () => {
-    CF.metaTab = b.dataset.cfMtab === "projects" ? "projects" : "subjects";
-    renderCfMeta();
-  });
-});
+// 科目管理單頁分級聯動事件
 document.getElementById("cfMetaGoLedger")?.addEventListener("click", () => go("cashflow"));
-document.getElementById("cfMetaAddBtn")?.addEventListener("click", () => {
-  if (CF.metaTab === "projects") openCfProjectDrawer("");
-  else openCfSubjectDrawer("");
+document.getElementById("cfMetaAddProjBtn")?.addEventListener("click", () => openCfProjectDrawer(""));
+document.getElementById("cfLeftAddProj")?.addEventListener("click", () => openCfProjectDrawer(""));
+document.getElementById("cfMetaAddSubjBtn")?.addEventListener("click", () => openCfSubjectDrawer(""));
+
+document.getElementById("cfQuickSubjProj")?.addEventListener("change", e => {
+  const p = e.target.value || "";
+  _syncQuickSubjCode(p, true);
 });
-document.getElementById("cfQuickSubjAdd")?.addEventListener("click", async () => {
+document.getElementById("cfQuickSubjCode")?.addEventListener("input", e => {
+  e.target.dataset.autoSuggested = "0";
+});
+
+async function _submitQuickSubj() {
   const project_code = (document.getElementById("cfQuickSubjProj")?.value || "").trim();
   const code = (document.getElementById("cfQuickSubjCode")?.value || "").trim();
   const name = (document.getElementById("cfQuickSubjName")?.value || "").trim();
-  if (!project_code) { toast("請先選擇歸屬營業項目", true); return; }
+  if (!project_code) { toast("請先選擇一級營業項目", true); return; }
   if (!code || !name) { toast("請填寫科目代碼與科目名稱", true); return; }
   try {
     const res = await fetch(`${API_BASE}/api/cashflow/subjects/create`, {
@@ -1302,46 +1452,65 @@ document.getElementById("cfQuickSubjAdd")?.addEventListener("click", async () =>
     });
     const d = await res.json();
     if (!d.ok) throw Error(d.error || "新增科目失敗");
-    document.getElementById("cfQuickSubjCode").value = "";
     document.getElementById("cfQuickSubjName").value = "";
     toast(`✓ 已新增科目 ${d.item.label}`);
     CF.loaded = false;
     await loadCfMeta(true);
+    _syncQuickSubjCode(project_code, true);
+    document.getElementById("cfQuickSubjName")?.focus();
   } catch (e) { toast(e.message, true); }
-});
-document.getElementById("cfQuickProjAdd")?.addEventListener("click", async () => {
-  const code = (document.getElementById("cfQuickProjCode")?.value || "").trim();
-  const name = (document.getElementById("cfQuickProjName")?.value || "").trim();
-  if (!code || !name) { toast("請填寫項目代號與營業項目名稱", true); return; }
-  try {
-    const res = await fetch(`${API_BASE}/api/cashflow/projects/create`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, name }),
-    });
-    const d = await res.json();
-    if (!d.ok) throw Error(d.error || "新增項目失敗");
-    document.getElementById("cfQuickProjCode").value = "";
-    document.getElementById("cfQuickProjName").value = "";
-    toast(`✓ 已新增營業項目 ${d.item.label}`);
-    CF.loaded = false;
-    await loadCfMeta(true);
-  } catch (e) { toast(e.message, true); }
+}
+document.getElementById("cfQuickSubjAdd")?.addEventListener("click", _submitQuickSubj);
+document.getElementById("cfQuickSubjName")?.addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); _submitQuickSubj(); }
 });
 
-document.getElementById("cfMetaSubjProjFilter")?.addEventListener("change", renderCfMeta);
+document.getElementById("cfMetaProjQ")?.addEventListener("input", renderCfMeta);
 document.getElementById("cfMetaSubjQ")?.addEventListener("input", renderCfMeta);
 document.getElementById("cfMetaSubjReset")?.addEventListener("click", () => {
-  const p = document.getElementById("cfMetaSubjProjFilter"); if (p) p.value = "";
   const q = document.getElementById("cfMetaSubjQ"); if (q) q.value = "";
   renderCfMeta();
 });
-document.getElementById("cfMetaProjQ")?.addEventListener("input", renderCfMeta);
-document.getElementById("cfMetaProjReset")?.addEventListener("click", () => {
-  const q = document.getElementById("cfMetaProjQ"); if (q) q.value = "";
-  renderCfMeta();
+
+// 左欄：點選營業項目篩選右側、或直接編輯／停用營業項目
+document.getElementById("cfProjList")?.addEventListener("click", async e => {
+  const ed = e.target.closest("[data-cf-proj-edit]");
+  if (ed) { e.stopPropagation(); openCfProjectDrawer(ed.dataset.cfProjEdit); return; }
+  const dl = e.target.closest("[data-cf-proj-del]");
+  if (dl) {
+    e.stopPropagation();
+    const p = CF.projects.find(x => x.record_id === dl.dataset.cfProjDel);
+    if (!p) return;
+    const ok = await uiConfirm({
+      title: `停用營業項目「${p.label}」`,
+      msg: `確定要停用營業項目「${p.label}」嗎？（不會影響歷史帳目；若底下仍有啟用科目須先停用）`,
+      okText: "確認停用",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/cashflow/projects/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ record_id: p.record_id }),
+      });
+      const d = await res.json();
+      if (!d.ok) throw Error(d.error || "停用失敗");
+      toast(`✓ 已停用營業項目 ${p.label}`);
+      CF.loaded = false;
+      await loadCfMeta(true);
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  const sel = e.target.closest("[data-cf-select-proj]");
+  if (sel) {
+    CF.selectedProj = sel.dataset.cfSelectProj || "";
+    renderCfMeta();
+    _syncQuickSubjCode(CF.selectedProj, true);
+  }
 });
 
+// 右欄：編輯／停用二級會計科目
 document.getElementById("tbCfSubjects")?.addEventListener("click", async e => {
   const ed = e.target.closest("[data-cf-subj-edit]");
   if (ed) { openCfSubjectDrawer(ed.dataset.cfSubjEdit); return; }
@@ -1365,35 +1534,6 @@ document.getElementById("tbCfSubjects")?.addEventListener("click", async e => {
       const d = await res.json();
       if (!d.ok) throw Error(d.error || "停用失敗");
       toast(`✓ 已停用會計科目 ${s.label}`);
-      CF.loaded = false;
-      await loadCfMeta(true);
-    } catch (err) { toast(err.message, true); }
-  }
-});
-
-document.getElementById("tbCfProjects")?.addEventListener("click", async e => {
-  const ed = e.target.closest("[data-cf-proj-edit]");
-  if (ed) { openCfProjectDrawer(ed.dataset.cfProjEdit); return; }
-  const dl = e.target.closest("[data-cf-proj-del]");
-  if (dl) {
-    const p = CF.projects.find(x => x.record_id === dl.dataset.cfProjDel);
-    if (!p) return;
-    const ok = await uiConfirm({
-      title: `停用營業項目「${p.label}」`,
-      msg: `確定要停用營業項目「${p.label}」嗎？（不會影響歷史帳目）`,
-      okText: "確認停用",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      const res = await fetch(`${API_BASE}/api/cashflow/projects/delete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ record_id: p.record_id }),
-      });
-      const d = await res.json();
-      if (!d.ok) throw Error(d.error || "停用失敗");
-      toast(`✓ 已停用營業項目 ${p.label}`);
       CF.loaded = false;
       await loadCfMeta(true);
     } catch (err) { toast(err.message, true); }

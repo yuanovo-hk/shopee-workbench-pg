@@ -1119,82 +1119,71 @@
     <div class="hint">說明：點任一流水帳列可開啟編輯並上傳／預覽憑證圖片或 PDF（編輯抽屜內支援直接拖放檔案或 Ctrl+V 貼上截圖）；若該歸屬月份已於「系統設定 → 月度關帳鎖定」鎖定，將自動禁止異動。</div>
   </section>
 
-  <!-- ============ 科目管理（營業項目與會計科目主檔） ============ -->
+  <!-- ============ 科目管理（單頁分級聯動：左一級營業項目 × 右二級會計科目） ============ -->
   <section class="view" id="v-cf-subjects">
     <div class="top">
       <div><h1>科目管理</h1>
-        <p>管理收支帳本的營業項目代號（A～Y）與會計科目（A001～Y002），支援新增、修改與軟刪除停用；停用不影響歷史帳目。</p></div>
+        <p>單頁分級管理「一級營業項目（A～Y）」與其所屬「二級會計科目（A001～Y002）」；點選左側營業項目即時管理旗下科目，停用採用軟刪除不影響歷史帳目。</p></div>
       <div class="sp">
         <span class="chip" id="cfMetaCount">—</span>
         <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支帳本</button>
-        <button type="button" class="btn pri" id="cfMetaAddBtn">＋ 新增會計科目</button>
+        <button type="button" class="btn" id="cfMetaAddProjBtn">＋ 新增營業項目</button>
+        <button type="button" class="btn pri" id="cfMetaAddSubjBtn">＋ 新增會計科目</button>
       </div>
     </div>
 
     <div class="kpis kbx" id="cfMetaKpis"></div>
 
-    <div class="card">
-      <div class="card-h">
-        <div class="ov-ph-tabs" role="tablist" aria-label="科目管理分頁切換">
-          <button type="button" class="ov-ph-tab on" id="cfMetaTabSubj" data-cf-mtab="subjects">會計科目</button>
-          <button type="button" class="ov-ph-tab" id="cfMetaTabProj" data-cf-mtab="projects">營業項目</button>
+    <div class="cf-meta-grid">
+      <!-- 左欄：一級營業項目 -->
+      <div class="card cf-meta-left">
+        <div class="card-h" style="gap:8px">
+          <h2>一級 · 營業項目</h2>
+          <button type="button" class="btn sm pri" id="cfLeftAddProj">＋ 新增</button>
         </div>
-        <span class="sub" id="cfMetaSub">即時持久化至 PostgreSQL，與收支帳本表單即時同步</span>
+        <div class="filters" style="padding:8px 12px;border-bottom:1px solid var(--line2)">
+          <input id="cfMetaProjQ" placeholder="搜尋項目代號／名稱" style="width:100%">
+        </div>
+        <div class="cf-proj-list" id="cfProjList"></div>
       </div>
 
-      <!-- 分頁 1：會計科目 -->
-      <div id="cfMetaSubjPane">
+      <!-- 右欄：二級會計科目（隨左側營業項目即時聯動） -->
+      <div class="card cf-meta-right">
+        <div class="card-h" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <h2 id="cfMetaRightTitle">二級 · 會計科目</h2>
+            <span class="sub" id="cfMetaRightSub">選擇左側營業項目可只檢視並快速新增該項目底下的會計科目</span>
+          </div>
+          <span class="found" id="cfMetaSubjFound" style="margin-left:auto"></span>
+        </div>
+
         <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
           <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增科目</span>
-          <select id="cfQuickSubjProj" style="min-width:140px"><option value="">選擇歸屬項目</option></select>
-          <input id="cfQuickSubjCode" placeholder="科目代碼（例：E008）" maxlength="20" style="width:150px">
-          <input id="cfQuickSubjName" placeholder="科目名稱（例：蝦皮包材）" maxlength="60" style="width:220px">
+          <select id="cfQuickSubjProj" style="min-width:140px"><option value="">選擇一級營業項目</option></select>
+          <input id="cfQuickSubjCode" placeholder="科目代碼（例：E008）" maxlength="20" style="width:145px">
+          <input id="cfQuickSubjName" placeholder="科目名稱（例：蝦皮包材）" maxlength="60" style="flex:1 1 180px;min-width:150px">
           <button type="button" class="btn pri sm" id="cfQuickSubjAdd">＋ 新增科目</button>
         </div>
+
         <div class="filters">
-          <select id="cfMetaSubjProjFilter"><option value="">全部營業項目</option></select>
-          <input id="cfMetaSubjQ" placeholder="搜尋科目代碼／名稱">
-          <button type="button" class="reset" id="cfMetaSubjReset">清除篩選</button>
-          <span class="found" id="cfMetaSubjFound"></span>
+          <input id="cfMetaSubjQ" placeholder="搜尋會計科目代碼／名稱" style="flex:1 1 200px">
+          <button type="button" class="reset" id="cfMetaSubjReset">清除搜尋</button>
         </div>
+
         <div class="tw"><table>
           <thead><tr>
-            <th style="width:80px">排序</th><th style="width:110px">科目代碼</th>
-            <th>會計科目名稱</th><th style="width:150px">歸屬項目</th>
-            <th class="num" style="width:110px">歷史引用</th><th style="width:160px">更新時間</th>
-            <th style="width:150px">操作</th>
+            <th style="width:72px">排序</th><th style="width:105px">科目代碼</th>
+            <th>會計科目名稱</th><th style="width:140px">歸屬項目</th>
+            <th class="num" style="width:96px">歷史引用</th><th style="width:148px">更新時間</th>
+            <th style="width:136px">操作</th>
           </tr></thead>
           <tbody id="tbCfSubjects"></tbody>
         </table></div>
-        <div class="empty" id="emCfSubjects" style="display:none">沒有符合條件的會計科目</div>
-      </div>
-
-      <!-- 分頁 2：營業項目 -->
-      <div id="cfMetaProjPane" style="display:none">
-        <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
-          <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增項目</span>
-          <input id="cfQuickProjCode" placeholder="項目代號（例：Q）" maxlength="10" style="width:140px">
-          <input id="cfQuickProjName" placeholder="營業項目名稱（例：新業務）" maxlength="40" style="width:220px">
-          <button type="button" class="btn pri sm" id="cfQuickProjAdd">＋ 新增項目</button>
-        </div>
-        <div class="filters">
-          <input id="cfMetaProjQ" placeholder="搜尋項目代號／名稱">
-          <button type="button" class="reset" id="cfMetaProjReset">清除篩選</button>
-          <span class="found" id="cfMetaProjFound"></span>
-        </div>
-        <div class="tw"><table>
-          <thead><tr>
-            <th style="width:80px">排序</th><th style="width:100px">項目代號</th>
-            <th>營業項目名稱</th><th class="num" style="width:110px">旗下科目數</th>
-            <th class="num" style="width:110px">歷史引用</th><th style="width:160px">更新時間</th>
-            <th style="width:150px">操作</th>
-          </tr></thead>
-          <tbody id="tbCfProjects"></tbody>
-        </table></div>
-        <div class="empty" id="emCfProjects" style="display:none">沒有符合條件的營業項目</div>
+        <div class="empty" id="emCfSubjects" style="display:none">此營業項目底下尚未建立啟用中的會計科目，可於上方快速新增</div>
       </div>
     </div>
-    <div class="hint">說明：停用會計科目或營業項目採用「軟刪除」機制，僅會從新增表單選單隱藏，不會修改或刪除任何歷史收支帳目；欲停用營業項目時，須先停用或改派其底下啟用中的會計科目。</div>
+
+    <div class="hint">說明：營業項目（一級）與會計科目（二級）為父子分級聯動結構；停用科目僅從新增表單移除，不影響歷史帳目。欲停用營業項目時，須先停用或改派其底下啟用中的會計科目。</div>
   </section>
 
   <!-- ============ 公司 ============ -->

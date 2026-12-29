@@ -813,3 +813,23 @@ table.tight td{padding:7px 8px;font-size:13.5px}
 @media (max-width:640px){
   .cf-fx-grid{grid-template-columns:1fr}
 }
+
+/* 科目管理：單頁左右聯動分級視圖（左：一級營業項目 ｜ 右：二級會計科目） */
+.cf-meta-grid{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;align-items:start}
+.cf-meta-left,.cf-meta-right{min-width:0}
+.cf-proj-list{display:flex;flex-direction:column;max-height:640px;overflow-y:auto}
+.cf-proj-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line2);cursor:pointer;transition:background .12s,border-color .12s;border-left:3px solid transparent}
+.cf-proj-item:last-child{border-bottom:none}
+.cf-proj-item:hover{background:#F8FAFC}
+.cf-proj-item.on{background:#F4F2FF;border-left-color:var(--brand)}
+.cf-proj-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.cf-proj-name{font-size:13.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cf-proj-sub{font-size:11.5px;color:var(--ink3);white-space:nowrap}
+.cf-proj-acts{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.cf-icon-btn{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:6px;padding:2px 7px;font-size:11.5px;cursor:pointer;line-height:1.5}
+.cf-icon-btn:hover{border-color:var(--brand);color:var(--brand-deep);background:#FAF9FF}
+.cf-icon-btn.dng:hover{border-color:#DC3B2E;color:#B42318;background:#FFF1F0}
+@media (max-width:900px){
+  .cf-meta-grid{grid-template-columns:1fr}
+  .cf-proj-list{max-height:300px}
+}
