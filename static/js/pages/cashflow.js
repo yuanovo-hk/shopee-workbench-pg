@@ -3,6 +3,7 @@
    ================================================================ */
 const CF = {
   view: "list",        // "list" | "summary"
+  sumTab: "month",     // "month" | "project" | "subject"
   txnType: "",         // "" | "支出" | "收入"
   selectedProj: "",    // "" = 全部營業項目，否則為單一項目代號（如 "E"）
   items: [],
@@ -411,7 +412,21 @@ function renderCfList() {
   if (nextBtn) nextBtn.disabled = CF.listPage >= maxPage;
 }
 
+function syncCfSumTabPanes() {
+  const cur = CF.sumTab || "month";
+  document.querySelectorAll("#cfSumTabs [data-cf-stab]").forEach(b => {
+    b.classList.toggle("on", b.dataset.cfStab === cur);
+  });
+  const pm = document.getElementById("cfSumPaneMonth");
+  const pp = document.getElementById("cfSumPaneProj");
+  const ps = document.getElementById("cfSumPaneSubj");
+  if (pm) pm.style.display = cur === "month" ? "" : "none";
+  if (pp) pp.style.display = cur === "project" ? "" : "none";
+  if (ps) ps.style.display = cur === "subject" ? "" : "none";
+}
+
 function renderCfSummary() {
+  syncCfSumTabPanes();
   renderCfSumKpis();
   const year = document.getElementById("cfSumYear")?.value || "";
   const ym = document.getElementById("cfSumYm")?.value || "";
@@ -433,37 +448,7 @@ function renderCfSummary() {
   const sumCnt = document.getElementById("cfSumCount");
   if (sumCnt) sumCnt.textContent = `${items.length} 筆統計中`;
 
-  // 1. 付款方式總額
-  const chMap = new Map();
-  CF.channels.forEach(c => chMap.set(c, { channel: c, inc: 0, exp: 0, n: 0 }));
-  let chTotExp = 0, chTotInc = 0, chTotN = 0;
-  items.forEach(it => {
-    const ch = it.channel || "其他";
-    if (!chMap.has(ch)) chMap.set(ch, { channel: ch, inc: 0, exp: 0, n: 0 });
-    const o = chMap.get(ch);
-    const a = Number(it.amount || 0);
-    o.n++; chTotN++;
-    if (it.txn_type === "收入") { o.inc += a; chTotInc += a; }
-    else { o.exp += a; chTotExp += a; }
-  });
-  const chGrid = document.getElementById("cfChannelGrid");
-  if (chGrid) {
-    const cards = [...chMap.values()].map(o => `
-      <div class="cf-ch-card" data-cf-drill-chan="${esc(o.channel)}" title="點擊查看「${esc(o.channel)}」收支明細">
-        <div class="cf-ch-name"><span>${esc(o.channel)}</span><span class="tag n">${o.n} 筆</span></div>
-        <div class="cf-ch-exp">${cfFmt(o.exp, false)}</div>
-        <div class="cf-ch-meta"><span>支出</span><span>收入 ${cfFmt(o.inc, false)}</span></div>
-      </div>`).join("");
-    const totCard = `
-      <div class="cf-ch-card tot">
-        <div class="cf-ch-name"><span>付款方式合計</span><span class="tag p">${chTotN} 筆</span></div>
-        <div class="cf-ch-exp" style="color:var(--brand-deep)">${cfFmt(chTotExp, false)}</div>
-        <div class="cf-ch-meta"><span>總支出</span><span>總收入 ${cfFmt(chTotInc, false)}</span></div>
-      </div>`;
-    chGrid.innerHTML = cards + totCard;
-  }
-
-  // 2. 按月收支統計表
+  // 1. 按月收支統計表
   const mAgg = new Map();
   items.forEach(it => {
     const m = it.ym || "未分類";
@@ -1871,7 +1856,13 @@ document.getElementById("tbCfList")?.addEventListener("click", e => {
   if (row) openCfEntryForm(row.dataset.cfRow);
 });
 
-// 收支彙總獨立頁：按年／按月／按營業項目／按會計科目聯動篩選與下鑽
+// 收支彙總獨立頁：標籤頁切換與四維聯動篩選下鑽
+document.querySelectorAll("#cfSumTabs [data-cf-stab]").forEach(b => {
+  b.addEventListener("click", () => {
+    CF.sumTab = b.dataset.cfStab || "month";
+    syncCfSumTabPanes();
+  });
+});
 document.getElementById("cfSumYear")?.addEventListener("change", () => {
   fillCfSumYmFilter(document.getElementById("cfSumYear")?.value || "");
   renderCfSummary();
@@ -1911,16 +1902,6 @@ document.getElementById("cfSumReset")?.addEventListener("click", () => {
   fillCfSumSubjFilter("", "");
   const nz = document.getElementById("cfSumNonZero"); if (nz) nz.checked = true;
   renderCfSummary();
-});
-document.getElementById("cfChannelGrid")?.addEventListener("click", e => {
-  const card = e.target.closest("[data-cf-drill-chan]");
-  if (!card) return;
-  cfDrillToList({
-    ym: document.getElementById("cfSumYm")?.value || "",
-    proj: document.getElementById("cfSumProj")?.value || "",
-    subj: document.getElementById("cfSumSubj")?.value || "",
-    chan: card.dataset.cfDrillChan || "",
-  });
 });
 document.getElementById("tbCfMonthSum")?.addEventListener("click", e => {
   const hit = e.target.closest("[data-cf-drill-ym]");

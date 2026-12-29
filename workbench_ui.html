@@ -1127,7 +1127,11 @@
 
     <div class="card">
       <div class="card-h">
-        <h2>查詢條件與付款方式統計</h2>
+        <div class="ov-ph-tabs" id="cfSumTabs" role="tablist" aria-label="收支彙總分頁切換">
+          <button type="button" class="ov-ph-tab on" data-cf-stab="month">按月收支統計</button>
+          <button type="button" class="ov-ph-tab" data-cf-stab="project">按營業項目彙總（A～Y）</button>
+          <button type="button" class="ov-ph-tab" data-cf-stab="subject">按會計科目彙總</button>
+        </div>
         <span class="sub" id="cfSumSub">載入中…</span>
       </div>
       <div class="filters">
@@ -1143,56 +1147,43 @@
         <span class="found" id="cfSumFound"></span>
       </div>
 
-      <div class="cf-ch-grid" id="cfChannelGrid"></div>
+      <!-- 標籤頁 1：按月收支統計 -->
+      <div id="cfSumPaneMonth">
+        <div class="tw"><table>
+          <thead><tr>
+            <th style="width:130px">歸屬年月</th>
+            <th class="num">收入</th><th class="num">支出</th>
+            <th class="num">淨結餘（收入−支出）</th><th class="num">筆數</th><th style="width:92px">明細</th>
+          </tr></thead>
+          <tbody id="tbCfMonthSum"></tbody>
+        </table></div>
+        <div class="empty" id="emCfMonthSum" style="display:none">沒有符合條件的月份統計</div>
+      </div>
 
-      <div class="cf-sum-split">
-        <div class="cf-sub-card">
-          <div class="card-h">
-            <h3>按月收支統計</h3>
-            <span class="sub">點任一月份可直接下鑽該月份之「收支明細」</span>
-          </div>
-          <div class="tw"><table>
-            <thead><tr>
-              <th style="width:120px">歸屬年月</th>
-              <th class="num">收入</th><th class="num">支出</th>
-              <th class="num">淨結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
-            </tr></thead>
-            <tbody id="tbCfMonthSum"></tbody>
-          </table></div>
-          <div class="empty" id="emCfMonthSum" style="display:none">沒有符合條件的月份統計</div>
-        </div>
+      <!-- 標籤頁 2：按營業項目彙總（A～Y） -->
+      <div id="cfSumPaneProj" style="display:none">
+        <div class="tw"><table>
+          <thead><tr>
+            <th style="width:100px">項目代號</th><th>營業項目</th>
+            <th class="num">收入</th><th class="num">支出</th>
+            <th class="num">結餘（收入−支出）</th><th class="num">筆數</th><th style="width:92px">明細</th>
+          </tr></thead>
+          <tbody id="tbCfProjSum"></tbody>
+        </table></div>
+        <div class="empty" id="emCfProjSum" style="display:none">沒有符合條件的營業項目彙總</div>
+      </div>
 
-        <div class="cf-sub-card">
-          <div class="card-h">
-            <h3>按營業項目彙總（A～Y）</h3>
-            <span class="sub">點任一列可下鑽該營業項目之「收支明細」</span>
-          </div>
-          <div class="tw"><table>
-            <thead><tr>
-              <th style="width:90px">項目代號</th><th>營業項目</th>
-              <th class="num">收入</th><th class="num">支出</th>
-              <th class="num">結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
-            </tr></thead>
-            <tbody id="tbCfProjSum"></tbody>
-          </table></div>
-          <div class="empty" id="emCfProjSum" style="display:none">沒有符合條件的營業項目彙總</div>
-        </div>
-
-        <div class="cf-sub-card">
-          <div class="card-h">
-            <h3>按會計科目彙總</h3>
-            <span class="sub">點任一列可下鑽該會計科目之「收支明細」</span>
-          </div>
-          <div class="tw"><table>
-            <thead><tr>
-              <th style="width:110px">科目代碼</th><th>會計科目</th><th style="width:130px">歸屬項目</th>
-              <th class="num">收入</th><th class="num">支出</th>
-              <th class="num">淨額（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
-            </tr></thead>
-            <tbody id="tbCfSubjSum"></tbody>
-          </table></div>
-          <div class="empty" id="emCfSubjSum" style="display:none">沒有符合條件的會計科目彙總</div>
-        </div>
+      <!-- 標籤頁 3：按會計科目彙總 -->
+      <div id="cfSumPaneSubj" style="display:none">
+        <div class="tw"><table>
+          <thead><tr>
+            <th style="width:110px">科目代碼</th><th>會計科目</th><th style="width:140px">歸屬項目</th>
+            <th class="num">收入</th><th class="num">支出</th>
+            <th class="num">淨額（收入−支出）</th><th class="num">筆數</th><th style="width:92px">明細</th>
+          </tr></thead>
+          <tbody id="tbCfSubjSum"></tbody>
+        </table></div>
+        <div class="empty" id="emCfSubjSum" style="display:none">沒有符合條件的會計科目彙總</div>
       </div>
     </div>
   </section>
