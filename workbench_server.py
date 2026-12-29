@@ -2357,6 +2357,30 @@ class H(BaseHTTPRequestHandler):
                 code = res.get("code")
                 self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
 
+            elif p == "/api/cashflow/options/create":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = CF.cf_create_option(rec)
+                self._send(res, 400 if not res.get("ok") else 200)
+
+            elif p == "/api/cashflow/options/update":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                if "record_id" in body and "record_id" not in rec:
+                    rec = dict(rec, record_id=body["record_id"])
+                res = CF.cf_update_option(rec)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
+
+            elif p == "/api/cashflow/options/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_delete_option(body)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
+
             elif p in ("/api/expenses/update", "/api/expenses/detail/update"):
                 if not body:
                     self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return

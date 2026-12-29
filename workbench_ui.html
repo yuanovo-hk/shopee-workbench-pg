@@ -80,9 +80,9 @@
     <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
     <span class="nav-t">收支帳本</span>
   </button>
-  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="科目管理">
+  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="項目設定">
     <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
-    <span class="nav-t">科目管理</span>
+    <span class="nav-t">項目設定</span>
   </button>
 
   <div class="nav-label">基礎資訊</div>
@@ -1037,12 +1037,13 @@
           <select id="cfSubj"><option value="">全部科目</option></select>
           <select id="cfChan"><option value="">全部金流</option></select>
           <select id="cfVouch"><option value="">全部憑證</option></select>
+          <select id="cfPayer"><option value="">全部支出人</option></select>
           <select id="cfHasAtt">
             <option value="">附件不限</option>
             <option value="yes">有憑證圖片/PDF</option>
             <option value="no">無憑證附件</option>
           </select>
-          <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支付者／備註">
+          <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支出人／備註">
           <button type="button" class="reset" id="cfReset">清除篩選</button>
         </div>
         <div class="tw"><table class="tight">
@@ -1050,7 +1051,7 @@
             <th>歸屬年月</th><th>日期</th><th>代號</th><th>科目</th>
             <th>摘要</th><th>憑證</th><th>收/支</th>
             <th class="num">金額 (TWD)</th><th>金流</th>
-            <th>廠商</th><th>支付者</th><th>備註</th><th>操作</th>
+            <th>廠商</th><th>支出人</th><th>備註</th><th>操作</th>
           </tr></thead>
           <tbody id="tbCfList"></tbody>
         </table></div>
@@ -1119,71 +1120,103 @@
     <div class="hint">說明：點任一流水帳列可開啟編輯並上傳／預覽憑證圖片或 PDF（編輯抽屜內支援直接拖放檔案或 Ctrl+V 貼上截圖）；若該歸屬月份已於「系統設定 → 月度關帳鎖定」鎖定，將自動禁止異動。</div>
   </section>
 
-  <!-- ============ 科目管理（單頁分級聯動：左一級營業項目 × 右二級會計科目） ============ -->
+  <!-- ============ 項目設定（方案 B 三欄並排：左營業項目 ｜ 中會計科目 ｜ 右支出人／金流／憑證） ============ -->
   <section class="view" id="v-cf-subjects">
     <div class="top">
-      <div><h1>科目管理</h1>
-        <p>單頁分級管理「一級營業項目（A～Y）」與其所屬「二級會計科目（A001～Y002）」；點選左側營業項目即時管理旗下科目，停用採用軟刪除不影響歷史帳目。</p></div>
+      <div><h1>項目設定</h1>
+        <p>一屏管理營業項目（一級）、會計科目（二級聯動）及支出人、金流、憑證選項；停用採軟刪除不影響歷史帳目。</p></div>
       <div class="sp">
         <span class="chip" id="cfMetaCount">—</span>
         <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支帳本</button>
-        <button type="button" class="btn" id="cfMetaAddProjBtn">＋ 新增營業項目</button>
-        <button type="button" class="btn pri" id="cfMetaAddSubjBtn">＋ 新增會計科目</button>
       </div>
     </div>
 
-    <div class="kpis kbx" id="cfMetaKpis"></div>
-
     <div class="cf-meta-grid">
-      <!-- 左欄：一級營業項目 -->
+      <!-- 第 1 欄（左）：一級營業項目 -->
       <div class="card cf-meta-left">
         <div class="card-h" style="gap:8px">
           <h2>一級 · 營業項目</h2>
           <button type="button" class="btn sm pri" id="cfLeftAddProj">＋ 新增</button>
         </div>
-        <div class="filters" style="padding:8px 12px;border-bottom:1px solid var(--line2)">
+        <div class="filters" style="padding:8px 10px;border-bottom:1px solid var(--line2)">
           <input id="cfMetaProjQ" placeholder="搜尋項目代號／名稱" style="width:100%">
         </div>
         <div class="cf-proj-list" id="cfProjList"></div>
       </div>
 
-      <!-- 右欄：二級會計科目（隨左側營業項目即時聯動） -->
-      <div class="card cf-meta-right">
+      <!-- 第 2 欄（中）：二級會計科目（隨左欄營業項目聯動） -->
+      <div class="card cf-meta-mid">
         <div class="card-h" style="flex-wrap:wrap;gap:8px">
-          <div>
-            <h2 id="cfMetaRightTitle">二級 · 會計科目</h2>
-            <span class="sub" id="cfMetaRightSub">選擇左側營業項目可只檢視並快速新增該項目底下的會計科目</span>
-          </div>
+          <h2 id="cfMetaRightTitle">二級 · 會計科目</h2>
           <span class="found" id="cfMetaSubjFound" style="margin-left:auto"></span>
+          <button type="button" class="btn sm pri" id="cfMetaAddSubjBtn">＋ 新增科目</button>
         </div>
 
-        <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
-          <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增科目</span>
-          <select id="cfQuickSubjProj" style="min-width:140px"><option value="">選擇一級營業項目</option></select>
-          <input id="cfQuickSubjCode" placeholder="科目代碼（例：E008）" maxlength="20" style="width:145px">
-          <input id="cfQuickSubjName" placeholder="科目名稱（例：蝦皮包材）" maxlength="60" style="flex:1 1 180px;min-width:150px">
-          <button type="button" class="btn pri sm" id="cfQuickSubjAdd">＋ 新增科目</button>
+        <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2);padding:8px 12px;gap:6px">
+          <select id="cfQuickSubjProj" style="min-width:120px;max-width:155px"><option value="">選擇營業項目</option></select>
+          <input id="cfQuickSubjCode" placeholder="代碼（如 E008）" maxlength="20" style="width:118px">
+          <input id="cfQuickSubjName" placeholder="輸入會計科目名稱按 Enter" maxlength="60" style="flex:1 1 140px;min-width:120px">
+          <button type="button" class="btn pri sm" id="cfQuickSubjAdd">＋ 新增</button>
         </div>
 
-        <div class="filters">
-          <input id="cfMetaSubjQ" placeholder="搜尋會計科目代碼／名稱" style="flex:1 1 200px">
-          <button type="button" class="reset" id="cfMetaSubjReset">清除搜尋</button>
+        <div class="filters" style="padding:8px 12px;gap:6px">
+          <input id="cfMetaSubjQ" placeholder="搜尋會計科目代碼／名稱" style="flex:1 1 160px">
+          <button type="button" class="reset" id="cfMetaSubjReset">清除</button>
         </div>
 
-        <div class="tw"><table>
+        <div class="tw"><table class="tight">
           <thead><tr>
-            <th style="width:72px">排序</th><th style="width:105px">科目代碼</th>
-            <th>會計科目名稱</th><th style="width:140px">歸屬項目</th>
-            <th class="num" style="width:96px">歷史引用</th><th style="width:148px">更新時間</th>
-            <th style="width:136px">操作</th>
+            <th style="width:54px">排序</th><th style="width:86px">代碼</th>
+            <th>會計科目名稱</th><th style="width:112px">歸屬項目</th>
+            <th class="num" style="width:68px">引用</th>
+            <th style="width:112px">操作</th>
           </tr></thead>
           <tbody id="tbCfSubjects"></tbody>
         </table></div>
-        <div class="empty" id="emCfSubjects" style="display:none">此營業項目底下尚未建立啟用中的會計科目，可於上方快速新增</div>
+        <div class="empty" id="emCfSubjects" style="display:none">此營業項目底下尚無啟用中的會計科目，可於上方直接新增</div>
+      </div>
+
+      <!-- 第 3 欄（右）：記帳選項（支出人／金流／憑證） -->
+      <div class="cf-meta-right cf-opt-stack">
+        <div class="card cf-opt-card" data-opt-card="payer">
+          <div class="card-h">
+            <h2>支出人</h2>
+            <span class="tag n" id="cfOptCntPayer">0</span>
+          </div>
+          <div class="cf-opt-add">
+            <input id="cfOptInPayer" placeholder="輸入支出人姓名按 Enter" maxlength="40">
+            <button type="button" class="btn pri sm" data-cf-opt-add="payer">＋</button>
+          </div>
+          <div class="cf-opt-chips" id="cfOptChipsPayer"></div>
+        </div>
+
+        <div class="card cf-opt-card" data-opt-card="channel">
+          <div class="card-h">
+            <h2>金流（付款方式）</h2>
+            <span class="tag n" id="cfOptCntChannel">0</span>
+          </div>
+          <div class="cf-opt-add">
+            <input id="cfOptInChannel" placeholder="輸入金流方式按 Enter" maxlength="40">
+            <button type="button" class="btn pri sm" data-cf-opt-add="channel">＋</button>
+          </div>
+          <div class="cf-opt-chips" id="cfOptChipsChannel"></div>
+        </div>
+
+        <div class="card cf-opt-card" data-opt-card="voucher">
+          <div class="card-h">
+            <h2>憑證</h2>
+            <span class="tag n" id="cfOptCntVoucher">0</span>
+          </div>
+          <div class="cf-opt-add">
+            <input id="cfOptInVoucher" placeholder="輸入憑證類型按 Enter" maxlength="40">
+            <button type="button" class="btn pri sm" data-cf-opt-add="voucher">＋</button>
+          </div>
+          <div class="cf-opt-chips" id="cfOptChipsVoucher"></div>
+        </div>
       </div>
     </div>
 
-    <div class="hint">說明：營業項目（一級）與會計科目（二級）為父子分級聯動結構；停用科目僅從新增表單移除，不影響歷史帳目。欲停用營業項目時，須先停用或改派其底下啟用中的會計科目。</div>
+    <div class="hint">操作提示：點左側營業項目即時篩選中間會計科目；點右側「支出人／金流／憑證」任一膠囊名稱可改名與調排序，點 × 可停用（軟刪除不影響歷史帳目）。</div>
   </section>
 
   <!-- ============ 公司 ============ -->

@@ -12,9 +12,13 @@ const CF = {
   allSubjects: [],
   yms: [],
   vendors: [],
-  payers: [],
+  payers: ["BOSS", "岑", "A"],
+  allPayers: [],
   channels: ["零用金", "信用卡", "存/匯", "現金", "支付寶", "其他"],
+  allChannels: [],
   vouchers: ["無", "收據", "發票"],
+  allVouchers: [],
+  options: { payer: [], channel: [], voucher: [] },
   loaded: false,
   metaLoaded: false,
   listPage: 0,
@@ -196,8 +200,9 @@ function fillCfFilters() {
   const curProj = document.getElementById("cfProj")?.value || "";
   fillCfSubjFilter(curProj);
 
-  _fillCfSelect("cfChan", "全部金流", CF.channels, c => ({ v: c, t: c }));
-  _fillCfSelect("cfVouch", "全部憑證", CF.vouchers, v => ({ v: v, t: v }));
+  _fillCfSelect("cfChan", "全部金流", CF.allChannels.length ? CF.allChannels : CF.channels, c => ({ v: c, t: c }));
+  _fillCfSelect("cfVouch", "全部憑證", CF.allVouchers.length ? CF.allVouchers : CF.vouchers, v => ({ v: v, t: v }));
+  _fillCfSelect("cfPayer", "全部支出人", CF.allPayers.length ? CF.allPayers : CF.payers, p => ({ v: p, t: p }));
 }
 
 function cfListBase() {
@@ -206,6 +211,7 @@ function cfListBase() {
   const subj = document.getElementById("cfSubj")?.value || "";
   const chan = document.getElementById("cfChan")?.value || "";
   const vouch = document.getElementById("cfVouch")?.value || "";
+  const payer = document.getElementById("cfPayer")?.value || "";
   const hasAtt = document.getElementById("cfHasAtt")?.value || "";
   const q = (document.getElementById("cfQ")?.value || "").trim().toLowerCase();
   return CF.items.filter(it => {
@@ -214,6 +220,7 @@ function cfListBase() {
     if (subj && it.subject_code !== subj) return false;
     if (chan && it.channel !== chan) return false;
     if (vouch && it.voucher !== vouch) return false;
+    if (payer && it.payer !== payer) return false;
     const attN = (it.attachments || []).length;
     if (hasAtt === "yes" && attN === 0) return false;
     if (hasAtt === "no" && attN > 0) return false;
@@ -538,8 +545,12 @@ async function loadCashflow(force = false) {
     CF.yms = d.yms || [];
     CF.vendors = d.vendors || [];
     CF.payers = d.payers || [];
+    CF.allPayers = d.all_payers || CF.payers;
     if (Array.isArray(d.channels) && d.channels.length) CF.channels = d.channels;
+    CF.allChannels = d.all_channels || CF.channels;
     if (Array.isArray(d.vouchers) && d.vouchers.length) CF.vouchers = d.vouchers;
+    CF.allVouchers = d.all_vouchers || CF.vouchers;
+    if (d.options) CF.options = d.options;
     CF.loaded = true;
     const cnt = document.getElementById("cfCount");
     if (cnt) cnt.textContent = `${CF.items.length} 筆流水`;
@@ -568,6 +579,7 @@ function cfDrillToList({ ym = "", proj = "", subj = "", chan = "" }) {
   fillCfSubjFilter(finalProj, subj);
   setVal("cfChan", chan);
   setVal("cfVouch", "");
+  setVal("cfPayer", "");
   setVal("cfHasAtt", "");
   setVal("cfQ", "");
   renderCashflow();
@@ -601,8 +613,9 @@ async function openCfEntryForm(recordId = "") {
   const initType = existing ? existing.txn_type : "支出";
   const initProjCode = existing ? (existing.project_code || "") : (document.getElementById("cfProj")?.value || "");
   const initSubj = existing ? existing.subject_code : "";
-  const initVoucher = existing ? existing.voucher : "無";
-  const initChan = existing ? existing.channel : "零用金";
+  const initVoucher = existing ? existing.voucher : (CF.vouchers[0] || "無");
+  const initChan = existing ? existing.channel : (CF.channels[0] || "零用金");
+  const initPayer = existing ? (existing.payer || "") : "";
   const hasFx = !!(existing && existing.orig_cur);
 
   // 一級：營業項目選項（若編輯的是已停用歷史項目亦保留）
@@ -614,8 +627,19 @@ async function openCfEntryForm(recordId = "") {
     `<option value="${esc(p.code)}"${p.code === initProjCode ? " selected" : ""}>${esc(p.code)} · ${esc(p.name)}</option>`
   ).join("");
 
+  const buildOptSelect = (list, curVal, emptyLabel = null) => {
+    let h = emptyLabel !== null ? `<option value="">${esc(emptyLabel)}</option>` : "";
+    if (curVal && !list.includes(curVal)) {
+      h += `<option value="${esc(curVal)}" selected>${esc(curVal)}（已停用歷史選項）</option>`;
+    }
+    h += list.map(x => `<option value="${esc(x)}"${x === curVal ? " selected" : ""}>${esc(x)}</option>`).join("");
+    return h;
+  };
+  const chanOptsHtml = buildOptSelect(CF.channels, initChan, null);
+  const vouchOptsHtml = buildOptSelect(CF.vouchers, initVoucher, null);
+  const payerOptsHtml = buildOptSelect(CF.payers, initPayer, "未指定");
+
   const vendorDatalist = `<datalist id="cfVendorDl">${CF.vendors.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
-  const payerDatalist = `<datalist id="cfPayerDl">${CF.payers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`;
 
   const html = `
     <div style="display:grid;gap:14px">
@@ -654,15 +678,15 @@ async function openCfEntryForm(recordId = "") {
         </div>
         <div>
           <label>金流（付款方式）*</label>
-          <select id="cfFChan">${CF.channels.map(c => `<option value="${esc(c)}"${c === initChan ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
+          <select id="cfFChan">${chanOptsHtml}</select>
         </div>
         <div>
           <label>憑證類型</label>
-          <select id="cfFVouch">${CF.vouchers.map(v => `<option value="${esc(v)}"${v === initVoucher ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          <select id="cfFVouch">${vouchOptsHtml}</select>
         </div>
         <div>
-          <label>支付者</label>
-          <input id="cfFPayer" list="cfPayerDl" value="${esc(existing?.payer || "")}" placeholder="例：BOSS、岑、A" maxlength="60">
+          <label>支出人</label>
+          <select id="cfFPayer">${payerOptsHtml}</select>
         </div>
         <div>
           <label>廠商</label>
@@ -708,7 +732,7 @@ async function openCfEntryForm(recordId = "") {
         </div>
         <div class="cf-att-grid" id="cfAttGrid"></div>
       </div>
-      ${vendorDatalist}${payerDatalist}
+      ${vendorDatalist}
     </div>`;
 
   let curType = initType;
@@ -1063,7 +1087,13 @@ function exportCfCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-/* ==================== 科目管理（單頁分級聯動：左一級營業項目 × 右二級會計科目） ==================== */
+/* ==================== 項目設定（三欄並排：左營業項目 ｜ 中會計科目 ｜ 右支出人／金流／憑證） ==================== */
+const CF_OPT_META = {
+  payer: { label: "支出人", cntId: "cfOptCntPayer", chipsId: "cfOptChipsPayer", inputId: "cfOptInPayer" },
+  channel: { label: "金流", cntId: "cfOptCntChannel", chipsId: "cfOptChipsChannel", inputId: "cfOptInChannel" },
+  voucher: { label: "憑證", cntId: "cfOptCntVoucher", chipsId: "cfOptChipsVoucher", inputId: "cfOptInVoucher" },
+};
+
 function cfSuggestNextSubjectCode(projCode) {
   const p = String(projCode || "").trim().toUpperCase();
   if (!p) return "";
@@ -1087,27 +1117,36 @@ function _syncQuickSubjCode(projCode, force = false) {
   }
 }
 
+function renderCfOptionsCol() {
+  Object.entries(CF_OPT_META).forEach(([ot, meta]) => {
+    const list = (CF.options && Array.isArray(CF.options[ot])) ? CF.options[ot] : [];
+    const cntEl = document.getElementById(meta.cntId);
+    if (cntEl) cntEl.textContent = String(list.length);
+    const box = document.getElementById(meta.chipsId);
+    if (!box) return;
+    if (!list.length) {
+      box.innerHTML = `<span style="font-size:12px;color:var(--ink3)">尚無${esc(meta.label)}選項</span>`;
+      return;
+    }
+    box.innerHTML = list.map(o => `
+      <span class="cf-opt-chip" data-opt-id="${esc(o.record_id)}" data-opt-type="${esc(ot)}">
+        <span class="cf-opt-lbl" data-cf-opt-edit="${esc(o.record_id)}" data-cf-opt-type="${esc(ot)}" title="點擊改名或調整排序">${esc(o.name)}</span>
+        ${o.usage_count ? `<span class="cf-opt-cnt">${o.usage_count}</span>` : ""}
+        <button type="button" class="cf-opt-x" data-cf-opt-del="${esc(o.record_id)}" data-cf-opt-type="${esc(ot)}" title="停用此${esc(meta.label)}">×</button>
+      </span>`).join("");
+  });
+}
+
 function renderCfMeta() {
-  // 若目前選取的項目已不存在（被停用），自動切回「全部項目」
   if (CF.selectedProj && !CF.projects.some(p => p.code === CF.selectedProj)) {
     CF.selectedProj = "";
   }
 
-  const usedSubjN = CF.subjects.filter(s => (s.usage_count || 0) > 0).length;
-  const totUsage = CF.subjects.reduce((acc, s) => acc + Number(s.usage_count || 0), 0);
-  const kpis = document.getElementById("cfMetaKpis");
-  if (kpis) {
-    kpis.innerHTML =
-      kpiCard({ ttl: "一級 · 營業項目", c: "#6C5CE7", s: "#F1EEFF", ic: KIC.tag, vc: "var(--brand-deep)", val: `${CF.projects.length} 個`, pc: "p", pill: "A～Y 主檔", side: "點左側項目篩選右側二級科目" })
-      + kpiCard({ ttl: "二級 · 會計科目", c: "#0891B2", s: "#E6F6FA", ic: KIC.doc, vc: "var(--ink)", val: `${CF.subjects.length} 個`, pc: "b", pill: "分級聯動", side: "新增收支先選項目再選科目" })
-      + kpiCard({ ttl: "已引用科目", c: "#0E8A5F", s: "#E7F7EF", ic: KIC.chk, vc: "var(--green-ink)", val: `${usedSubjN} 個`, pc: "g", pill: "軟刪除保護", side: "停用不影響歷史帳目" })
-      + kpiCard({ ttl: "累計引用筆數", c: "#F79009", s: "#FFF6E5", ic: KIC.coin, vc: "var(--ink)", val: `${totUsage} 筆`, pc: "w", pill: "收支帳本", side: "啟用中科目合計筆數" });
-  }
-
+  const optTot = ["payer", "channel", "voucher"].reduce((s, k) => s + ((CF.options?.[k] || []).length), 0);
   const cnt = document.getElementById("cfMetaCount");
-  if (cnt) cnt.textContent = `${CF.projects.length} 項目 · ${CF.subjects.length} 科目`;
+  if (cnt) cnt.textContent = `${CF.projects.length} 項目 · ${CF.subjects.length} 科目 · ${optTot} 選項`;
 
-  // 1. 左欄：一級營業項目清單
+  // 第 1 欄（左）：一級營業項目清單
   const pq = (document.getElementById("cfMetaProjQ")?.value || "").trim().toLowerCase();
   const pRows = CF.projects.filter(p => !pq || `${p.code} ${p.name}`.toLowerCase().includes(pq));
   const listEl = document.getElementById("cfProjList");
@@ -1118,7 +1157,7 @@ function renderCfMeta() {
           <span class="tag n">全部</span>
           <div style="min-width:0">
             <div class="cf-proj-name">全部營業項目</div>
-            <div class="cf-proj-sub">${CF.projects.length} 個項目 · 共 ${CF.subjects.length} 個科目</div>
+            <div class="cf-proj-sub">${CF.projects.length} 項目 · ${CF.subjects.length} 科目</div>
           </div>
         </div>
       </div>`;
@@ -1128,7 +1167,7 @@ function renderCfMeta() {
           <span class="tag p"><b>${esc(p.code)}</b></span>
           <div style="min-width:0">
             <div class="cf-proj-name" title="${esc(p.name)}">${esc(p.name)}</div>
-            <div class="cf-proj-sub">${p.subject_count || 0} 科目 · ${p.usage_count || 0} 筆帳</div>
+            <div class="cf-proj-sub">${p.subject_count || 0} 科目 · ${p.usage_count || 0} 筆</div>
           </div>
         </div>
         <div class="cf-proj-acts">
@@ -1136,26 +1175,19 @@ function renderCfMeta() {
           <button type="button" class="cf-icon-btn dng" data-cf-proj-del="${esc(p.record_id)}" title="停用項目">停</button>
         </div>
       </div>`).join("");
-    listEl.innerHTML = allRowHtml + (itemsHtml || `<div class="empty" style="padding:20px 12px">沒有符合條件的營業項目</div>`);
+    listEl.innerHTML = allRowHtml + (itemsHtml || `<div class="empty" style="padding:18px 10px">沒有符合條件的營業項目</div>`);
   }
 
-  // 2. 右欄：所選營業項目之二級會計科目
+  // 第 2 欄（中）：二級會計科目（跟隨左欄營業項目）
   const selProjObj = CF.selectedProj ? CF.projects.find(p => p.code === CF.selectedProj) : null;
   const rTitle = document.getElementById("cfMetaRightTitle");
-  const rSub = document.getElementById("cfMetaRightSub");
   if (rTitle) {
     rTitle.textContent = selProjObj
       ? `二級 · 會計科目（${selProjObj.code} ${selProjObj.name}）`
       : "二級 · 全部會計科目";
   }
-  if (rSub) {
-    rSub.textContent = selProjObj
-      ? `目前僅顯示「${selProjObj.code} ${selProjObj.name}」底下的會計科目，上方快速新增已自動帶入歸屬項目與建議代碼`
-      : "顯示所有營業項目底下的會計科目；點擊左側任一項目可聚焦管理";
-  }
 
-  // 快速新增科目下拉同步左側選取
-  _fillCfSelect("cfQuickSubjProj", "選擇一級營業項目", CF.projects, p => ({ v: p.code, t: `${p.code} · ${p.name}` }));
+  _fillCfSelect("cfQuickSubjProj", "選擇營業項目", CF.projects, p => ({ v: p.code, t: `${p.code} · ${p.name}` }));
   const qProjEl = document.getElementById("cfQuickSubjProj");
   if (qProjEl) {
     qProjEl.value = CF.selectedProj || "";
@@ -1172,7 +1204,7 @@ function renderCfMeta() {
     ? CF.subjects.filter(s => s.project_code === CF.selectedProj).length
     : CF.subjects.length;
   const sFound = document.getElementById("cfMetaSubjFound");
-  if (sFound) sFound.textContent = `顯示 ${sRows.length} / ${totalInScope} 個會計科目`;
+  if (sFound) sFound.textContent = `${sRows.length} / ${totalInScope} 科目`;
 
   const tbS = document.getElementById("tbCfSubjects");
   const emS = document.getElementById("emCfSubjects");
@@ -1186,9 +1218,8 @@ function renderCfMeta() {
         <td class="mono">${s.sort_order}</td>
         <td class="mono"><b>${esc(s.code)}</b></td>
         <td>${esc(s.name)}</td>
-        <td><span class="tag p">${esc(s.project_label || s.project_code)}</span></td>
-        <td class="num">${s.usage_count || 0} 筆</td>
-        <td class="mono" style="font-size:12px;color:var(--ink3)">${esc((s.updated_at || "").slice(0, 16).replace("T", " "))}</td>
+        <td><span class="tag p">${esc(s.project_code)} ${esc(s.project_name || "")}</span></td>
+        <td class="num">${s.usage_count || 0}</td>
         <td style="white-space:nowrap">
           <button type="button" class="btn sm" data-cf-subj-edit="${esc(s.record_id)}">編輯</button>
           <button type="button" class="btn sm dng" data-cf-subj-del="${esc(s.record_id)}">停用</button>
@@ -1196,6 +1227,9 @@ function renderCfMeta() {
       </tr>`).join("");
     }
   }
+
+  // 第 3 欄（右）：支出人／金流／憑證
+  renderCfOptionsCol();
 }
 
 async function loadCfMeta(force = false) {
@@ -1205,15 +1239,101 @@ async function loadCfMeta(force = false) {
     const res = await fetch(`${API_BASE}/api/cashflow/meta${force ? "?force=1" : ""}`, { cache: "no-store" });
     const d = await res.json();
     if (seq !== _cfMetaReqSeq) return;
-    if (!d.ok) throw Error(d.error || "載入科目清單失敗");
+    if (!d.ok) throw Error(d.error || "載入項目設定失敗");
     CF.projects = d.projects || [];
     CF.subjects = d.subjects || [];
+    CF.options = d.options || { payer: [], channel: [], voucher: [] };
+    CF.payers = (CF.options.payer || []).map(x => x.name);
+    CF.channels = (CF.options.channel || []).map(x => x.name);
+    CF.vouchers = (CF.options.voucher || []).map(x => x.name);
     CF.metaLoaded = true;
     renderCfMeta();
   } catch (e) {
     if (seq !== _cfMetaReqSeq) return;
     toast(e.message, true);
   }
+}
+
+function openCfOptionDrawer(optType, recordId) {
+  const meta = CF_OPT_META[optType];
+  if (!meta) return;
+  const existing = (CF.options?.[optType] || []).find(x => x.record_id === recordId);
+  if (!existing) return;
+  const html = `
+    <div class="form" style="display:grid;gap:12px">
+      <div>
+        <label>${esc(meta.label)}名稱 *</label>
+        <input id="cfOptDName" value="${esc(existing.name)}" maxlength="40">
+      </div>
+      <div>
+        <label>排序（數字越小越前面）</label>
+        <input type="number" id="cfOptDSort" value="${existing.sort_order}" min="0" max="999999">
+      </div>
+    </div>`;
+  openDrawer(`編輯${meta.label}選項`, "異動後即時同步至收支帳本選單（不改動歷史帳目原值）", html, async () => {
+    const name = (document.getElementById("cfOptDName")?.value || "").trim();
+    const sort_order = document.getElementById("cfOptDSort")?.value;
+    if (!name) { toast(`請輸入${meta.label}名稱`, true); return false; }
+    const res = await fetch(`${API_BASE}/api/cashflow/options/update`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ record_id: existing.record_id, name, sort_order }),
+    });
+    const d = await res.json();
+    if (!d.ok) { toast(d.error || "儲存失敗", true); return false; }
+    toast(`✓ 已更新${meta.label}：${d.item.name}`);
+    CF.loaded = false;
+    await loadCfMeta(true);
+    return true;
+  });
+}
+
+async function submitQuickCfOption(optType) {
+  const meta = CF_OPT_META[optType];
+  if (!meta) return;
+  const inEl = document.getElementById(meta.inputId);
+  const name = (inEl?.value || "").trim();
+  if (!name) { toast(`請輸入${meta.label}名稱`, true); return; }
+  try {
+    const res = await fetch(`${API_BASE}/api/cashflow/options/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ opt_type: optType, name }),
+    });
+    const d = await res.json();
+    if (!d.ok) throw Error(d.error || `新增${meta.label}失敗`);
+    if (inEl) inEl.value = "";
+    toast(`✓ 已新增${meta.label}：${d.item.name}`);
+    CF.loaded = false;
+    await loadCfMeta(true);
+    inEl?.focus();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteCfOptionAction(optType, recordId) {
+  const meta = CF_OPT_META[optType];
+  if (!meta) return;
+  const item = (CF.options?.[optType] || []).find(x => x.record_id === recordId);
+  if (!item) return;
+  const ok = await uiConfirm({
+    title: `停用${meta.label}「${item.name}」`,
+    msg: `停用後僅從新增收支選單隱藏，不會影響歷史已記帳的 ${item.usage_count || 0} 筆紀錄。確定要停用嗎？`,
+    okText: "確認停用",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/cashflow/options/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ record_id: item.record_id }),
+    });
+    const d = await res.json();
+    if (!d.ok) throw Error(d.error || "停用失敗");
+    toast(`✓ 已停用${meta.label}：${item.name}`);
+    CF.loaded = false;
+    await loadCfMeta(true);
+  } catch (e) { toast(e.message, true); }
 }
 
 function openCfSubjectDrawer(recordId = "") {
@@ -1364,13 +1484,13 @@ document.getElementById("cfSubj")?.addEventListener("change", () => {
   CF.listPage = 0;
   renderCashflow();
 });
-["cfYm", "cfChan", "cfVouch", "cfHasAtt"].forEach(id => {
+["cfYm", "cfChan", "cfVouch", "cfPayer", "cfHasAtt"].forEach(id => {
   document.getElementById(id)?.addEventListener("change", () => { CF.listPage = 0; renderCashflow(); });
 });
 document.getElementById("cfQ")?.addEventListener("input", () => { CF.listPage = 0; renderCashflow(); });
 document.getElementById("cfReset")?.addEventListener("click", () => {
   CF.txnType = ""; CF.listPage = 0;
-  ["cfYm", "cfProj", "cfChan", "cfVouch", "cfHasAtt", "cfQ"].forEach(id => {
+  ["cfYm", "cfProj", "cfChan", "cfVouch", "cfPayer", "cfHasAtt", "cfQ"].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = "";
   });
   fillCfSubjFilter("", "");
@@ -1424,11 +1544,26 @@ document.getElementById("tbCfSubjSum")?.addEventListener("click", e => {
   cfDrillToList({ ym: document.getElementById("cfSumYm")?.value || "", subj: hit.dataset.cfDrillSubj || "" });
 });
 
-// 科目管理單頁分級聯動事件
+// 項目設定三欄聯動事件
 document.getElementById("cfMetaGoLedger")?.addEventListener("click", () => go("cashflow"));
-document.getElementById("cfMetaAddProjBtn")?.addEventListener("click", () => openCfProjectDrawer(""));
 document.getElementById("cfLeftAddProj")?.addEventListener("click", () => openCfProjectDrawer(""));
 document.getElementById("cfMetaAddSubjBtn")?.addEventListener("click", () => openCfSubjectDrawer(""));
+
+// 第 3 欄（右）：支出人／金流／憑證快速新增、改名、停用
+Object.entries(CF_OPT_META).forEach(([ot, meta]) => {
+  document.getElementById(meta.inputId)?.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); submitQuickCfOption(ot); }
+  });
+});
+document.querySelectorAll("[data-cf-opt-add]").forEach(btn => {
+  btn.addEventListener("click", () => submitQuickCfOption(btn.dataset.cfOptAdd));
+});
+document.getElementById("v-cf-subjects")?.addEventListener("click", e => {
+  const ed = e.target.closest("[data-cf-opt-edit]");
+  if (ed) { openCfOptionDrawer(ed.dataset.cfOptType, ed.dataset.cfOptEdit); return; }
+  const dl = e.target.closest("[data-cf-opt-del]");
+  if (dl) { deleteCfOptionAction(dl.dataset.cfOptType, dl.dataset.cfOptDel); return; }
+});
 
 document.getElementById("cfQuickSubjProj")?.addEventListener("change", e => {
   const p = e.target.value || "";

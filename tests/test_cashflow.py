@@ -105,7 +105,52 @@ class _InMemoryCashflowBackend:
         self.entries = {}
         self.attachments = {}
         self.locked_yms = set()
+        self.options = []
+        for ot, (_lbl, _col, defs) in DB.CF_OPTION_TYPES.items():
+            for idx, nm in enumerate(defs, start=1):
+                self.options.append({
+                    "record_id": f"opt_{ot}_{idx}", "opt_type": ot, "name": nm,
+                    "sort_order": idx * 10, "is_active": True, "usage_count": 0,
+                })
         self._seq = 0
+
+    def list_cf_options(self, ledger, opt_type=None, include_inactive=False):
+        grouped = {"payer": [], "channel": [], "voucher": []}
+        items = []
+        for o in self.options:
+            if opt_type and o["opt_type"] != opt_type:
+                continue
+            if not include_inactive and not o["is_active"]:
+                continue
+            items.append(dict(o))
+            grouped[o["opt_type"]].append(dict(o))
+        return {"ok": True, "items": items, "options": grouped}
+
+    def create_cf_option(self, ledger, opt_type, name, sort_order=100, operator="管理者"):
+        ot = DB._cf_clean_opt_type(opt_type)
+        nm = DB._cf_clean_name(name, max_len=40)
+        if any(o["is_active"] and o["opt_type"] == ot and o["name"].lower() == nm.lower() for o in self.options):
+            raise ValueError(f"{nm} 已存在")
+        item = {"record_id": f"opt_{len(self.options)+1}", "opt_type": ot, "name": nm, "sort_order": int(sort_order or 100), "is_active": True, "usage_count": 0}
+        self.options.append(item)
+        return {"ok": True, "item": dict(item)}
+
+    def update_cf_option(self, ledger, record_id, name=None, sort_order=None, operator="管理者"):
+        o = next((x for x in self.options if x["record_id"] == record_id and x["is_active"]), None)
+        if not o:
+            raise LookupError("找不到此設定選項")
+        if name is not None:
+            o["name"] = DB._cf_clean_name(name, max_len=40)
+        if sort_order is not None:
+            o["sort_order"] = int(sort_order)
+        return {"ok": True, "item": dict(o)}
+
+    def delete_cf_option(self, ledger, record_id, operator="管理者"):
+        o = next((x for x in self.options if x["record_id"] == record_id and x["is_active"]), None)
+        if not o:
+            raise LookupError("找不到此設定選項")
+        o["is_active"] = False
+        return {"ok": True, "record_id": record_id, "opt_type": o["opt_type"], "name": o["name"], "usage_count": 0}
 
     def list_cf_projects(self, ledger, include_inactive=False):
         return {"ok": True, "items": [dict(p) for p in self.projects if include_inactive or p["is_active"]]}
@@ -221,6 +266,10 @@ class TestCashflowHTTPAndVoucherUpload(unittest.TestCase):
             mock.patch.object(DB, "resolve_single_ledger", return_value="main"),
             mock.patch.object(DB, "list_cf_projects", side_effect=self.store.list_cf_projects),
             mock.patch.object(DB, "list_cf_subjects", side_effect=self.store.list_cf_subjects),
+            mock.patch.object(DB, "list_cf_options", side_effect=self.store.list_cf_options),
+            mock.patch.object(DB, "create_cf_option", side_effect=self.store.create_cf_option),
+            mock.patch.object(DB, "update_cf_option", side_effect=self.store.update_cf_option),
+            mock.patch.object(DB, "delete_cf_option", side_effect=self.store.delete_cf_option),
             mock.patch.object(DB, "list_cf_entries", side_effect=self.store.list_cf_entries),
             mock.patch.object(DB, "create_cf_entry", side_effect=self.store.create_cf_entry),
             mock.patch.object(DB, "update_cf_entry", side_effect=self.store.update_cf_entry),
@@ -324,6 +373,36 @@ class TestCashflowHTTPAndVoucherUpload(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _, raw = self._req("/api/cashflow")
         self.assertEqual(len(json.loads(raw)["items"]), 0)
+
+    def test_option_crud_and_meta_endpoint(self):
+        st, _, raw = self._req("/api/cashflow/meta")
+        self.assertEqual(st, 200)
+        meta = json.loads(raw)
+        self.assertIn("options", meta)
+        self.assertIn("payer", meta["options"])
+        self.assertIn("channel", meta["options"])
+        self.assertIn("voucher", meta["options"])
+
+        st, _, raw = self._req("/api/cashflow/options/create", {"opt_type": "channel", "name": "LINE Pay"})
+        self.assertEqual(st, 200)
+        oid = json.loads(raw)["item"]["record_id"]
+
+        st, _, raw = self._req("/api/cashflow/options/update", {"record_id": oid, "name": "LINE Pay 商業版", "sort_order": 55})
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["item"]["name"], "LINE Pay 商業版")
+
+        # 允許使用自訂金流記帳
+        st, _, raw = self._req("/api/cashflow/create", {
+            "record": {
+                "date": "2026-11-10", "ym": "202611", "subject_code": "E001",
+                "summary": "測試自訂金流", "voucher": "收據", "txn_type": "支出",
+                "amount": 250, "channel": "LINE Pay 商業版", "payer": "BOSS",
+            }
+        })
+        self.assertEqual(st, 200)
+
+        st, _, raw = self._req("/api/cashflow/options/delete", {"record_id": oid})
+        self.assertEqual(st, 200)
 
 
 if __name__ == "__main__":

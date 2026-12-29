@@ -2362,6 +2362,7 @@ _LEDGER_DATA_TABLES = tuple(
         "t_cf_project",
         "t_cf_subject",
         "t_cf_entry",
+        "t_cf_option",
         "t_single_ledger_guard",
     ]
 )
@@ -7069,6 +7070,12 @@ DEFAULT_CF_SUBJECTS = (
 CF_TXN_TYPES = ("支出", "收入")
 CF_VOUCHER_TYPES = ("無", "收據", "發票")
 CF_CHANNELS = ("零用金", "信用卡", "存/匯", "現金", "支付寶", "其他")
+CF_PAYERS = ("BOSS", "岑", "A")
+CF_OPTION_TYPES = {
+    "payer": ("支出人", "payer", CF_PAYERS),
+    "channel": ("金流", "channel", CF_CHANNELS),
+    "voucher": ("憑證", "voucher", CF_VOUCHER_TYPES),
+}
 CF_ALLOWED_ATT_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf"})
 CF_MAX_ATT_BYTES = 15 * 1024 * 1024
 CF_MAX_ATT_PER_ENTRY = 10
@@ -7107,12 +7114,15 @@ def _cf_clean_sort(raw, default=100):
 
 
 def _ensure_cf_seeded_cur(cur, ledger):
-    """首次使用收支管理時，以交易鎖一次性預載預設營業項目與會計科目主檔。"""
+    """首次使用收支管理時，以交易鎖一次性預載預設營業項目、會計科目與記帳選項主檔。"""
     cur.execute("SELECT 1 FROM t_cf_project WHERE ledger_code = %s LIMIT 1", (ledger,))
     has_proj = cur.fetchone() is not None
     cur.execute("SELECT 1 FROM t_cf_subject WHERE ledger_code = %s LIMIT 1", (ledger,))
     has_subj = cur.fetchone() is not None
-    if has_proj and has_subj:
+    cur.execute("SELECT DISTINCT opt_type FROM t_cf_option WHERE ledger_code = %s", (ledger,))
+    have_opts = {r["opt_type"] for r in cur.fetchall()}
+    missing_opts = [ot for ot in CF_OPTION_TYPES if ot not in have_opts]
+    if has_proj and has_subj and not missing_opts:
         return False
 
     acquire_business_locks(cur, ledger, [("cf_seed", ledger)])
@@ -7142,6 +7152,23 @@ def _ensure_cf_seeded_cur(cur, ledger):
                 (_new_rid(), ledger, code, code.lower(), name, proj_code, sort_order),
             )
         seeded = True
+
+    for ot, (_lbl, _col, defaults) in CF_OPTION_TYPES.items():
+        cur.execute(
+            "SELECT 1 FROM t_cf_option WHERE ledger_code = %s AND opt_type = %s LIMIT 1",
+            (ledger, ot),
+        )
+        if cur.fetchone() is None:
+            for idx, nm in enumerate(defaults, start=1):
+                cur.execute(
+                    """
+                    INSERT INTO t_cf_option (record_id, ledger_code, opt_type, name, norm_name, sort_order, is_active)
+                    VALUES (%s, %s, %s, %s, %s, %s, TRUE)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (_new_rid(), ledger, ot, nm, nm.lower(), idx * 10),
+                )
+            seeded = True
     return seeded
 
 
@@ -8086,3 +8113,247 @@ def delete_cf_attachment(ledger, record_id, token, operator="管理者"):
         conn.commit()
     _unlink_quiet(unlink_paths)
     return {"ok": True, "record_id": rid, "file_token": tok, "attachments": new_atts}
+
+
+def _cf_clean_opt_type(raw):
+    ot = str(raw or "").strip().lower()
+    if ot not in CF_OPTION_TYPES:
+        raise ValueError("選項類型僅支援：payer（支出人）、channel（金流）、voucher（憑證）")
+    return ot
+
+
+def list_cf_options(ledger, opt_type=None, include_inactive=False):
+    """列出收支記帳選項（支出人／金流／憑證），附歷史收支引用筆數。"""
+    filter_ot = _cf_clean_opt_type(opt_type) if opt_type else None
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_cf_seeded_cur(cur, ledger)
+            if seeded:
+                conn.commit()
+            conds = ["ledger_code = %s"]
+            params = [ledger]
+            if filter_ot:
+                conds.append("opt_type = %s")
+                params.append(filter_ot)
+            if not include_inactive:
+                conds.append("is_active = TRUE")
+            cur.execute(
+                f"""
+                SELECT record_id, opt_type, name, sort_order, is_active, created_at, updated_at
+                FROM t_cf_option
+                WHERE {' AND '.join(conds)}
+                ORDER BY opt_type ASC, sort_order ASC, name ASC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+
+            usage = {"payer": {}, "channel": {}, "voucher": {}}
+            for ot, (_lbl, col, _defs) in CF_OPTION_TYPES.items():
+                if filter_ot and ot != filter_ot:
+                    continue
+                cur.execute(
+                    f"SELECT {col} AS val, COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND {col} <> '' GROUP BY {col}",
+                    (ledger,),
+                )
+                usage[ot] = {r["val"]: int(r["cnt"] or 0) for r in cur.fetchall()}
+
+    grouped = {"payer": [], "channel": [], "voucher": []}
+    flat = []
+    for r in rows:
+        ot = r["opt_type"]
+        item = {
+            "record_id": r["record_id"],
+            "opt_type": ot,
+            "name": r["name"],
+            "sort_order": int(r["sort_order"] or 100),
+            "is_active": bool(r["is_active"]),
+            "usage_count": usage.get(ot, {}).get(r["name"], 0),
+            "created_at": _fmt_ts(r.get("created_at")),
+            "updated_at": _fmt_ts(r.get("updated_at")),
+        }
+        flat.append(item)
+        if ot in grouped:
+            grouped[ot].append(item)
+    return {"ok": True, "items": flat, "options": grouped}
+
+
+def create_cf_option(ledger, opt_type, name, sort_order=100, operator="管理者"):
+    ot = _cf_clean_opt_type(opt_type)
+    lbl = CF_OPTION_TYPES[ot][0]
+    name_clean = _cf_clean_name(name, max_len=40, label=f"{lbl}名稱")
+    norm = name_clean.lower()
+    sort_val = _cf_clean_sort(sort_order, 100)
+    rid = _new_rid()
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            _ensure_cf_seeded_cur(cur, ledger)
+            cur.execute(
+                """
+                SELECT 1 FROM t_cf_option
+                WHERE ledger_code = %s AND opt_type = %s AND norm_name = %s AND is_active = TRUE
+                LIMIT 1
+                """,
+                (ledger, ot, norm),
+            )
+            if cur.fetchone():
+                raise ValueError(f"{lbl}「{name_clean}」已存在")
+            cur.execute(
+                """
+                INSERT INTO t_cf_option (record_id, ledger_code, opt_type, name, norm_name, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, TRUE)
+                RETURNING record_id, opt_type, name, sort_order, is_active, created_at, updated_at
+                """,
+                (rid, ledger, ot, name_clean, norm, sort_val),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '收支項目設定', %s, 'CREATE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"新增{lbl}選項：{name_clean}",
+                 Jsonb({"opt_type": ot, "name": name_clean, "sort_order": sort_val})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "opt_type": row["opt_type"],
+            "name": row["name"],
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "usage_count": 0,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def update_cf_option(ledger, record_id, name=None, sort_order=None, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少選項 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, opt_type, name, norm_name, sort_order
+                FROM t_cf_option
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的設定選項")
+            ot = old["opt_type"]
+            lbl = CF_OPTION_TYPES.get(ot, ("選項",))[0]
+            new_name = _cf_clean_name(name, max_len=40, label=f"{lbl}名稱") if name is not None else old["name"]
+            new_norm = new_name.lower()
+            new_sort = _cf_clean_sort(sort_order, int(old["sort_order"] or 100)) if sort_order is not None else int(old["sort_order"] or 100)
+            if new_norm != old["norm_name"]:
+                cur.execute(
+                    """
+                    SELECT 1 FROM t_cf_option
+                    WHERE ledger_code = %s AND opt_type = %s AND norm_name = %s AND is_active = TRUE AND record_id <> %s
+                    LIMIT 1
+                    """,
+                    (ledger, ot, new_norm, rid),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"{lbl}「{new_name}」已存在")
+            cur.execute(
+                """
+                UPDATE t_cf_option
+                SET name = %s, norm_name = %s, sort_order = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, opt_type, name, sort_order, is_active, created_at, updated_at
+                """,
+                (new_name, new_norm, new_sort, ledger, rid),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, '收支項目設定', %s, 'UPDATE', '', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, who, f"修改{lbl}選項：{old['name']} → {new_name}",
+                    Jsonb({"opt_type": ot, "name": old["name"], "sort_order": int(old["sort_order"] or 100)}),
+                    Jsonb({"opt_type": ot, "name": row["name"], "sort_order": int(row["sort_order"] or 100)}),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "opt_type": row["opt_type"],
+            "name": row["name"],
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def delete_cf_option(ledger, record_id, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少選項 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, opt_type, name
+                FROM t_cf_option
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的設定選項")
+            ot = old["opt_type"]
+            lbl, col, _defs = CF_OPTION_TYPES[ot]
+            cur.execute(
+                f"SELECT COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND {col} = %s",
+                (ledger, old["name"]),
+            )
+            usage = int((cur.fetchone() or {}).get("cnt") or 0)
+            cur.execute(
+                """
+                UPDATE t_cf_option
+                SET is_active = FALSE, deleted_at = now(), updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (ledger, rid),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '收支項目設定', %s, 'DELETE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"停用{lbl}選項：{old['name']}（保留歷史帳目 {usage} 筆）",
+                 Jsonb({"opt_type": ot, "name": old["name"], "usage_count": usage})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {"ok": True, "record_id": rid, "opt_type": ot, "name": old["name"], "usage_count": usage}

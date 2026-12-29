@@ -119,13 +119,13 @@ def validate_cf_entry_payload(rec):
     if txn_type not in DB.CF_TXN_TYPES:
         return None, f"收/支類型僅支援：{'、'.join(DB.CF_TXN_TYPES)}"
 
-    voucher = str(rec.get("voucher") or "無").strip()
-    if voucher not in DB.CF_VOUCHER_TYPES:
-        return None, f"憑證類型僅支援：{'、'.join(DB.CF_VOUCHER_TYPES)}"
+    voucher = re.sub(r"\s+", " ", str(rec.get("voucher") or "無")).strip()
+    if not voucher or len(voucher) > 40:
+        return None, "憑證類型不可為空且不可超過 40 字元"
 
-    channel = str(rec.get("channel") or "零用金").strip()
-    if channel not in DB.CF_CHANNELS:
-        return None, f"金流方式僅支援：{'、'.join(DB.CF_CHANNELS)}"
+    channel = re.sub(r"\s+", " ", str(rec.get("channel") or "零用金")).strip()
+    if not channel or len(channel) > 40:
+        return None, "金流方式不可為空且不可超過 40 字元"
 
     orig_cur = str(rec.get("orig_cur") or "").strip().upper()[:10]
     try:
@@ -333,13 +333,15 @@ def fetch_cashflow(force=False):
             return hit
     epoch = _cache_version()
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f_proj = ex.submit(DB.list_cf_projects, b, True)
         f_subj = ex.submit(DB.list_cf_subjects, b, True)
         f_ent = ex.submit(DB.list_cf_entries, b)
+        f_opt = ex.submit(DB.list_cf_options, b, None, False)
         proj_all = (f_proj.result() or {}).get("items") or []
         subj_all = (f_subj.result() or {}).get("items") or []
         raw_items = f_ent.result() or []
+        opts_grouped = (f_opt.result() or {}).get("options") or {"payer": [], "channel": [], "voucher": []}
 
     proj_map = {}
     for p in proj_all:
@@ -349,9 +351,16 @@ def fetch_cashflow(force=False):
     active_projects = [p for p in proj_all if p.get("is_active")]
     active_subjects = [s for s in subj_all if s.get("is_active")]
 
+    active_payers = [x["name"] for x in (opts_grouped.get("payer") or [])]
+    active_channels = [x["name"] for x in (opts_grouped.get("channel") or [])] or list(DB.CF_CHANNELS)
+    active_vouchers = [x["name"] for x in (opts_grouped.get("voucher") or [])] or list(DB.CF_VOUCHER_TYPES)
+
+    all_payers = list(dict.fromkeys(active_payers + sorted({it["payer"] for it in items if it.get("payer")})))
+    all_channels = list(dict.fromkeys(active_channels + sorted({it["channel"] for it in items if it.get("channel")})))
+    all_vouchers = list(dict.fromkeys(active_vouchers + sorted({it["voucher"] for it in items if it.get("voucher")})))
+
     yms = sorted({it["ym"] for it in items if it.get("ym")}, reverse=True)
     vendors = sorted({it["vendor"] for it in items if it.get("vendor")})
-    payers = sorted({it["payer"] for it in items if it.get("payer")})
 
     out = {
         "ok": True,
@@ -360,12 +369,16 @@ def fetch_cashflow(force=False):
         "all_projects": proj_all,
         "subjects": active_subjects,
         "all_subjects": subj_all,
+        "options": opts_grouped,
         "yms": yms,
         "vendors": vendors,
-        "payers": payers,
+        "payers": active_payers,
+        "all_payers": all_payers,
         "txn_types": list(DB.CF_TXN_TYPES),
-        "vouchers": list(DB.CF_VOUCHER_TYPES),
-        "channels": list(DB.CF_CHANNELS),
+        "vouchers": active_vouchers,
+        "all_vouchers": all_vouchers,
+        "channels": active_channels,
+        "all_channels": all_channels,
         "summary": build_cashflow_summary(items, active_projects, active_subjects),
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -373,7 +386,7 @@ def fetch_cashflow(force=False):
 
 
 def fetch_cf_meta(force=False):
-    """讀取科目管理頁所需之營業項目與會計科目清單。"""
+    """讀取項目設定頁所需之營業項目、會計科目與記帳選項（支出人／金流／憑證）。"""
     b = _B()
     ck = "cashflow_meta"
     if not force:
@@ -381,15 +394,18 @@ def fetch_cf_meta(force=False):
         if hit:
             return hit
     epoch = _cache_version()
-    with ThreadPoolExecutor(max_workers=2) as ex:
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f_proj = ex.submit(DB.list_cf_projects, b, False)
         f_subj = ex.submit(DB.list_cf_subjects, b, False)
+        f_opt = ex.submit(DB.list_cf_options, b, None, False)
         projects = (f_proj.result() or {}).get("items") or []
         subjects = (f_subj.result() or {}).get("items") or []
+        options = (f_opt.result() or {}).get("options") or {"payer": [], "channel": [], "voucher": []}
     out = {
         "ok": True,
         "projects": projects,
         "subjects": subjects,
+        "options": options,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     return _cache_put(ck, out, expected_epoch=epoch)
@@ -619,6 +635,62 @@ def cf_delete_subject(body):
     target_ledger = _B()
     try:
         res = DB.delete_cf_subject(target_ledger, body.get("record_id"))
+    except LookupError as e:
+        return api_err(str(e), "ERR_NOT_FOUND")
+    except ValueError as e:
+        return api_err(str(e), "ERR_BAD_REQUEST")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _clear_cf_cache()
+    return res
+
+
+def cf_create_option(body):
+    target_ledger = _B()
+    try:
+        res = DB.create_cf_option(
+            target_ledger,
+            body.get("opt_type"),
+            body.get("name"),
+            body.get("sort_order", 100),
+        )
+    except ValueError as e:
+        return api_err(str(e), "ERR_BAD_REQUEST")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _clear_cf_cache()
+    return res
+
+
+def cf_update_option(body):
+    target_ledger = _B()
+    try:
+        res = DB.update_cf_option(
+            target_ledger,
+            body.get("record_id"),
+            name=body.get("name") if "name" in body else None,
+            sort_order=body.get("sort_order") if "sort_order" in body else None,
+        )
+    except LookupError as e:
+        return api_err(str(e), "ERR_NOT_FOUND")
+    except ValueError as e:
+        return api_err(str(e), "ERR_BAD_REQUEST")
+    except DB.MultipleLedgersError:
+        raise
+    except Exception as e:
+        return api_err(str(e)[:300], "ERR_INTERNAL")
+    _clear_cf_cache()
+    return res
+
+
+def cf_delete_option(body):
+    target_ledger = _B()
+    try:
+        res = DB.delete_cf_option(target_ledger, body.get("record_id"))
     except LookupError as e:
         return api_err(str(e), "ERR_NOT_FOUND")
     except ValueError as e:

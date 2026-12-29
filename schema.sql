@@ -622,3 +622,21 @@ CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_subj
     ON t_cf_entry (ledger_code, subject_code);
 CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_proj
     ON t_cf_entry (ledger_code, project_code);
+
+CREATE TABLE IF NOT EXISTS t_cf_option (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    opt_type    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    norm_name   TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 100,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted_at  TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cf_option_ledger_active
+    ON t_cf_option (ledger_code, opt_type, is_active, sort_order, name);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_option_ledger_type_norm_active
+    ON t_cf_option (ledger_code, opt_type, norm_name)
+    WHERE is_active = TRUE;
