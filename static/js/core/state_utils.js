@@ -262,6 +262,7 @@ function go(v){
     if(v==="wlt")renderWltKpis(wltFiltered());
     if(v==="withdraw")renderWdKpis(wdFiltered());
     if(v==="cashflow"&&typeof renderCfKpis==="function")renderCfKpis();
+    if(v==="cf-summary"&&typeof renderCfSumKpis==="function")renderCfSumKpis();
   }catch(e){console.warn("kpi pre-render",e);}
   // 切到稅單相關頁時自動取最新（15 秒快取內不重讀，不會卡）
   const pendingOvBatch=v==="overview"&&typeof hasPendingOverviewBatchRefresh==="function"&&hasPendingOverviewBatchRefresh();
@@ -276,6 +277,7 @@ function go(v){
   if(v==="batch")loadBatchWithdraw(false);
   if(v==="withdraw")loadWithdrawList(false);
   if(v==="cashflow"&&typeof loadCashflow==="function")loadCashflow(false);
+  if(v==="cf-summary"&&typeof loadCfSummary==="function")loadCfSummary(false);
   if(v==="cf-subjects"&&typeof loadCfMeta==="function")loadCfMeta(false);
   if(v==="rate")loadRates(false);
   if(v==="gov"){loadGovActiveTab(false);}

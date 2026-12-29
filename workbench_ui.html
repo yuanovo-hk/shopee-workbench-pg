@@ -76,13 +76,17 @@
   </button>
 
   <div class="nav-label">收支管理</div>
-  <button class="nav" data-view="cashflow" data-group="收支管理" title="收支帳本">
+  <button class="nav" data-view="cashflow" data-group="收支管理" title="收支明細">
     <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
-    <span class="nav-t">收支帳本</span>
+    <span class="nav-t">收支明細</span>
   </button>
-  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="項目設定">
+  <button class="nav" data-view="cf-summary" data-group="收支管理" title="收支彙總">
+    <svg class="ic" aria-hidden="true" style="--c:#0E8A5F;--s:#E7F7EF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 13.5h11M4 11V7.5M8 11V4M12 11V6"/></svg>
+    <span class="nav-t">收支彙總</span>
+  </button>
+  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="收支設定">
     <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
-    <span class="nav-t">項目設定</span>
+    <span class="nav-t">收支設定</span>
   </button>
 
   <div class="nav-label">基礎資訊</div>
@@ -998,13 +1002,14 @@
     <div class="hint">資料來自 PostgreSQL「16 提領明細」。點任一列或操作按鈕可編輯／刪除；新增與異動會自動清除「批次提領」快取以重新彙算已提領與未提領金額。</div>
   </section>
 
-  <!-- ============ 收支帳本（收支流水帳 ＋ 月度彙總表 ＋ 憑證圖片上傳） ============ -->
+  <!-- ============ 收支明細（收支流水帳 ＋ 憑證圖片上傳） ============ -->
   <section class="view" id="v-cashflow">
     <div class="top">
-      <div><h1>收支帳本</h1>
-        <p>日常收入與支出流水帳，支援憑證圖片／PDF 上傳預覽、付款方式統計與營業項目／會計科目月度彙總。</p></div>
+      <div><h1>收支明細</h1>
+        <p>日常收入與支出流水帳，支援憑證圖片／PDF 上傳預覽、分級篩選與 CSV 匯出。</p></div>
       <div class="sp">
         <span class="chip" id="cfCount">—</span>
+        <button type="button" class="btn" id="cfGoSummary">查看收支彙總 →</button>
         <button type="button" class="btn" id="cfExport">匯出 CSV</button>
         <button type="button" class="btn pri" id="cfAdd">＋ 新增一筆</button>
       </div>
@@ -1014,120 +1019,148 @@
 
     <div class="card">
       <div class="card-h">
-        <div class="ov-ph-tabs" role="tablist" aria-label="收支帳本視角切換">
-          <button type="button" class="ov-ph-tab on" id="cfTabList" data-cf-view="list">收支流水帳</button>
-          <button type="button" class="ov-ph-tab" id="cfTabSum" data-cf-view="summary">月度彙總表</button>
+        <div class="ov-ph-tabs" id="cfTypeTabs" role="tablist" aria-label="收支類型快篩">
+          <button type="button" class="ov-ph-tab on" data-cf-type="">全部 <b id="cfTypeAll">0</b></button>
+          <button type="button" class="ov-ph-tab r" data-cf-type="支出">支出 <b id="cfTypeExp">0</b></button>
+          <button type="button" class="ov-ph-tab g" data-cf-type="收入">收入 <b id="cfTypeInc">0</b></button>
         </div>
         <span class="sub" id="cfSub">載入中…</span>
       </div>
 
-      <!-- 視角 A：收支流水帳（預設） -->
-      <div id="cfListPane">
-        <div class="filters" style="background:#fff;border-bottom:1px solid var(--line2)">
-          <div class="ov-ph-tabs" id="cfTypeTabs" role="tablist" aria-label="收支類型快篩">
-            <button type="button" class="ov-ph-tab on" data-cf-type="">全部 <b id="cfTypeAll">0</b></button>
-            <button type="button" class="ov-ph-tab r" data-cf-type="支出">支出 <b id="cfTypeExp">0</b></button>
-            <button type="button" class="ov-ph-tab g" data-cf-type="收入">收入 <b id="cfTypeInc">0</b></button>
-          </div>
-          <span class="found" id="cfListFound"></span>
-        </div>
-        <div class="filters">
-          <select id="cfYm"><option value="">全部年月</option></select>
-          <select id="cfProj"><option value="">全部項目</option></select>
-          <select id="cfSubj"><option value="">全部科目</option></select>
-          <select id="cfChan"><option value="">全部金流</option></select>
-          <select id="cfVouch"><option value="">全部憑證</option></select>
-          <select id="cfPayer"><option value="">全部支出人</option></select>
-          <select id="cfHasAtt">
-            <option value="">附件不限</option>
-            <option value="yes">有憑證圖片/PDF</option>
-            <option value="no">無憑證附件</option>
-          </select>
-          <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支出人／備註">
-          <button type="button" class="reset" id="cfReset">清除篩選</button>
-        </div>
-        <div class="tw"><table class="tight">
-          <thead><tr>
-            <th>歸屬年月</th><th>日期</th><th>代號</th><th>科目</th>
-            <th>摘要</th><th>憑證</th><th>收/支</th>
-            <th class="num">金額 (TWD)</th><th>金流</th>
-            <th>廠商</th><th>支出人</th><th>備註</th><th>操作</th>
-          </tr></thead>
-          <tbody id="tbCfList"></tbody>
-        </table></div>
-        <div class="empty" id="emCfList" style="display:none">沒有符合條件的收支明細</div>
-        <div class="filters" id="cfListPager" style="border-top:1px solid var(--line2)">
-          <button type="button" class="btn" id="cfListPrev">← 上一頁</button>
-          <span class="found" id="cfListPage" style="margin-left:0">第 1 頁</span>
-          <button type="button" class="btn" id="cfListNext">下一頁 →</button>
-          <span class="fl">每頁</span>
-          <select id="cfListSize">
-            <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
-          </select>
-          <span class="found" id="cfListRange"></span>
-        </div>
+      <div class="filters">
+        <select id="cfYm"><option value="">全部年月</option></select>
+        <select id="cfProj"><option value="">全部營業項目</option></select>
+        <select id="cfSubj"><option value="">全部科目</option></select>
+        <select id="cfChan"><option value="">全部金流</option></select>
+        <select id="cfVouch"><option value="">全部憑證</option></select>
+        <select id="cfPayer"><option value="">全部支出人</option></select>
+        <select id="cfHasAtt">
+          <option value="">附件不限</option>
+          <option value="yes">有憑證圖片/PDF</option>
+          <option value="no">無憑證附件</option>
+        </select>
+        <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支出人／備註">
+        <button type="button" class="reset" id="cfReset">清除篩選</button>
+        <span class="found" id="cfListFound"></span>
       </div>
-
-      <!-- 視角 B：月度彙總表（付款方式總額 ＋ 營業項目結餘 ＋ 會計科目彙總） -->
-      <div id="cfSumPane" style="display:none">
-        <div class="filters">
-          <select id="cfSumYm"><option value="">全部年月</option></select>
-          <input id="cfSumQ" placeholder="搜尋項目代號／會計科目">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);cursor:pointer">
-            <input type="checkbox" id="cfSumNonZero" checked> 僅顯示有發生額
-          </label>
-          <button type="button" class="reset" id="cfSumReset">清除篩選</button>
-          <span class="found" id="cfSumFound"></span>
-        </div>
-
-        <div class="cf-ch-grid" id="cfChannelGrid"></div>
-
-        <div class="cf-sum-split">
-          <div class="cf-sub-card">
-            <div class="card-h">
-              <h3>營業項目結餘表（A～Y）</h3>
-              <span class="sub">點任一列可下鑽該營業項目之收支流水明細</span>
-            </div>
-            <div class="tw"><table>
-              <thead><tr>
-                <th style="width:90px">項目代號</th><th>營業項目</th>
-                <th class="num">收入</th><th class="num">支出</th>
-                <th class="num">結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
-              </tr></thead>
-              <tbody id="tbCfProjSum"></tbody>
-            </table></div>
-            <div class="empty" id="emCfProjSum" style="display:none">沒有符合條件的營業項目彙總</div>
-          </div>
-
-          <div class="cf-sub-card">
-            <div class="card-h">
-              <h3>會計科目彙總表</h3>
-              <span class="sub">點任一列可下鑽該會計科目之收支流水明細</span>
-            </div>
-            <div class="tw"><table>
-              <thead><tr>
-                <th style="width:110px">科目代碼</th><th>會計科目</th><th style="width:120px">歸屬項目</th>
-                <th class="num">收入</th><th class="num">支出</th>
-                <th class="num">淨額（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
-              </tr></thead>
-              <tbody id="tbCfSubjSum"></tbody>
-            </table></div>
-            <div class="empty" id="emCfSubjSum" style="display:none">沒有符合條件的會計科目彙總</div>
-          </div>
-        </div>
+      <div class="tw"><table class="tight">
+        <thead><tr>
+          <th>歸屬年月</th><th>日期</th><th>代號</th><th>科目</th>
+          <th>摘要</th><th>憑證</th><th>收/支</th>
+          <th class="num">金額 (TWD)</th><th>金流</th>
+          <th>廠商</th><th>支出人</th><th>備註</th><th>操作</th>
+        </tr></thead>
+        <tbody id="tbCfList"></tbody>
+      </table></div>
+      <div class="empty" id="emCfList" style="display:none">沒有符合條件的收支明細</div>
+      <div class="filters" id="cfListPager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="cfListPrev">← 上一頁</button>
+        <span class="found" id="cfListPage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="cfListNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="cfListSize">
+          <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
+        </select>
+        <span class="found" id="cfListRange"></span>
       </div>
     </div>
     <div class="hint">說明：點任一流水帳列可開啟編輯並上傳／預覽憑證圖片或 PDF（編輯抽屜內支援直接拖放檔案或 Ctrl+V 貼上截圖）；若該歸屬月份已於「系統設定 → 月度關帳鎖定」鎖定，將自動禁止異動。</div>
   </section>
 
-  <!-- ============ 項目設定（方案 A：頂部極簡 3 行膠囊條 ＋ 主體左右分級聯動） ============ -->
+  <!-- ============ 收支彙總（獨立統計頁：按年／按月／按營業項目／按會計科目查詢統計） ============ -->
+  <section class="view" id="v-cf-summary">
+    <div class="top">
+      <div><h1>收支彙總</h1>
+        <p>支援按年、按月、按營業項目、按會計科目多維查詢統計；點擊任一統計卡片或列可直接下鑽至「收支明細」。</p></div>
+      <div class="sp">
+        <span class="chip" id="cfSumCount">—</span>
+        <button type="button" class="btn" id="cfSumGoDetail">← 返回收支明細</button>
+        <button type="button" class="btn" id="cfSumExport">匯出彙總 CSV</button>
+      </div>
+    </div>
+
+    <div class="kpis kbx" id="cfSumKpis"></div>
+
+    <div class="card">
+      <div class="card-h">
+        <h2>查詢條件與付款方式統計</h2>
+        <span class="sub" id="cfSumSub">載入中…</span>
+      </div>
+      <div class="filters">
+        <select id="cfSumYear"><option value="">全部年份</option></select>
+        <select id="cfSumYm"><option value="">全部月份</option></select>
+        <select id="cfSumProj"><option value="">全部營業項目</option></select>
+        <select id="cfSumSubj"><option value="">全部會計科目</option></select>
+        <input id="cfSumQ" placeholder="關鍵字篩選項目／科目">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);cursor:pointer">
+          <input type="checkbox" id="cfSumNonZero" checked> 僅顯示有發生額
+        </label>
+        <button type="button" class="reset" id="cfSumReset">清除篩選</button>
+        <span class="found" id="cfSumFound"></span>
+      </div>
+
+      <div class="cf-ch-grid" id="cfChannelGrid"></div>
+
+      <div class="cf-sum-split">
+        <div class="cf-sub-card">
+          <div class="card-h">
+            <h3>按月收支統計</h3>
+            <span class="sub">點任一月份可直接下鑽該月份之「收支明細」</span>
+          </div>
+          <div class="tw"><table>
+            <thead><tr>
+              <th style="width:120px">歸屬年月</th>
+              <th class="num">收入</th><th class="num">支出</th>
+              <th class="num">淨結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
+            </tr></thead>
+            <tbody id="tbCfMonthSum"></tbody>
+          </table></div>
+          <div class="empty" id="emCfMonthSum" style="display:none">沒有符合條件的月份統計</div>
+        </div>
+
+        <div class="cf-sub-card">
+          <div class="card-h">
+            <h3>按營業項目彙總（A～Y）</h3>
+            <span class="sub">點任一列可下鑽該營業項目之「收支明細」</span>
+          </div>
+          <div class="tw"><table>
+            <thead><tr>
+              <th style="width:90px">項目代號</th><th>營業項目</th>
+              <th class="num">收入</th><th class="num">支出</th>
+              <th class="num">結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
+            </tr></thead>
+            <tbody id="tbCfProjSum"></tbody>
+          </table></div>
+          <div class="empty" id="emCfProjSum" style="display:none">沒有符合條件的營業項目彙總</div>
+        </div>
+
+        <div class="cf-sub-card">
+          <div class="card-h">
+            <h3>按會計科目彙總</h3>
+            <span class="sub">點任一列可下鑽該會計科目之「收支明細」</span>
+          </div>
+          <div class="tw"><table>
+            <thead><tr>
+              <th style="width:110px">科目代碼</th><th>會計科目</th><th style="width:130px">歸屬項目</th>
+              <th class="num">收入</th><th class="num">支出</th>
+              <th class="num">淨額（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
+            </tr></thead>
+            <tbody id="tbCfSubjSum"></tbody>
+          </table></div>
+          <div class="empty" id="emCfSubjSum" style="display:none">沒有符合條件的會計科目彙總</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 收支設定（方案 A：頂部極簡 3 行膠囊條 ＋ 主體左右分級聯動） ============ -->
   <section class="view" id="v-cf-subjects">
     <div class="top">
-      <div><h1>項目設定</h1>
+      <div><h1>收支設定</h1>
         <p>一屏管理支出人、金流、憑證與營業項目（一級）／會計科目（二級聯動）；停用採軟刪除不影響歷史帳目。</p></div>
       <div class="sp">
         <span class="chip" id="cfMetaCount">—</span>
-        <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支帳本</button>
+        <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支明細</button>
       </div>
     </div>
 

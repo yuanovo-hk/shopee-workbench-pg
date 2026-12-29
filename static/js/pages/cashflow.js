@@ -1,5 +1,5 @@
 /* ================================================================
-   收支管理（收支帳本：流水帳＋月度彙總＋憑證圖片上傳預覽 ＋ 科目管理）
+   收支管理（收支明細 ＋ 收支彙總 ＋ 收支設定）
    ================================================================ */
 const CF = {
   view: "list",        // "list" | "summary"
@@ -186,10 +186,40 @@ function fillCfSubjFilter(projCode = "", keepSubj = null) {
   }
 }
 
+function fillCfSumYmFilter(year = "", keepYm = null) {
+  const el = document.getElementById("cfSumYm");
+  if (!el) return;
+  const targetCur = keepYm !== null ? keepYm : el.value;
+  const ymFmt = ym => (ym && ym.length === 6 ? `${ym.slice(0, 4)}-${ym.slice(4)}` : ym);
+  const filtered = year ? CF.yms.filter(y => String(y).startsWith(year)) : CF.yms;
+  const lbl = year ? `${year} 年全部月份` : "全部月份";
+  el.innerHTML = `<option value="">${esc(lbl)}</option>` +
+    filtered.map(y => `<option value="${esc(y)}">${esc(ymFmt(y))}</option>`).join("");
+  if (targetCur && filtered.includes(targetCur)) el.value = targetCur;
+  else el.value = "";
+}
+
+function fillCfSumSubjFilter(projCode = "", keepSubj = null) {
+  const el = document.getElementById("cfSumSubj");
+  if (!el) return;
+  const targetCur = keepSubj !== null ? keepSubj : el.value;
+  const allSubjs = _allCfSubjectsForFilter();
+  const filtered = projCode ? allSubjs.filter(s => s.project_code === projCode) : allSubjs;
+  const lbl = projCode ? `此項目全部科目（${filtered.length}）` : "全部會計科目";
+  el.innerHTML = `<option value="">${esc(lbl)}</option>` +
+    filtered.map(s => `<option value="${esc(s.code)}">${esc(s.label)}</option>`).join("");
+  if (targetCur && filtered.some(s => s.code === targetCur)) el.value = targetCur;
+  else el.value = "";
+}
+
 function fillCfFilters() {
   const ymFmt = ym => (ym && ym.length === 6 ? `${ym.slice(0, 4)}-${ym.slice(4)}` : ym);
   _fillCfSelect("cfYm", "全部年月", CF.yms, y => ({ v: y, t: ymFmt(y) }));
-  _fillCfSelect("cfSumYm", "全部年月", CF.yms, y => ({ v: y, t: ymFmt(y) }));
+
+  // 收支彙總：年份 → 月份聯動
+  const years = [...new Set(CF.yms.map(y => String(y).slice(0, 4)).filter(y => y.length === 4))].sort().reverse();
+  _fillCfSelect("cfSumYear", "全部年份", years, y => ({ v: y, t: `${y} 年` }));
+  fillCfSumYmFilter(document.getElementById("cfSumYear")?.value || "");
 
   // 一級：營業項目下拉（包含啟用與歷史有帳目的項目）
   const projMap = new Map();
@@ -197,10 +227,11 @@ function fillCfFilters() {
   CF.items.forEach(it => { if (it.project_code && !projMap.has(it.project_code)) projMap.set(it.project_code, it.project_label || it.project_code); });
   const projList = [...projMap.entries()].map(([v, t]) => ({ v, t }));
   _fillCfSelect("cfProj", "全部營業項目", projList, x => x);
+  _fillCfSelect("cfSumProj", "全部營業項目", projList, x => x);
 
   // 二級：會計科目下拉（依目前所選營業項目聯動）
-  const curProj = document.getElementById("cfProj")?.value || "";
-  fillCfSubjFilter(curProj);
+  fillCfSubjFilter(document.getElementById("cfProj")?.value || "");
+  fillCfSumSubjFilter(document.getElementById("cfSumProj")?.value || "");
 
   _fillCfSelect("cfChan", "全部金流", CF.allChannels.length ? CF.allChannels : CF.channels, c => ({ v: c, t: c }));
   _fillCfSelect("cfVouch", "全部憑證", CF.allVouchers.length ? CF.allVouchers : CF.vouchers, v => ({ v: v, t: v }));
@@ -240,14 +271,20 @@ function cfListFiltered() {
 }
 
 function cfSumSourceItems() {
+  const year = document.getElementById("cfSumYear")?.value || "";
   const ym = document.getElementById("cfSumYm")?.value || "";
-  return ym ? CF.items.filter(it => it.ym === ym) : CF.items;
+  const proj = document.getElementById("cfSumProj")?.value || "";
+  const subj = document.getElementById("cfSumSubj")?.value || "";
+  return CF.items.filter(it => {
+    if (ym && it.ym !== ym) return false;
+    if (!ym && year && !String(it.ym || "").startsWith(year)) return false;
+    if (proj && it.project_code !== proj) return false;
+    if (subj && it.subject_code !== subj) return false;
+    return true;
+  });
 }
 
-function renderCfKpis() {
-  const el = document.getElementById("cfKpis");
-  if (!el) return;
-  const rows = CF.view === "summary" ? cfSumSourceItems() : cfListFiltered();
+function _buildCfKpiCardsHtml(rows) {
   let inc = 0, exp = 0, incN = 0, expN = 0, attEntryN = 0;
   const projs = new Set(), subjs = new Set();
   rows.forEach(r => {
@@ -260,7 +297,7 @@ function renderCfKpis() {
   });
   const net = inc - exp;
   const totN = incN + expN;
-  el.innerHTML =
+  return (
     kpiCard({
       ttl: "總收入 (TWD)", c: "#0E8A5F", s: "#E7F7EF", ic: KIC.coin, vc: "var(--green-ink)",
       val: totN ? cfFmt(inc, false) : "—", pc: "g", pill: `${incN} 筆收入`,
@@ -282,7 +319,20 @@ function renderCfKpis() {
       ttl: "帳目與憑證", c: "#0891B2", s: "#E6F6FA", ic: KIC.doc, vc: "var(--ink)",
       val: `${totN} 筆`, pc: "b", pill: `${attEntryN} 筆附憑證`,
       side: totN ? `涵蓋 ${projs.size} 個項目、${subjs.size} 個科目` : "尚無收支資料",
-    });
+    })
+  );
+}
+
+function renderCfKpis() {
+  const el = document.getElementById("cfKpis");
+  if (!el) return;
+  el.innerHTML = _buildCfKpiCardsHtml(cfListFiltered());
+}
+
+function renderCfSumKpis() {
+  const el = document.getElementById("cfSumKpis");
+  if (!el) return;
+  el.innerHTML = _buildCfKpiCardsHtml(cfSumSourceItems());
 }
 
 function renderCfList() {
@@ -362,13 +412,26 @@ function renderCfList() {
 }
 
 function renderCfSummary() {
+  renderCfSumKpis();
+  const year = document.getElementById("cfSumYear")?.value || "";
   const ym = document.getElementById("cfSumYm")?.value || "";
+  const proj = document.getElementById("cfSumProj")?.value || "";
+  const subj = document.getElementById("cfSumSubj")?.value || "";
   const q = (document.getElementById("cfSumQ")?.value || "").trim().toLowerCase();
   const onlyNonZero = !!document.getElementById("cfSumNonZero")?.checked;
   const items = cfSumSourceItems();
 
+  const scopeParts = [];
+  if (ym) scopeParts.push(`${ym.slice(0, 4)}-${ym.slice(4)}`);
+  else if (year) scopeParts.push(`${year} 年`);
+  else scopeParts.push("全部期間");
+  if (proj) scopeParts.push(`項目 ${proj}`);
+  if (subj) scopeParts.push(`科目 ${subj}`);
+
   const found = document.getElementById("cfSumFound");
-  if (found) found.textContent = `${ym ? `${ym.slice(0, 4)}-${ym.slice(4)}` : "全部月份"} · 共 ${items.length} 筆流水`;
+  if (found) found.textContent = `${scopeParts.join(" · ")} · 共 ${items.length} 筆`;
+  const sumCnt = document.getElementById("cfSumCount");
+  if (sumCnt) sumCnt.textContent = `${items.length} 筆統計中`;
 
   // 1. 付款方式總額
   const chMap = new Map();
@@ -386,7 +449,7 @@ function renderCfSummary() {
   const chGrid = document.getElementById("cfChannelGrid");
   if (chGrid) {
     const cards = [...chMap.values()].map(o => `
-      <div class="cf-ch-card" data-cf-drill-chan="${esc(o.channel)}" title="點擊查看「${esc(o.channel)}」流水明細">
+      <div class="cf-ch-card" data-cf-drill-chan="${esc(o.channel)}" title="點擊查看「${esc(o.channel)}」收支明細">
         <div class="cf-ch-name"><span>${esc(o.channel)}</span><span class="tag n">${o.n} 筆</span></div>
         <div class="cf-ch-exp">${cfFmt(o.exp, false)}</div>
         <div class="cf-ch-meta"><span>支出</span><span>收入 ${cfFmt(o.inc, false)}</span></div>
@@ -400,9 +463,55 @@ function renderCfSummary() {
     chGrid.innerHTML = cards + totCard;
   }
 
-  // 2. 營業項目結餘表
+  // 2. 按月收支統計表
+  const mAgg = new Map();
+  items.forEach(it => {
+    const m = it.ym || "未分類";
+    if (!mAgg.has(m)) mAgg.set(m, { ym: m, inc: 0, exp: 0, n: 0 });
+    const o = mAgg.get(m);
+    const a = Number(it.amount || 0);
+    o.n++;
+    if (it.txn_type === "收入") o.inc += a;
+    else o.exp += a;
+  });
+  const mRows = [...mAgg.values()].sort((a, b) => b.ym.localeCompare(a.ym));
+  const tbM = document.getElementById("tbCfMonthSum");
+  const emM = document.getElementById("emCfMonthSum");
+  if (tbM) {
+    if (!mRows.length) {
+      tbM.innerHTML = "";
+      if (emM) emM.style.display = "block";
+    } else {
+      if (emM) emM.style.display = "none";
+      let tInc = 0, tExp = 0, tN = 0;
+      const bodyHtml = mRows.map(o => {
+        tInc += o.inc; tExp += o.exp; tN += o.n;
+        const lbl = o.ym.length === 6 ? `${o.ym.slice(0, 4)}-${o.ym.slice(4)}` : o.ym;
+        return `<tr data-cf-drill-ym="${esc(o.ym)}" style="cursor:pointer">
+          <td class="mono"><b>${esc(lbl)}</b></td>
+          <td class="num mono" style="color:var(--green-ink)">${cfFmt(o.inc)}</td>
+          <td class="num mono" style="color:var(--red-ink)">${cfFmt(o.exp)}</td>
+          <td class="num mono">${cfFmtSigned(o.inc - o.exp)}</td>
+          <td class="num">${o.n}</td>
+          <td><button type="button" class="btn sm" data-cf-drill-ym="${esc(o.ym)}">看明細</button></td>
+        </tr>`;
+      }).join("");
+      const totHtml = `<tr style="background:#FAF9FF;font-weight:700">
+        <td>合計（${mRows.length} 個月）</td>
+        <td class="num mono" style="color:var(--green-ink)">${cfFmt(tInc, false)}</td>
+        <td class="num mono" style="color:var(--red-ink)">${cfFmt(tExp, false)}</td>
+        <td class="num mono">${cfFmtSigned(tInc - tExp)}</td>
+        <td class="num">${tN}</td>
+        <td></td>
+      </tr>`;
+      tbM.innerHTML = bodyHtml + totHtml;
+    }
+  }
+
+  // 3. 營業項目結餘表
   const projAgg = new Map();
   CF.projects.forEach(p => {
+    if (proj && p.code !== proj) return;
     projAgg.set(p.code, { code: p.code, name: p.name, label: p.label, inc: 0, exp: 0, n: 0, sort: p.sort_order });
   });
   items.forEach(it => {
@@ -454,9 +563,11 @@ function renderCfSummary() {
     }
   }
 
-  // 3. 會計科目彙總表
+  // 4. 會計科目彙總表
   const subjAgg = new Map();
   CF.subjects.forEach(s => {
+    if (proj && s.project_code !== proj) return;
+    if (subj && s.code !== subj) return;
     subjAgg.set(s.code, {
       code: s.code, name: s.name, project_code: s.project_code, project_label: s.project_label,
       inc: 0, exp: 0, n: 0, sort: s.sort_order,
@@ -517,28 +628,91 @@ function renderCfSummary() {
 }
 
 function renderCashflow() {
-  const isSum = CF.view === "summary";
-  document.getElementById("cfTabList")?.classList.toggle("on", !isSum);
-  document.getElementById("cfTabSum")?.classList.toggle("on", isSum);
-  const lp = document.getElementById("cfListPane");
-  const sp = document.getElementById("cfSumPane");
-  if (lp) lp.style.display = isSum ? "none" : "";
-  if (sp) sp.style.display = isSum ? "" : "none";
   renderCfKpis();
-  if (isSum) renderCfSummary();
-  else renderCfList();
+  renderCfList();
+  if (document.getElementById("v-cf-summary")?.classList.contains("on")) {
+    renderCfSummary();
+  }
+}
+
+async function loadCfSummary(force = false) {
+  await loadCashflow(force);
+  renderCfSummary();
+}
+
+function exportCfSummaryCsv() {
+  const items = cfSumSourceItems();
+  if (!items.length) { toast("目前篩選條件沒有可匯出的彙總資料", true); return; }
+  const escCsv = v => {
+    const s = String(v == null ? "" : v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [];
+  // 1. 按月統計
+  lines.push("【按月收支統計】");
+  lines.push(["歸屬年月", "收入(TWD)", "支出(TWD)", "淨結餘(TWD)", "筆數"].join(","));
+  const mMap = new Map();
+  items.forEach(it => {
+    const m = it.ym || "未分類";
+    if (!mMap.has(m)) mMap.set(m, { ym: m, inc: 0, exp: 0, n: 0 });
+    const o = mMap.get(m); o.n++;
+    if (it.txn_type === "收入") o.inc += Number(it.amount || 0); else o.exp += Number(it.amount || 0);
+  });
+  [...mMap.values()].sort((a, b) => b.ym.localeCompare(a.ym)).forEach(o => {
+    lines.push([o.ym, o.inc.toFixed(2), o.exp.toFixed(2), (o.inc - o.exp).toFixed(2), o.n].map(escCsv).join(","));
+  });
+
+  // 2. 按營業項目
+  lines.push("");
+  lines.push("【按營業項目彙總】");
+  lines.push(["項目代號", "營業項目", "收入(TWD)", "支出(TWD)", "結餘(TWD)", "筆數"].join(","));
+  const pMap = new Map();
+  items.forEach(it => {
+    const c = it.project_code || "未分類";
+    if (!pMap.has(c)) pMap.set(c, { code: c, name: it.project_name || "", inc: 0, exp: 0, n: 0 });
+    const o = pMap.get(c); o.n++;
+    if (it.txn_type === "收入") o.inc += Number(it.amount || 0); else o.exp += Number(it.amount || 0);
+  });
+  [...pMap.values()].sort((a, b) => a.code.localeCompare(b.code)).forEach(o => {
+    lines.push([o.code, o.name, o.inc.toFixed(2), o.exp.toFixed(2), (o.inc - o.exp).toFixed(2), o.n].map(escCsv).join(","));
+  });
+
+  // 3. 按會計科目
+  lines.push("");
+  lines.push("【按會計科目彙總】");
+  lines.push(["科目代碼", "會計科目", "歸屬項目", "收入(TWD)", "支出(TWD)", "淨額(TWD)", "筆數"].join(","));
+  const sMap = new Map();
+  items.forEach(it => {
+    const c = it.subject_code || "未分類";
+    if (!sMap.has(c)) sMap.set(c, { code: c, name: it.subject_name || "", proj: it.project_code || "", inc: 0, exp: 0, n: 0 });
+    const o = sMap.get(c); o.n++;
+    if (it.txn_type === "收入") o.inc += Number(it.amount || 0); else o.exp += Number(it.amount || 0);
+  });
+  [...sMap.values()].sort((a, b) => a.code.localeCompare(b.code)).forEach(o => {
+    lines.push([o.code, o.name, o.proj, o.inc.toFixed(2), o.exp.toFixed(2), (o.inc - o.exp).toFixed(2), o.n].map(escCsv).join(","));
+  });
+
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  const ym = document.getElementById("cfSumYm")?.value || document.getElementById("cfSumYear")?.value || "all";
+  a.href = URL.createObjectURL(blob);
+  a.download = `收支彙總_${ym}_${cfToday()}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 async function loadCashflow(force = false) {
   if (CF.loaded && !force) { renderCashflow(); return; }
   const seq = ++_cfReqSeq;
   const sub = document.getElementById("cfSub");
+  const sumSub = document.getElementById("cfSumSub");
   if (sub) sub.textContent = "載入中…";
+  if (sumSub) sumSub.textContent = "載入中…";
   try {
     const res = await fetch(`${API_BASE}/api/cashflow${force ? "?force=1" : ""}`, { cache: "no-store" });
     const d = await res.json();
     if (seq !== _cfReqSeq) return;
-    if (!d.ok) throw Error(d.error || "載入收支帳本失敗");
+    if (!d.ok) throw Error(d.error || "載入收支明細失敗");
     CF.items = d.items || [];
     CF.projects = d.projects || [];
     CF.allProjects = d.all_projects || CF.projects;
@@ -555,19 +729,20 @@ async function loadCashflow(force = false) {
     if (d.options) CF.options = d.options;
     CF.loaded = true;
     const cnt = document.getElementById("cfCount");
-    if (cnt) cnt.textContent = `${CF.items.length} 筆流水`;
+    if (cnt) cnt.textContent = `${CF.items.length} 筆明細`;
     if (sub) sub.textContent = `共 ${CF.items.length} 筆 · 更新於 ${d.ts || ""}`;
+    if (sumSub) sumSub.textContent = `更新於 ${d.ts || ""} · 點擊卡片或列可下鑽至收支明細`;
     fillCfFilters();
     renderCashflow();
   } catch (e) {
     if (seq !== _cfReqSeq) return;
     if (sub) sub.textContent = `載入失敗：${e.message}`;
+    if (sumSub) sumSub.textContent = `載入失敗：${e.message}`;
     toast(e.message, true);
   }
 }
 
 function cfDrillToList({ ym = "", proj = "", subj = "", chan = "" }) {
-  CF.view = "list";
   CF.txnType = "";
   CF.listPage = 0;
   let finalProj = proj;
@@ -584,6 +759,7 @@ function cfDrillToList({ ym = "", proj = "", subj = "", chan = "" }) {
   setVal("cfPayer", "");
   setVal("cfHasAtt", "");
   setVal("cfQ", "");
+  go("cashflow");
   renderCashflow();
 }
 
@@ -821,7 +997,7 @@ async function openCfEntryForm(recordId = "") {
 
   openDrawer(
     isEdit ? "編輯收支紀錄" : "新增收支紀錄",
-    isEdit ? `${existing.ym} · ${existing.subject_label}` : "寫入收支帳本並支援上傳憑證圖片／PDF",
+    isEdit ? `${existing.ym} · ${existing.subject_label}` : "寫入收支明細並支援上傳憑證圖片／PDF",
     html,
     async () => {
       const payload = {
@@ -912,7 +1088,7 @@ async function openCfEntryForm(recordId = "") {
     const hasInactiveOwn = existing && existing.project_code === pcode && !list.some(s => s.code === existing.subject_code);
     if (!list.length && !hasInactiveOwn) {
       subjEl.disabled = true;
-      subjEl.innerHTML = `<option value="">此項目尚無啟用科目（請先至科目管理新增）</option>`;
+      subjEl.innerHTML = `<option value="">此項目尚無啟用科目（請先至收支設定新增）</option>`;
       return;
     }
     subjEl.disabled = false;
@@ -1084,7 +1260,7 @@ function exportCfCsv() {
   const a = document.createElement("a");
   const ym = document.getElementById("cfYm")?.value || "all";
   a.href = URL.createObjectURL(blob);
-  a.download = `收支帳本_${ym}_${cfToday()}.csv`;
+  a.download = `收支明細_${ym}_${cfToday()}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -1257,7 +1433,7 @@ async function loadCfMeta(force = false) {
     const res = await fetch(`${API_BASE}/api/cashflow/meta${force ? "?force=1" : ""}`, { cache: "no-store" });
     const d = await res.json();
     if (seq !== _cfMetaReqSeq) return;
-    if (!d.ok) throw Error(d.error || "載入項目設定失敗");
+    if (!d.ok) throw Error(d.error || "載入收支設定失敗");
     CF.projects = d.projects || [];
     CF.subjects = d.subjects || [];
     CF.options = d.options || { payer: [], channel: [], voucher: [] };
@@ -1288,7 +1464,7 @@ function openCfOptionDrawer(optType, recordId) {
         <input type="number" id="cfOptDSort" value="${existing.sort_order}" min="0" max="999999">
       </div>
     </div>`;
-  openDrawer(`編輯${meta.label}選項`, "異動後即時同步至收支帳本選單（不改動歷史帳目原值）", html, async () => {
+  openDrawer(`編輯${meta.label}選項`, "異動後即時同步至收支明細選單（不改動歷史帳目原值）", html, async () => {
     const name = (document.getElementById("cfOptDName")?.value || "").trim();
     const sort_order = document.getElementById("cfOptDSort")?.value;
     if (!name) { toast(`請輸入${meta.label}名稱`, true); return false; }
@@ -1378,7 +1554,7 @@ function openCfSubjectDrawer(recordId = "") {
         <input type="number" id="cfSubjDSort" value="${existing ? existing.sort_order : 100}" min="0" max="999999">
       </div>
     </div>`;
-  openDrawer(isEdit ? `編輯會計科目 · ${existing.code}` : "新增會計科目", "異動後即時同步至收支帳本分級選單", html, async () => {
+  openDrawer(isEdit ? `編輯會計科目 · ${existing.code}` : "新增會計科目", "異動後即時同步至收支明細分級選單", html, async () => {
     const body = isEdit
       ? {
         record_id: existing.record_id,
@@ -1467,12 +1643,9 @@ function openCfProjectDrawer(recordId = "") {
 }
 
 /* ==================== 事件繫結 ==================== */
-document.querySelectorAll("[data-cf-view]").forEach(b => {
-  b.addEventListener("click", () => {
-    CF.view = b.dataset.cfView === "summary" ? "summary" : "list";
-    renderCashflow();
-  });
-});
+document.getElementById("cfGoSummary")?.addEventListener("click", () => go("cf-summary"));
+document.getElementById("cfSumGoDetail")?.addEventListener("click", () => go("cashflow"));
+document.getElementById("cfSumExport")?.addEventListener("click", exportCfSummaryCsv);
 
 document.querySelectorAll("#cfTypeTabs [data-cf-type]").forEach(b => {
   b.addEventListener("click", () => {
@@ -1536,30 +1709,81 @@ document.getElementById("tbCfList")?.addEventListener("click", e => {
   if (row) openCfEntryForm(row.dataset.cfRow);
 });
 
-// 視角 B 篩選與下鑽
-document.getElementById("cfSumYm")?.addEventListener("change", renderCashflow);
+// 收支彙總獨立頁：按年／按月／按營業項目／按會計科目聯動篩選與下鑽
+document.getElementById("cfSumYear")?.addEventListener("change", () => {
+  fillCfSumYmFilter(document.getElementById("cfSumYear")?.value || "");
+  renderCfSummary();
+});
+document.getElementById("cfSumYm")?.addEventListener("change", () => {
+  const ym = document.getElementById("cfSumYm")?.value || "";
+  const yEl = document.getElementById("cfSumYear");
+  if (ym && yEl && !yEl.value) {
+    yEl.value = ym.slice(0, 4);
+    fillCfSumYmFilter(ym.slice(0, 4), ym);
+  }
+  renderCfSummary();
+});
+document.getElementById("cfSumProj")?.addEventListener("change", () => {
+  fillCfSumSubjFilter(document.getElementById("cfSumProj")?.value || "");
+  renderCfSummary();
+});
+document.getElementById("cfSumSubj")?.addEventListener("change", () => {
+  const subj = document.getElementById("cfSumSubj")?.value || "";
+  const pEl = document.getElementById("cfSumProj");
+  if (subj && pEl && !pEl.value) {
+    const found = _allCfSubjectsForFilter().find(s => s.code === subj);
+    if (found && found.project_code) {
+      pEl.value = found.project_code;
+      fillCfSumSubjFilter(found.project_code, subj);
+    }
+  }
+  renderCfSummary();
+});
 document.getElementById("cfSumNonZero")?.addEventListener("change", renderCfSummary);
 document.getElementById("cfSumQ")?.addEventListener("input", renderCfSummary);
 document.getElementById("cfSumReset")?.addEventListener("click", () => {
-  const ym = document.getElementById("cfSumYm"); if (ym) ym.value = "";
-  const q = document.getElementById("cfSumQ"); if (q) q.value = "";
+  ["cfSumYear", "cfSumProj", "cfSumQ"].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = "";
+  });
+  fillCfSumYmFilter("", "");
+  fillCfSumSubjFilter("", "");
   const nz = document.getElementById("cfSumNonZero"); if (nz) nz.checked = true;
-  renderCashflow();
+  renderCfSummary();
 });
 document.getElementById("cfChannelGrid")?.addEventListener("click", e => {
   const card = e.target.closest("[data-cf-drill-chan]");
   if (!card) return;
-  cfDrillToList({ ym: document.getElementById("cfSumYm")?.value || "", chan: card.dataset.cfDrillChan || "" });
+  cfDrillToList({
+    ym: document.getElementById("cfSumYm")?.value || "",
+    proj: document.getElementById("cfSumProj")?.value || "",
+    subj: document.getElementById("cfSumSubj")?.value || "",
+    chan: card.dataset.cfDrillChan || "",
+  });
+});
+document.getElementById("tbCfMonthSum")?.addEventListener("click", e => {
+  const hit = e.target.closest("[data-cf-drill-ym]");
+  if (!hit) return;
+  cfDrillToList({
+    ym: hit.dataset.cfDrillYm || "",
+    proj: document.getElementById("cfSumProj")?.value || "",
+    subj: document.getElementById("cfSumSubj")?.value || "",
+  });
 });
 document.getElementById("tbCfProjSum")?.addEventListener("click", e => {
   const hit = e.target.closest("[data-cf-drill-proj]");
   if (!hit) return;
-  cfDrillToList({ ym: document.getElementById("cfSumYm")?.value || "", proj: hit.dataset.cfDrillProj || "" });
+  cfDrillToList({
+    ym: document.getElementById("cfSumYm")?.value || "",
+    proj: hit.dataset.cfDrillProj || "",
+  });
 });
 document.getElementById("tbCfSubjSum")?.addEventListener("click", e => {
   const hit = e.target.closest("[data-cf-drill-subj]");
   if (!hit) return;
-  cfDrillToList({ ym: document.getElementById("cfSumYm")?.value || "", subj: hit.dataset.cfDrillSubj || "" });
+  cfDrillToList({
+    ym: document.getElementById("cfSumYm")?.value || "",
+    subj: hit.dataset.cfDrillSubj || "",
+  });
 });
 
 // 項目設定三欄聯動事件
