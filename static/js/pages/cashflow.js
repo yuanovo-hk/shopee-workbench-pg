@@ -24,7 +24,7 @@ const CF = {
   listPage: 0,
   listSize: 20,
   metaSubjPage: 0,
-  metaSubjSize: 10,
+  metaSubjSize: 20,
 };
 
 let _cfReqSeq = 0;
@@ -1208,7 +1208,7 @@ function renderCfMeta() {
   const sFound = document.getElementById("cfMetaSubjFound");
   if (sFound) sFound.textContent = `${sRows.length} / ${totalInScope} 科目`;
 
-  const sz = CF.metaSubjSize || 10;
+  const sz = CF.metaSubjSize || 20;
   const totalPages = Math.max(1, Math.ceil(sRows.length / sz));
   if (CF.metaSubjPage >= totalPages) CF.metaSubjPage = totalPages - 1;
   if (CF.metaSubjPage < 0) CF.metaSubjPage = 0;
@@ -1633,7 +1633,7 @@ document.getElementById("cfMetaSubjNext")?.addEventListener("click", () => {
   renderCfMeta();
 });
 document.getElementById("cfMetaSubjSize")?.addEventListener("change", e => {
-  CF.metaSubjSize = Number(e.target.value) || 10;
+  CF.metaSubjSize = Number(e.target.value) || 20;
   CF.metaSubjPage = 0;
   renderCfMeta();
 });
