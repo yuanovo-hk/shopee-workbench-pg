@@ -235,7 +235,7 @@ function fillCfFilters() {
 
   _fillCfSelect("cfChan", "全部金流", CF.allChannels.length ? CF.allChannels : CF.channels, c => ({ v: c, t: c }));
   _fillCfSelect("cfVouch", "全部憑證", CF.allVouchers.length ? CF.allVouchers : CF.vouchers, v => ({ v: v, t: v }));
-  _fillCfSelect("cfPayer", "全部支出人", CF.allPayers.length ? CF.allPayers : CF.payers, p => ({ v: p, t: p }));
+  _fillCfSelect("cfPayer", "全部支付人", CF.allPayers.length ? CF.allPayers : CF.payers, p => ({ v: p, t: p }));
 }
 
 function cfListBase() {
@@ -863,7 +863,7 @@ async function openCfEntryForm(recordId = "") {
           <select id="cfFVouch">${vouchOptsHtml}</select>
         </div>
         <div>
-          <label>支出人</label>
+          <label>支付人</label>
           <select id="cfFPayer">${payerOptsHtml}</select>
         </div>
         <div>
@@ -1243,7 +1243,7 @@ async function deleteCfEntryAction(recordId) {
 function exportCfCsv() {
   const rows = cfListFiltered();
   if (!rows.length) { toast("目前沒有可匯出的收支明細", true); return; }
-  const headers = ["歸屬年月", "日期", "項目代號", "營業項目", "科目代碼", "科目名稱", "摘要", "憑證", "收/支", "金額(TWD)", "原幣幣別", "原幣金額", "匯率", "金流", "廠商", "支付者", "備註", "憑證附件數"];
+  const headers = ["歸屬年月", "日期", "項目代號", "營業項目", "科目代碼", "科目名稱", "摘要", "憑證", "收/支", "金額(TWD)", "原幣幣別", "原幣金額", "匯率", "金流", "廠商", "支付人", "備註", "憑證附件數"];
   const escCsv = v => {
     const s = String(v == null ? "" : v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -1265,9 +1265,9 @@ function exportCfCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-/* ==================== 項目設定（三欄並排：左營業項目 ｜ 中會計科目 ｜ 右支出人／金流／憑證） ==================== */
+/* ==================== 收支設定（方案 A：頂部 3 行膠囊條 ＋ 左右營業項目／會計科目） ==================== */
 const CF_OPT_META = {
-  payer: { label: "支出人", cntId: "cfOptCntPayer", chipsId: "cfOptChipsPayer", inputId: "cfOptInPayer" },
+  payer: { label: "支付人", cntId: "cfOptCntPayer", chipsId: "cfOptChipsPayer", inputId: "cfOptInPayer" },
   channel: { label: "金流", cntId: "cfOptCntChannel", chipsId: "cfOptChipsChannel", inputId: "cfOptInChannel" },
   voucher: { label: "憑證", cntId: "cfOptCntVoucher", chipsId: "cfOptChipsVoucher", inputId: "cfOptInVoucher" },
 };
@@ -1422,7 +1422,7 @@ function renderCfMeta() {
   if (prevBtn) prevBtn.disabled = CF.metaSubjPage <= 0;
   if (nextBtn) nextBtn.disabled = CF.metaSubjPage >= totalPages - 1;
 
-  // 第 3 欄（右）：支出人／金流／憑證
+  // 頂部膠囊條：支付人／金流／憑證
   renderCfOptionsCol();
 }
 
@@ -1791,7 +1791,7 @@ document.getElementById("cfMetaGoLedger")?.addEventListener("click", () => go("c
 document.getElementById("cfLeftAddProj")?.addEventListener("click", () => openCfProjectDrawer(""));
 document.getElementById("cfMetaAddSubjBtn")?.addEventListener("click", () => openCfSubjectDrawer(""));
 
-// 第 3 欄（右）：支出人／金流／憑證快速新增、改名、停用
+// 頂部膠囊條：支付人／金流／憑證快速新增、改名、停用
 Object.entries(CF_OPT_META).forEach(([ot, meta]) => {
   document.getElementById(meta.inputId)?.addEventListener("keydown", e => {
     if (e.key === "Enter") { e.preventDefault(); submitQuickCfOption(ot); }

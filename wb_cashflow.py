@@ -386,7 +386,7 @@ def fetch_cashflow(force=False):
 
 
 def fetch_cf_meta(force=False):
-    """讀取項目設定頁所需之營業項目、會計科目與記帳選項（支出人／金流／憑證）。"""
+    """讀取收支設定頁所需之營業項目、會計科目與記帳選項（支付人／金流／憑證）。"""
     b = _B()
     ck = "cashflow_meta"
     if not force:

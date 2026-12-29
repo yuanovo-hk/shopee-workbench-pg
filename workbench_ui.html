@@ -1076,13 +1076,13 @@
         <select id="cfSubj"><option value="">全部科目</option></select>
         <select id="cfChan"><option value="">全部金流</option></select>
         <select id="cfVouch"><option value="">全部憑證</option></select>
-        <select id="cfPayer"><option value="">全部支出人</option></select>
+        <select id="cfPayer"><option value="">全部支付人</option></select>
         <select id="cfHasAtt">
           <option value="">附件不限</option>
           <option value="yes">有憑證圖片/PDF</option>
           <option value="no">無憑證附件</option>
         </select>
-        <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支出人／備註">
+        <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支付人／備註">
         <button type="button" class="reset" id="cfReset">清除篩選</button>
         <span class="found" id="cfListFound"></span>
       </div>
@@ -1091,7 +1091,7 @@
           <th>歸屬年月</th><th>日期</th><th>代號</th><th>科目</th>
           <th>摘要</th><th>憑證</th><th>收/支</th>
           <th class="num">金額 (TWD)</th><th>金流</th>
-          <th>廠商</th><th>支出人</th><th>備註</th><th>操作</th>
+          <th>廠商</th><th>支付人</th><th>備註</th><th>操作</th>
         </tr></thead>
         <tbody id="tbCfList"></tbody>
       </table></div>
@@ -1200,20 +1200,20 @@
   <section class="view" id="v-cf-subjects">
     <div class="top">
       <div><h1>收支設定</h1>
-        <p>一屏管理支出人、金流、憑證與營業項目（一級）／會計科目（二級聯動）；停用採軟刪除不影響歷史帳目。</p></div>
+        <p>一屏管理支付人、金流、憑證與營業項目（一級）／會計科目（二級聯動）；停用採軟刪除不影響歷史帳目。</p></div>
       <div class="sp">
         <span class="chip" id="cfMetaCount">—</span>
         <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支明細</button>
       </div>
     </div>
 
-    <!-- 頂部：3 行極簡膠囊條（支出人／金流／憑證） -->
+    <!-- 頂部：3 行極簡膠囊條（支付人／金流／憑證） -->
     <div class="card cf-opt-bar-card">
       <div class="cf-opt-row">
-        <div class="cf-opt-row-h"><span>支出人</span><span class="tag n" id="cfOptCntPayer">0</span></div>
+        <div class="cf-opt-row-h"><span>支付人</span><span class="tag n" id="cfOptCntPayer">0</span></div>
         <div class="cf-opt-chips" id="cfOptChipsPayer"></div>
         <div class="cf-opt-inline-add">
-          <input id="cfOptInPayer" placeholder="新增支出人按 Enter" maxlength="40">
+          <input id="cfOptInPayer" placeholder="新增支付人按 Enter" maxlength="40">
           <button type="button" class="btn pri sm" data-cf-opt-add="payer">＋</button>
         </div>
       </div>

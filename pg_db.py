@@ -7072,7 +7072,7 @@ CF_VOUCHER_TYPES = ("無", "收據", "發票")
 CF_CHANNELS = ("零用金", "信用卡", "存/匯", "現金", "支付寶", "其他")
 CF_PAYERS = ("BOSS", "岑", "A")
 CF_OPTION_TYPES = {
-    "payer": ("支出人", "payer", CF_PAYERS),
+    "payer": ("支付人", "payer", CF_PAYERS),
     "channel": ("金流", "channel", CF_CHANNELS),
     "voucher": ("憑證", "voucher", CF_VOUCHER_TYPES),
 }
@@ -8118,12 +8118,12 @@ def delete_cf_attachment(ledger, record_id, token, operator="管理者"):
 def _cf_clean_opt_type(raw):
     ot = str(raw or "").strip().lower()
     if ot not in CF_OPTION_TYPES:
-        raise ValueError("選項類型僅支援：payer（支出人）、channel（金流）、voucher（憑證）")
+        raise ValueError("選項類型僅支援：payer（支付人）、channel（金流）、voucher（憑證）")
     return ot
 
 
 def list_cf_options(ledger, opt_type=None, include_inactive=False):
-    """列出收支記帳選項（支出人／金流／憑證），附歷史收支引用筆數。"""
+    """列出收支記帳選項（支付人／金流／憑證），附歷史收支引用筆數。"""
     filter_ot = _cf_clean_opt_type(opt_type) if opt_type else None
     pool = get_pool()
     with pool.connection() as conn:
