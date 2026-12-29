@@ -58,7 +58,7 @@ def _enrich_attachment(record_id, att):
 def _enrich_entry(item, proj_map):
     rid = item.get("record_id") or ""
     pcode = item.get("project_code") or ""
-    pname = proj_map.get(pcode, "")
+    pname = str(item.get("project_name") or "").strip() or proj_map.get(pcode, "")
     raw_atts = item.get("attachments") or []
     atts = []
     for a in raw_atts:
@@ -106,11 +106,23 @@ def validate_cf_entry_payload(rec):
     if not dt:
         return None, "日期必填且格式須為 YYYY-MM-DD"
 
-    ym_raw = re.sub(r"[^0-9]", "", str(rec.get("ym") or rec.get("ym_key") or ""))[:6]
-    ym = ym_raw if len(ym_raw) == 6 else dt.replace("-", "")[:6]
-    if not re.fullmatch(r"20\d{2}(0[1-9]|1[0-2])", ym):
-        return None, "歸屬年月格式須為 YYYYMM（例：202611）"
+    raw_ym_val = rec.get("ym") if ("ym" in rec and rec.get("ym") is not None) else rec.get("ym_key")
+    raw_ym_str = str(raw_ym_val or "").strip()
+    if not raw_ym_str:
+        ym = dt.replace("-", "")[:6]
+    else:
+        m_ym = re.fullmatch(r"(20\d{2})[-/]?(0[1-9]|1[0-2])", raw_ym_str)
+        if not m_ym:
+            return None, "歸屬年月格式錯誤，請輸入有效的 YYYYMM 或 YYYY-MM（例：202611，留空則依日期推導）"
+        ym = m_ym.group(1) + m_ym.group(2)
 
+    project_code = str(rec.get("project_code") or "").strip().upper()[:10]
+    subject_record_id = str(rec.get("subject_record_id") or "").strip()[:60]
+    keep_subject_snapshot = (
+        bool(rec["keep_subject_snapshot"])
+        if ("keep_subject_snapshot" in rec and rec.get("keep_subject_snapshot") is not None)
+        else None
+    )
     subject_code = str(rec.get("subject_code") or "").strip().upper()
     if not subject_code:
         return None, "請選擇會計科目"
@@ -134,18 +146,28 @@ def validate_cf_entry_payload(rec):
     except ValueError as e:
         return None, str(e)
 
+    amount_mode = str(rec.get("amount_mode") or "").strip().lower()
     if orig_amt is not None and orig_amt <= 0:
         return None, "原幣金額須大於 0"
     if fx_rate is not None and fx_rate <= 0:
         return None, "匯率須大於 0"
     if not orig_cur:
+        if amount_mode == "auto_fx":
+            return None, "外幣自動換算模式須選擇原幣幣別並填寫原幣金額與匯率"
         orig_amt = None
         fx_rate = None
     elif orig_amt is not None and fx_rate is None:
         return None, "填寫外幣原幣金額時，請一併填寫匯率"
+    elif orig_amt is None and fx_rate is not None:
+        return None, "填寫外幣匯率時，請一併填寫原幣金額"
+    elif orig_amt is None and fx_rate is None:
+        if amount_mode == "auto_fx":
+            return None, "外幣自動換算模式須填寫原幣金額與匯率"
+        orig_cur = ""
 
     raw_amount = rec.get("amount")
-    if (raw_amount is None or str(raw_amount).strip() == "") and orig_amt is not None and fx_rate is not None:
+    has_fx_pair = bool(orig_cur) and (orig_amt is not None) and (fx_rate is not None)
+    if has_fx_pair and (amount_mode == "auto_fx" or raw_amount is None or str(raw_amount).strip() == ""):
         amount = (orig_amt * fx_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     else:
         try:
@@ -160,15 +182,20 @@ def validate_cf_entry_payload(rec):
     vendor = str(rec.get("vendor") or "").strip()[:100]
     payer = str(rec.get("payer") or "").strip()[:60]
     note = str(rec.get("note") or "").strip()[:500]
+    client_request_id = str(rec.get("client_request_id") or "").strip()[:80]
 
     return {
         "ym_key": ym,
         "entry_date": dt,
+        "project_code": project_code,
+        "subject_record_id": subject_record_id,
+        "keep_subject_snapshot": keep_subject_snapshot,
         "subject_code": subject_code,
         "summary": summary,
         "voucher": voucher,
         "txn_type": txn_type,
         "amount": amount,
+        "amount_mode": "auto_fx" if (has_fx_pair and (amount_mode == "auto_fx" or raw_amount is None or str(raw_amount).strip() == "")) else "manual",
         "orig_cur": orig_cur,
         "orig_amt": orig_amt,
         "fx_rate": fx_rate,
@@ -176,6 +203,7 @@ def validate_cf_entry_payload(rec):
         "vendor": vendor,
         "payer": payer,
         "note": note,
+        "client_request_id": client_request_id,
     }, None
 
 
@@ -201,13 +229,13 @@ def build_cashflow_summary(items, projects=None, subjects=None, ym=""):
             proj_meta.setdefault(c, p.get("name") or "")
             proj_order.setdefault(c, (int(p.get("sort_order") or 100), idx, c))
 
-    subj_meta = {}
     subj_order = {}
     for idx, s in enumerate(subjects or []):
         c = s.get("code") or ""
+        pc = s.get("project_code") or ""
+        nm = s.get("name") or ""
         if c:
-            subj_meta.setdefault(c, (s.get("name") or "", s.get("project_code") or ""))
-            subj_order.setdefault(c, (int(s.get("sort_order") or 100), idx, c))
+            subj_order.setdefault((pc, c, nm), (int(s.get("sort_order") or 100), idx, c, pc, nm))
 
     proj_agg = {}
     subj_agg = {}
@@ -232,41 +260,47 @@ def build_cashflow_summary(items, projects=None, subjects=None, ym=""):
             ch_map[ch]["expense"] += amt
 
         pcode = it.get("project_code") or "未分類"
-        if pcode not in proj_agg:
-            pname = proj_meta.get(pcode) or it.get("project_name") or ""
-            proj_agg[pcode] = {
+        pname = str(it.get("project_name") or "").strip() or proj_meta.get(pcode) or ""
+        plabel = f"{pcode}{pname}" if pname else pcode
+        pkey = (pcode, pname)
+        if pkey not in proj_agg:
+            proj_agg[pkey] = {
                 "code": pcode,
                 "name": pname,
-                "label": f"{pcode}{pname}" if pname else pcode,
+                "label": plabel,
                 "income": Decimal("0.00"),
                 "expense": Decimal("0.00"),
                 "count": 0,
             }
-        proj_agg[pcode]["count"] += 1
+        proj_agg[pkey]["count"] += 1
         if is_inc:
-            proj_agg[pcode]["income"] += amt
+            proj_agg[pkey]["income"] += amt
         else:
-            proj_agg[pcode]["expense"] += amt
+            proj_agg[pkey]["expense"] += amt
 
         scode = it.get("subject_code") or "未分類"
-        if scode not in subj_agg:
-            sname, spcode = subj_meta.get(scode, (it.get("subject_name") or "", pcode))
-            sname = sname or it.get("subject_name") or ""
-            spcode = spcode or pcode
-            subj_agg[scode] = {
+        sname = str(it.get("subject_name") or "").strip()
+        skey = (pcode, pname, scode, sname)
+        if skey not in subj_agg:
+            subj_agg[skey] = {
                 "code": scode,
                 "name": sname,
                 "label": f"{scode}{sname}",
-                "project_code": spcode,
+                "project_code": pcode,
+                "project_name": pname,
+                "project_label": plabel,
+                "subject_record_id": str(it.get("subject_record_id") or "").strip(),
                 "income": Decimal("0.00"),
                 "expense": Decimal("0.00"),
                 "count": 0,
             }
-        subj_agg[scode]["count"] += 1
+        elif not subj_agg[skey]["subject_record_id"] and it.get("subject_record_id"):
+            subj_agg[skey]["subject_record_id"] = str(it.get("subject_record_id") or "").strip()
+        subj_agg[skey]["count"] += 1
         if is_inc:
-            subj_agg[scode]["income"] += amt
+            subj_agg[skey]["income"] += amt
         else:
-            subj_agg[scode]["expense"] += amt
+            subj_agg[skey]["expense"] += amt
 
     channels_out = []
     for ch_obj in ch_map.values():
@@ -281,7 +315,10 @@ def build_cashflow_summary(items, projects=None, subjects=None, ym=""):
         })
 
     projects_out = []
-    for pcode, obj in sorted(proj_agg.items(), key=lambda kv: proj_order.get(kv[0], (999999, 999999, kv[0]))):
+    for (pcode, pname), obj in sorted(
+        proj_agg.items(),
+        key=lambda kv: (proj_order.get(kv[0][0], (999999, 999999, kv[0][0])), kv[0][1]),
+    ):
         inc_f = float(obj["income"])
         exp_f = float(obj["expense"])
         projects_out.append({
@@ -295,14 +332,20 @@ def build_cashflow_summary(items, projects=None, subjects=None, ym=""):
         })
 
     subjects_out = []
-    for scode, obj in sorted(subj_agg.items(), key=lambda kv: subj_order.get(kv[0], (999999, 999999, kv[0]))):
+    for (pcode, pname, scode, sname), obj in sorted(
+        subj_agg.items(),
+        key=lambda kv: (subj_order.get((kv[0][0], kv[0][2], kv[0][3]), (999999, 999999, kv[0][2], kv[0][0], kv[0][3])), kv[0][1]),
+    ):
         inc_f = float(obj["income"])
         exp_f = float(obj["expense"])
         subjects_out.append({
-            "code": scode,
+            "code": obj["code"],
             "name": obj["name"],
             "label": obj["label"],
             "project_code": obj["project_code"],
+            "project_name": obj["project_name"],
+            "project_label": obj["project_label"],
+            "subject_record_id": obj["subject_record_id"],
             "income": inc_f,
             "expense": exp_f,
             "balance": round(inc_f - exp_f, 2),
@@ -333,15 +376,26 @@ def fetch_cashflow(force=False):
             return hit
     epoch = _cache_version()
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    def _safe_legacy_exp_count():
+        fn = getattr(DB, "count_legacy_expenses", None)
+        if not callable(fn):
+            return 0
+        try:
+            return int(fn(b) or 0)
+        except Exception:
+            return 0
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
         f_proj = ex.submit(DB.list_cf_projects, b, True)
         f_subj = ex.submit(DB.list_cf_subjects, b, True)
         f_ent = ex.submit(DB.list_cf_entries, b)
         f_opt = ex.submit(DB.list_cf_options, b, None, False)
+        f_leg = ex.submit(_safe_legacy_exp_count)
         proj_all = (f_proj.result() or {}).get("items") or []
         subj_all = (f_subj.result() or {}).get("items") or []
         raw_items = f_ent.result() or []
         opts_grouped = (f_opt.result() or {}).get("options") or {"payer": [], "channel": [], "voucher": []}
+        legacy_expense_count = f_leg.result()
 
     proj_map = {}
     for p in proj_all:
@@ -379,6 +433,7 @@ def fetch_cashflow(force=False):
         "all_vouchers": all_vouchers,
         "channels": active_channels,
         "all_channels": all_channels,
+        "legacy_expense_count": legacy_expense_count,
         "summary": build_cashflow_summary(items, active_projects, active_subjects),
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -395,16 +450,20 @@ def fetch_cf_meta(force=False):
             return hit
     epoch = _cache_version()
     with ThreadPoolExecutor(max_workers=3) as ex:
-        f_proj = ex.submit(DB.list_cf_projects, b, False)
-        f_subj = ex.submit(DB.list_cf_subjects, b, False)
+        f_proj = ex.submit(DB.list_cf_projects, b, True)
+        f_subj = ex.submit(DB.list_cf_subjects, b, True)
         f_opt = ex.submit(DB.list_cf_options, b, None, False)
-        projects = (f_proj.result() or {}).get("items") or []
-        subjects = (f_subj.result() or {}).get("items") or []
+        all_projects = (f_proj.result() or {}).get("items") or []
+        all_subjects = (f_subj.result() or {}).get("items") or []
         options = (f_opt.result() or {}).get("options") or {"payer": [], "channel": [], "voucher": []}
+    projects = [p for p in all_projects if p.get("is_active", True)]
+    subjects = [s for s in all_subjects if s.get("is_active", True)]
     out = {
         "ok": True,
         "projects": projects,
+        "all_projects": all_projects,
         "subjects": subjects,
+        "all_subjects": all_subjects,
         "options": options,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -422,6 +481,8 @@ def cf_create_entry(rec):
         return api_err(err, "ERR_BAD_REQUEST")
     try:
         item = DB.create_cf_entry(target_ledger, data)
+    except DB.IdempotencyConflictError as e:
+        return api_err(str(e), "ERR_IDEMPOTENCY_CONFLICT")
     except ValueError as e:
         return api_err(str(e), "ERR_BAD_REQUEST")
     except DB.MonthLockedError as e:
@@ -431,7 +492,12 @@ def cf_create_entry(rec):
     except Exception as e:
         return api_err(str(e)[:300], "ERR_INTERNAL")
     _clear_cf_cache()
-    return {"ok": True, "record_id": item["record_id"], "item": item}
+    return {
+        "ok": True,
+        "record_id": item["record_id"],
+        "item": item,
+        "idempotent_replay": bool(item.get("idempotent_replay")),
+    }
 
 
 def cf_update_entry(record_id, rec):

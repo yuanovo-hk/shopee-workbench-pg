@@ -2265,10 +2265,17 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/cashflow/create":
                 if not body:
                     self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
-                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                rec = dict(body.get("record")) if isinstance(body.get("record"), dict) else dict(body)
+                if "client_request_id" in body and not rec.get("client_request_id"):
+                    rec["client_request_id"] = body.get("client_request_id")
                 res = CF.cf_create_entry(rec)
                 code = res.get("code")
-                status = 423 if code == "ERR_MONTH_LOCKED" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200))
+                status = (
+                    423 if code == "ERR_MONTH_LOCKED"
+                    else (409 if code == "ERR_IDEMPOTENCY_CONFLICT"
+                          else (400 if code == "ERR_BAD_REQUEST"
+                                else (500 if not res.get("ok") else 200)))
+                )
                 self._send(res, status)
 
             elif p == "/api/cashflow/update":

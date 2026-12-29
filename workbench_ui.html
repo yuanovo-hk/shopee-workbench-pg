@@ -121,6 +121,10 @@
         <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
         <span class="nav-t">收支設定</span>
       </button>
+      <button class="nav" data-view="legacy-expense" data-group="收支管理" title="舊雜支帳本（唯讀）">
+        <svg class="ic" aria-hidden="true" style="--c:#64748B;--s:#F1F5F9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10v10H3z"/><path d="M5.5 6.2h5M5.5 9.2h3.5"/></svg>
+        <span class="nav-t">舊雜支帳本</span>
+      </button>
     </div>
   </div>
 
@@ -1049,7 +1053,7 @@
   <section class="view" id="v-cashflow">
     <div class="top">
       <div><h1>收支明細</h1>
-        <p>日常收入與支出流水帳，支援憑證圖片／PDF 上傳預覽、分級篩選與 CSV 匯出。</p></div>
+        <p>日常收入與支出流水帳（僅含新版「收支帳本」，不含舊版「17 雜支帳本」歷史紀錄），支援憑證圖片／PDF 上傳預覽、分級篩選與 CSV 匯出。</p></div>
       <div class="sp">
         <span class="chip" id="cfCount">—</span>
         <button type="button" class="btn" id="cfGoSummary">查看收支彙總 →</button>
@@ -1059,6 +1063,7 @@
       </div>
     </div>
 
+    <div id="cfLegacyNotice" class="cf-legacy-notice" style="display:none"></div>
     <div class="kpis kbx" id="cfKpis"></div>
 
     <div class="card">
@@ -1072,6 +1077,7 @@
       </div>
 
       <div class="filters">
+        <select id="cfYear"><option value="">全部年份</option></select>
         <select id="cfYm"><option value="">全部年月</option></select>
         <select id="cfProj"><option value="">全部營業項目</option></select>
         <select id="cfSubj"><option value="">全部科目</option></select>
@@ -1087,6 +1093,7 @@
         <button type="button" class="reset" id="cfReset">清除篩選</button>
         <span class="found" id="cfListFound"></span>
       </div>
+      <div id="cfSnapFilterBar" class="cf-snap-bar" style="display:none"></div>
       <div class="tw"><table class="tight cf-list-tbl">
         <thead><tr>
           <th class="cf-sort-th on" data-cf-sort="date" style="width:112px" title="點擊切換日期升冪／降冪排序">日期 / 帳期 <span class="cf-sort-ic" id="cfSortIcDate">▼</span></th>
@@ -1117,14 +1124,16 @@
   <section class="view" id="v-cf-summary">
     <div class="top">
       <div><h1>收支彙總</h1>
-        <p>支援按年、按月、按營業項目、按會計科目多維查詢統計；點擊任一統計卡片或列可直接下鑽至「收支明細」。</p></div>
+        <p>僅統計新版「收支帳本」資料（不含舊版 17 雜支帳本）；支援按年、按月、按營業項目、按會計科目查詢，點擊任一列可帶完整條件下鑽至「收支明細」。</p></div>
       <div class="sp">
         <span class="chip" id="cfSumCount">—</span>
         <button type="button" class="btn" id="cfSumGoDetail">← 返回收支明細</button>
-        <button type="button" class="btn" id="cfSumExport">匯出彙總 CSV</button>
+        <button type="button" class="btn" id="cfSumExport">匯出目前結果 CSV</button>
+        <button type="button" class="btn" id="cfSumExportAll">匯出全部彙總 CSV</button>
       </div>
     </div>
 
+    <div id="cfSumLegacyNotice" class="cf-legacy-notice" style="display:none"></div>
     <div class="kpis kbx" id="cfSumKpis"></div>
 
     <div class="card">
@@ -1292,6 +1301,70 @@
     </div>
 
     <div class="hint">操作提示：上方點膠囊名稱可改名／調排序、點 × 可停用；下方點左側營業項目即時篩選右側會計科目（停用採軟刪除，不影響歷史帳目）。</div>
+  </section>
+
+  <!-- ============ 舊雜支帳本（唯讀歷史查閱：保留 v1.5.0 以前「17 雜支帳本」資料） ============ -->
+  <section class="view" id="v-legacy-expense">
+    <div class="top">
+      <div><h1>舊雜支帳本（唯讀）</h1>
+        <p>保留 v1.5.0 以前「17 雜支帳本」之歷史雜支、廣告充值與預支紀錄，僅供查詢對帳與匯出，不併入新版「收支明細／收支彙總」。</p></div>
+      <div class="sp">
+        <span class="chip" id="legExpCount">—</span>
+        <button type="button" class="btn" id="legExpGoCf">前往新版收支明細 →</button>
+        <button type="button" class="btn" id="legExpExport">匯出舊帳 CSV</button>
+      </div>
+    </div>
+
+    <div class="cf-legacy-notice is-info">
+      <span>📌 此頁為舊版 <b>17 雜支帳本</b>（含雜支、廣告充值、預支，以折合 RMB 計價）唯讀歷史封存查詢入口，原有資料皆完整保留且受月度關帳鎖定保護；新增日常收支請使用「收支明細」。</span>
+    </div>
+
+    <div class="kpis kbx" id="legExpKpis"></div>
+
+    <div class="card">
+      <div class="card-h">
+        <h2>舊雜支歷史明細（唯讀）</h2>
+        <span class="sub" id="legExpSub">載入中…</span>
+      </div>
+      <div class="filters">
+        <select id="legExpYm"><option value="">全部年月</option></select>
+        <select id="legExpOp"><option value="">全部營運商</option></select>
+        <select id="legExpCat">
+          <option value="">全部費用類別</option>
+          <option value="雜支">雜支</option>
+          <option value="廣告充值">廣告充值</option>
+          <option value="預支">預支</option>
+        </select>
+        <select id="legExpCur">
+          <option value="">全部幣別</option>
+          <option value="RMB">RMB</option>
+          <option value="TWD">TWD</option>
+        </select>
+        <input id="legExpQ" placeholder="搜尋編號／營運商／細項／信用卡／備註">
+        <button type="button" class="reset" id="legExpReset">清除篩選</button>
+        <span class="found" id="legExpFound"></span>
+      </div>
+      <div class="tw"><table class="tight">
+        <thead><tr>
+          <th>編號</th><th>結算年月</th><th>日期</th><th>營運商</th>
+          <th>費用類別</th><th>細項分類</th><th>幣別</th>
+          <th class="num">原幣金額</th><th class="num">匯率</th><th class="num">折合 RMB</th>
+          <th>信用卡／備註</th>
+        </tr></thead>
+        <tbody id="tbLegExp"></tbody>
+      </table></div>
+      <div class="empty" id="emLegExp" style="display:none">目前帳套無舊版雜支歷史紀錄</div>
+      <div class="filters" id="legExpPager" style="border-top:1px solid var(--line2)">
+        <button type="button" class="btn" id="legExpPrev">← 上一頁</button>
+        <span class="found" id="legExpPage" style="margin-left:0">第 1 頁</span>
+        <button type="button" class="btn" id="legExpNext">下一頁 →</button>
+        <span class="fl">每頁</span>
+        <select id="legExpSize">
+          <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
+        </select>
+        <span class="found" id="legExpRange"></span>
+      </div>
+    </div>
   </section>
 
   <!-- ============ 公司 ============ -->
@@ -1736,7 +1809,7 @@
         <div class="tw"><table>
           <thead><tr>
             <th>結算月份</th><th>狀態</th><th class="num">進帳報表</th><th class="num">錢包報表</th>
-            <th class="num">提領明細</th><th class="num">收支帳本</th><th class="num">海關稅單</th>
+            <th class="num">提領明細</th><th class="num">收支帳本</th><th class="num">舊雜支</th><th class="num">海關稅單</th>
             <th class="num">對帳單</th><th>鎖定時間／備註</th><th>操作</th>
           </tr></thead>
           <tbody id="tbClosing"></tbody>

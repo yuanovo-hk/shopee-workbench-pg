@@ -1097,6 +1097,43 @@ class TestMiscExpenseCrossYearAndFundAlerts(unittest.TestCase, _HTTPTestMixin):
 class TestRound5CodexRegressions(unittest.TestCase, _HTTPTestMixin):
     """第 5/6 輪抓蟲 CODEX 回歸：無飛書殘留、歷史附件與備份相容、暖機衝突 409、雙連線鎖等待保護。"""
 
+    _LEGACY_LARK_DATA_PAT = re.compile(
+        r"bitable|lark-cli|--base-token|\+table-create|\+field-create|\+record-|\bbase\s+\+[a-z]"
+        r"|tenant_access_token|app_token|base_token|OLD_ROOT|Kintone數據遷移|多維表格|多维表格"
+        r"|lark_write|lark_delete|open-apis/bitable",
+        re.I,
+    )
+    _GENERAL_LARK_PAT = re.compile(
+        r"飛書|飞书|lark|feishu|open\.feishu\.cn|open\.larksuite\.com",
+        re.I,
+    )
+    _PHONE_NOTIFY_UI_FILES = frozenset({
+        "workbench_ui.html",
+        "static/js/pages/settings.js",
+        "static/css/pages.css",
+    })
+    _PHONE_NOTIFY_LINE_PAT = re.compile(
+        r"phoneUrgentCfg|data-gov=\"notify\"|nfy|門號|群組機器人|群機器人|Webhook|bot/v2/hook"
+        r"|每日排程狀態|Lark\s*推播|Lark\s*急件|Lark\s*群組|Lark\s*通知設定|Lark\s*國際版",
+        re.I,
+    )
+
+    @classmethod
+    def _scan_lark_data_access_residuals(cls, rel_posix: str, txt: str):
+        hits = []
+        for i, line in enumerate(txt.splitlines(), 1):
+            if cls._LEGACY_LARK_DATA_PAT.search(line):
+                hits.append(f"{rel_posix}:L{i}")
+                continue
+            if not cls._GENERAL_LARK_PAT.search(line):
+                continue
+            if rel_posix == "wb_notify.py":
+                continue
+            if rel_posix in cls._PHONE_NOTIFY_UI_FILES and cls._PHONE_NOTIFY_LINE_PAT.search(line):
+                continue
+            hits.append(f"{rel_posix}:L{i}")
+        return hits
+
     def test_1_no_lark_residuals_and_zero_lark_config_startup_crud(self):
         from pathlib import Path
 
@@ -1112,26 +1149,25 @@ class TestRound5CodexRegressions(unittest.TestCase, _HTTPTestMixin):
         self.assertFalse(hasattr(V, "run"))
         self.assertFalse(hasattr(V, "use_http"))
 
-        # 3) 全倉非測試檔掃描飛書／Lark／Feishu／Bitable 與連字號／加號 CLI 指令殘留為 0
-        pat = re.compile(
-            r"飛書|飞书|lark|feishu|bitable|lark-cli|--base-token|\+table-create|\+field-create|\+record-|\bbase\s+\+[a-z]|open\.feishu\.cn|open\.larksuite\.com|tenant_access_token|app_token|base_token|OLD_ROOT|Kintone數據遷移|多維表格|多维表格",
-            re.I,
-        )
+        # 3) 全倉非測試檔掃描：嚴禁多維表格／舊版資料存取／遷移殘留（含共用 UI 與通知模組），
+        #    僅允許門號到期提醒 Webhook 推播模組與其專用通知設定介面文案
         hits = []
         for p in sorted(Path(ROOT).rglob("*")):
             if not p.is_file():
                 continue
             if any(part in (".git", "__pycache__", "storage", "backups", "tests") for part in p.parts):
                 continue
-            if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".ico", ".pdf", ".xlsx", ".xls", ".woff", ".woff2", ".ttf", ".gz", ".zip", ".exe", ".pyc"):
+            if p.name == "config.local.json" or p.name.startswith("工作總結_"):
                 continue
+            if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".ico", ".pdf", ".xlsx", ".xls", ".woff", ".woff2", ".ttf", ".gz", ".zip", ".rar", ".exe", ".pyc"):
+                continue
+            rel = p.relative_to(ROOT).as_posix()
             txt = p.read_text(encoding="utf-8", errors="ignore")
-            for i, line in enumerate(txt.splitlines(), 1):
-                if pat.search(line):
-                    hits.append(f"{p.relative_to(ROOT).as_posix()}:L{i}")
-        self.assertEqual(hits, [], f"Found residual Lark/Feishu references: {hits}")
+            hits.extend(self._scan_lark_data_access_residuals(rel, txt))
+        self.assertEqual(hits, [], f"Found residual Lark/Feishu data-access references: {hits}")
 
-        # 4) 無任何飛書設定／憑證環境下啟動並完成 CRUD
+    def test_1b_zero_lark_config_startup_crud(self):
+        # 獨立驗證：無任何 Lark 設定／憑證環境下啟動並完成 PostgreSQL CRUD
         store = InMemoryPGStore()
         self._start_server(store)
         try:
@@ -1153,6 +1189,34 @@ class TestRound5CodexRegressions(unittest.TestCase, _HTTPTestMixin):
             self.assertTrue(r_u["ok"])
         finally:
             self._stop_server()
+
+    def test_1c_lark_scanner_catches_legacy_bitable_and_non_notify_references(self):
+        # 負向驗證：確保舊版多維表格讀寫或非門號提醒用途的 Lark 參考仍會被攔截
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("wb_notify.py", "url = 'https://open.larksuite.com/open-apis/bitable/v1/apps'"),
+            ["wb_notify.py:L1"],
+        )
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("pg_db.py", "token = get_tenant_access_token()"),
+            ["pg_db.py:L1"],
+        )
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("wb_cashflow.py", "# sync from lark sheet"),
+            ["wb_cashflow.py:L1"],
+        )
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("workbench_ui.html", "<button>同步飛書多維表格</button>"),
+            ["workbench_ui.html:L1"],
+        )
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("static/js/pages/settings.js", "fetch('/api/lark-sync')"),
+            ["static/js/pages/settings.js:L1"],
+        )
+        # 合法門號到期提醒 Webhook 文案放行
+        self.assertEqual(
+            self._scan_lark_data_access_residuals("workbench_ui.html", '<button id="phoneUrgentCfg">Lark 通知設定</button>'),
+            [],
+        )
 
     def test_2_post_warmup_multi_ledger_conflict_blocks_reads_cache_and_writes_with_409(self):
         for initial_ledger in ("main", "2025"):

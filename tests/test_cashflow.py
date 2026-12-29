@@ -66,6 +66,126 @@ class TestCashflowValidationAndSummary(unittest.TestCase):
         _, err = CF.validate_cf_entry_payload({"date": "2026-11-01", "subject_code": "C001", "amount": "100", "txn_type": "暫付"})
         self.assertIn("收/支", err)
 
+    def test_validate_strict_ym_and_cross_period(self):
+        # 空白時由日期推導
+        d_blank, err = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "ym": "", "subject_code": "C001", "amount": "100",
+        })
+        self.assertIsNone(err)
+        self.assertEqual(d_blank["ym_key"], "202608")
+
+        # 有效跨期年月保留（支援 YYYYMM / YYYY-MM / YYYY/MM）
+        for raw_ym, exp_ym in (("202607", "202607"), ("2026-07", "202607"), ("2026/07", "202607")):
+            d_ok, err = CF.validate_cf_entry_payload({
+                "date": "2026-08-01", "ym": raw_ym, "subject_code": "C001", "amount": "100",
+            })
+            self.assertIsNone(err, raw_ym)
+            self.assertEqual(d_ok["ym_key"], exp_ym)
+
+        # 非空但格式錯誤或月份無效必須拒絕（不可退回交易日年月）
+        for bad_ym in ("20261", "202613", "202600", "abc", "2026123", "2026-8"):
+            d_bad, err = CF.validate_cf_entry_payload({
+                "date": "2026-08-01", "ym": bad_ym, "subject_code": "C001", "amount": "100",
+            })
+            self.assertIsNone(d_bad, f"should reject {bad_ym}")
+            self.assertIn("歸屬年月", err, f"should explain ym error for {bad_ym}")
+
+    def test_validate_fx_half_up_and_manual_override(self):
+        # 半分邊界值：USD 1 * 32.025 -> 32.03（無論省略金額或帶 auto_fx 模式）
+        d1, e1 = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "USD", "orig_amt": "1", "fx_rate": "32.025",
+        })
+        self.assertIsNone(e1)
+        self.assertEqual(str(d1["amount"]), "32.03")
+        self.assertEqual(d1["amount_mode"], "auto_fx")
+
+        d2, e2 = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "USD", "orig_amt": "1", "fx_rate": "32.025",
+            "amount": "32.02", "amount_mode": "auto_fx",
+        })
+        self.assertIsNone(e2)
+        self.assertEqual(str(d2["amount"]), "32.03")
+
+        # 手動覆寫台幣金額時尊重手動輸入
+        d3, e3 = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "USD", "orig_amt": "1", "fx_rate": "32.025",
+            "amount": "35.00", "amount_mode": "manual",
+        })
+        self.assertIsNone(e3)
+        self.assertEqual(str(d3["amount"]), "35.00")
+        self.assertEqual(d3["amount_mode"], "manual")
+
+        # R2：尚有匯率但原幣金額為空必須拒絕；auto_fx 缺少完整外幣欄位也必須拒絕
+        _, e_no_oa = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "USD", "orig_amt": "", "fx_rate": "32.025",
+            "amount": "3202.50", "amount_mode": "manual",
+        })
+        self.assertIsNotNone(e_no_oa)
+        self.assertIn("原幣金額", e_no_oa)
+
+        _, e_no_fx = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "USD", "orig_amt": "100", "fx_rate": "",
+            "amount": "3202.50", "amount_mode": "manual",
+        })
+        self.assertIsNotNone(e_no_fx)
+        self.assertIn("匯率", e_no_fx)
+
+        _, e_auto_incomplete = CF.validate_cf_entry_payload({
+            "date": "2026-08-01", "subject_code": "C001",
+            "orig_cur": "", "orig_amt": "", "fx_rate": "",
+            "amount": "3202.50", "amount_mode": "auto_fx",
+        })
+        self.assertIsNotNone(e_auto_incomplete)
+        self.assertIn("外幣", e_auto_incomplete)
+
+    def test_build_summary_preserves_renamed_project_snapshot_r4(self):
+        items = [
+            {
+                "ym": "202507", "project_code": "T9", "project_name": "原項目",
+                "subject_record_id": "s_t901", "subject_code": "T901", "subject_name": "測試科目",
+                "txn_type": "支出", "amount": 370.0, "channel": "零用金",
+            },
+        ]
+        active_projects = [{"code": "T9", "name": "改名項目", "sort_order": 10}]
+        active_subjects = [{"record_id": "s_t901", "code": "T901", "name": "測試科目", "project_code": "T9", "sort_order": 10}]
+        summary = CF.build_cashflow_summary(items, projects=active_projects, subjects=active_subjects)
+        self.assertEqual(len(summary["projects"]), 1)
+        self.assertEqual(summary["projects"][0]["name"], "原項目")
+        self.assertEqual(summary["subjects"][0]["project_name"], "原項目")
+        self.assertEqual(summary["subjects"][0]["project_label"], "T9原項目")
+
+    def test_build_summary_preserves_historical_snapshot_on_reused_code(self):
+        items = [
+            {
+                "ym": "202512", "project_code": "A", "project_name": "舊項目A",
+                "subject_record_id": "s_old_qa88", "subject_code": "QA88", "subject_name": "舊科目",
+                "txn_type": "支出", "amount": 85.0, "channel": "零用金",
+            },
+        ]
+        active_projects = [
+            {"code": "A", "name": "舊項目A", "sort_order": 10},
+            {"code": "B", "name": "新項目B", "sort_order": 20},
+        ]
+        active_subjects = [
+            {"record_id": "s_new_qa88", "code": "QA88", "name": "新科目", "project_code": "B", "sort_order": 10},
+        ]
+        summary = CF.build_cashflow_summary(items, projects=active_projects, subjects=active_subjects)
+        self.assertEqual(len(summary["subjects"]), 1)
+        s0 = summary["subjects"][0]
+        self.assertEqual(s0["project_code"], "A")
+        self.assertEqual(s0["code"], "QA88")
+        self.assertEqual(s0["name"], "舊科目")
+        self.assertAlmostEqual(s0["expense"], 85.0, places=2)
+        p_map = {p["code"]: p for p in summary["projects"]}
+        self.assertIn("A", p_map)
+        self.assertNotIn("B", p_map)
+        self.assertAlmostEqual(p_map["A"]["expense"], 85.0, places=2)
+
     def test_build_summary_exact_totals(self):
         items = [
             {"ym": "202611", "project_code": "C", "project_name": "辦公室", "subject_code": "C001", "subject_name": "辦公室", "txn_type": "支出", "amount": 62000.0, "channel": "存/匯"},
@@ -105,6 +225,7 @@ class _InMemoryCashflowBackend:
         self.entries = {}
         self.attachments = {}
         self.locked_yms = set()
+        self.legacy_expense_count = 0
         self.options = []
         for ot, (_lbl, _col, defs) in DB.CF_OPTION_TYPES.items():
             for idx, nm in enumerate(defs, start=1):
@@ -161,19 +282,46 @@ class _InMemoryCashflowBackend:
     def list_cf_entries(self, ledger):
         return [dict(v) for v in reversed(list(self.entries.values()))]
 
+    def count_legacy_expenses(self, ledger):
+        return int(self.legacy_expense_count or 0)
+
     def create_cf_entry(self, ledger, data, operator="管理者"):
+        creq = str(data.get("client_request_id") or "").strip()
+        req_fp = DB._cf_request_fingerprint(data) if creq else ""
+        if creq:
+            for ex in self.entries.values():
+                if ex.get("client_request_id") == creq:
+                    if ex.get("request_fingerprint") and ex["request_fingerprint"] != req_fp:
+                        raise DB.IdempotencyConflictError("請求識別碼（client_request_id）已被先前的不同收支內容使用")
+                    cp = dict(ex)
+                    cp["idempotent_replay"] = True
+                    return cp
         if data["ym_key"] in self.locked_yms:
             raise DB.MonthLockedError([data["ym_key"]], "收支帳本")
-        subj = next((s for s in self.subjects if s["is_active"] and s["code"] == data["subject_code"]), None)
-        if not subj:
-            raise ValueError(f"找不到啟用中的會計科目「{data['subject_code']}」")
+        req_proj = str(data.get("project_code") or "").strip().upper()
+        req_srid = str(data.get("subject_record_id") or "").strip()
+        if req_srid:
+            subj = next((s for s in self.subjects if s["is_active"] and s["record_id"] == req_srid), None)
+            if not subj or subj["code"].upper() != data["subject_code"]:
+                raise ValueError(f"會計科目「{data['subject_code']}」已停用或識別不符")
+        else:
+            subj = next((s for s in self.subjects if s["is_active"] and s["code"] == data["subject_code"]), None)
+            if not subj:
+                raise ValueError(f"找不到啟用中的會計科目「{data['subject_code']}」")
+        if req_proj and subj["project_code"].upper() != req_proj:
+            raise ValueError(f"會計科目「{subj['code']}」現行歸屬項目已變更為「{subj['project_code']}」，與表單所選項目「{req_proj}」不符")
         DB._assert_cf_subject_scope(subj, data["txn_type"])
         self._seq += 1
         rid = f"cf_{self._seq}"
+        proj_obj = next((p for p in self.projects if p["code"] == subj["project_code"]), None)
+        pname = proj_obj["name"] if proj_obj else ""
         item = {
             "record_id": rid, "seq": self._seq,
             "ym": data["ym_key"], "date": data["entry_date"],
-            "project_code": subj["project_code"], "subject_code": subj["code"],
+            "project_code": subj["project_code"], "project_name": pname,
+            "project_label": f"{subj['project_code']}{pname}" if pname else subj["project_code"],
+            "subject_record_id": subj["record_id"],
+            "subject_code": subj["code"],
             "subject_name": subj["name"], "subject_label": subj["label"],
             "summary": data["summary"], "voucher": data["voucher"],
             "txn_type": data["txn_type"], "amount": float(data["amount"]),
@@ -182,6 +330,8 @@ class _InMemoryCashflowBackend:
             "fx_rate": float(data["fx_rate"]) if data.get("fx_rate") is not None else None,
             "channel": data["channel"], "vendor": data.get("vendor") or "",
             "payer": data.get("payer") or "", "note": data.get("note") or "",
+            "client_request_id": creq,
+            "request_fingerprint": req_fp,
             "attachments": [], "created_at": "", "updated_at": "",
         }
         self.entries[rid] = item
@@ -193,13 +343,48 @@ class _InMemoryCashflowBackend:
         old = self.entries[record_id]
         if old["ym"] in self.locked_yms or data["ym_key"] in self.locked_yms:
             raise DB.MonthLockedError([data["ym_key"]], "收支帳本")
-        subj = next((s for s in self.subjects if s["code"] == data["subject_code"]), None)
+        req_proj = str(data.get("project_code") or "").strip().upper()
+        req_srid = str(data.get("subject_record_id") or "").strip()
+        keep_snap = data.get("keep_subject_snapshot")
+        if keep_snap is True:
+            same_subj = True
+        elif keep_snap is False:
+            same_subj = False
+        else:
+            same_subj = (
+                data["subject_code"] == old["subject_code"]
+                and (not req_proj or req_proj == old["project_code"])
+                and (not req_srid or req_srid == old.get("subject_record_id"))
+            )
+        if same_subj:
+            final_proj = old["project_code"]
+            final_pname = old.get("project_name") or ""
+            final_srid = old.get("subject_record_id") or ""
+            final_scode = old["subject_code"]
+            final_sname = old["subject_name"]
+        else:
+            subj = (
+                next((s for s in self.subjects if s["is_active"] and s["record_id"] == req_srid), None)
+                if req_srid else
+                next((s for s in self.subjects if s["is_active"] and s["code"] == data["subject_code"]), None)
+            )
+            if not subj:
+                raise ValueError(f"找不到啟用中的會計科目「{data['subject_code']}」")
+            if req_proj and subj["project_code"].upper() != req_proj:
+                raise ValueError(f"會計科目「{subj['code']}」現行歸屬項目已變更為「{subj['project_code']}」，與所選項目「{req_proj}」不符")
+            proj_obj = next((p for p in self.projects if p["code"] == subj["project_code"]), None)
+            final_proj = subj["project_code"]
+            final_pname = proj_obj["name"] if proj_obj else ""
+            final_srid = subj["record_id"]
+            final_scode = subj["code"]
+            final_sname = subj["name"]
         old.update({
             "ym": data["ym_key"], "date": data["entry_date"],
-            "project_code": subj["project_code"] if subj else old["project_code"],
-            "subject_code": data["subject_code"],
-            "subject_name": subj["name"] if subj else old["subject_name"],
-            "subject_label": f"{data['subject_code']}{subj['name'] if subj else old['subject_name']}",
+            "project_code": final_proj, "project_name": final_pname,
+            "subject_record_id": final_srid,
+            "subject_code": final_scode,
+            "subject_name": final_sname,
+            "subject_label": f"{final_scode}{final_sname}",
             "summary": data["summary"], "voucher": data["voucher"],
             "txn_type": data["txn_type"], "amount": float(data["amount"]),
             "channel": data["channel"], "vendor": data.get("vendor") or "",
@@ -277,6 +462,7 @@ class TestCashflowHTTPAndVoucherUpload(unittest.TestCase):
             mock.patch.object(DB, "delete_cf_entry", side_effect=self.store.delete_cf_entry),
             mock.patch.object(DB, "add_cf_attachment", side_effect=self.store.add_cf_attachment),
             mock.patch.object(DB, "delete_cf_attachment", side_effect=self.store.delete_cf_attachment),
+            mock.patch.object(DB, "count_legacy_expenses", side_effect=self.store.count_legacy_expenses),
             mock.patch.object(DB, "get_attachment_path", side_effect=self.store.get_attachment_path),
         ]
         for p in self._patches:
@@ -415,6 +601,80 @@ class TestCashflowHTTPAndVoucherUpload(unittest.TestCase):
         })
         self.assertEqual(st, 400)
         self.assertIn("僅限支出", json.loads(raw)["error"])
+
+    def test_idempotency_strict_ym_fx_and_legacy_count_http(self):
+        self.store.legacy_expense_count = 3
+        st, _, raw = self._req("/api/cashflow?force=1")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["legacy_expense_count"], 3)
+
+        # 歸屬年月填錯直接 400 拒絕
+        st, _, raw = self._req("/api/cashflow/create", {
+            "record": {
+                "date": "2026-08-01", "ym": "20261", "subject_code": "E001",
+                "txn_type": "支出", "amount": 100, "channel": "零用金",
+            }
+        })
+        self.assertEqual(st, 400)
+        self.assertIn("歸屬年月", json.loads(raw)["error"])
+
+        # 同一個 client_request_id 重送只會建立一筆（145 元）
+        req_payload = {
+            "client_request_id": "req_dup_001",
+            "record": {
+                "date": "2026-08-05", "ym": "202608", "subject_code": "E001",
+                "summary": "重送測試", "txn_type": "支出", "amount": 145, "channel": "零用金",
+            },
+        }
+        st1, _, raw1 = self._req("/api/cashflow/create", req_payload)
+        st2, _, raw2 = self._req("/api/cashflow/create", req_payload)
+        self.assertEqual(st1, 200)
+        self.assertEqual(st2, 200)
+        r1, r2 = json.loads(raw1), json.loads(raw2)
+        self.assertEqual(r1["record_id"], r2["record_id"])
+        self.assertTrue(r2["idempotent_replay"])
+
+        # 不同 client_request_id 允許兩筆合法同日同額交易
+        req_payload_2 = {
+            "client_request_id": "req_dup_002",
+            "record": dict(req_payload["record"]),
+        }
+        st3, _, raw3 = self._req("/api/cashflow/create", req_payload_2)
+        self.assertEqual(st3, 200)
+        self.assertNotEqual(r1["record_id"], json.loads(raw3)["record_id"])
+
+        # 外幣自動換算半分邊界 1 * 32.025 -> 32.03
+        st_fx, _, raw_fx = self._req("/api/cashflow/create", {
+            "record": {
+                "date": "2026-08-06", "ym": "202608", "subject_code": "E001",
+                "txn_type": "支出", "orig_cur": "USD", "orig_amt": "1", "fx_rate": "32.025",
+                "amount": "32.02", "amount_mode": "auto_fx", "channel": "信用卡",
+            }
+        })
+        self.assertEqual(st_fx, 200)
+        self.assertAlmostEqual(json.loads(raw_fx)["item"]["amount"], 32.03, places=2)
+
+        # R5：同一 client_request_id 搭配不同金額（235 vs 145）必須回 HTTP 409 衝突
+        req_conflict = {
+            "client_request_id": "req_dup_001",
+            "record": dict(req_payload["record"], amount=235),
+        }
+        st_cf, _, raw_cf = self._req("/api/cashflow/create", req_conflict)
+        self.assertEqual(st_cf, 409)
+        cf_err = json.loads(raw_cf)
+        self.assertFalse(cf_err["ok"])
+        self.assertEqual(cf_err["code"], "ERR_IDEMPOTENCY_CONFLICT")
+
+        # R1：舊表單新增科目移轉後（表單送 project_code=C 但 E001 屬 E）必須 400 拒絕
+        st_stale, _, raw_stale = self._req("/api/cashflow/create", {
+            "record": {
+                "date": "2026-08-07", "ym": "202608",
+                "project_code": "C", "subject_code": "E001", "subject_record_id": "s_E001",
+                "txn_type": "支出", "amount": 137.55, "channel": "零用金",
+            }
+        })
+        self.assertEqual(st_stale, 400)
+        self.assertIn("歸屬項目已變更", json.loads(raw_stale)["error"])
 
 
 if __name__ == "__main__":

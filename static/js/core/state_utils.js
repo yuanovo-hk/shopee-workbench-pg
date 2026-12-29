@@ -280,6 +280,7 @@ function go(v){
   if(v==="cashflow"&&typeof loadCashflow==="function")loadCashflow(false);
   if(v==="cf-summary"&&typeof loadCfSummary==="function")loadCfSummary(false);
   if(v==="cf-subjects"&&typeof loadCfMeta==="function")loadCfMeta(false);
+  if(v==="legacy-expense"&&typeof loadLegacyExpenses==="function")loadLegacyExpenses(false);
   if(v==="rate")loadRates(false);
   if(v==="gov"){loadGovActiveTab(false);}
 }

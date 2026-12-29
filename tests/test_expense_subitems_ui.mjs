@@ -281,7 +281,7 @@ test("Frontend completely removed /api/bases, _ACTIVE_BASE, switchYear, and pres
   assert.doesNotMatch(expenseJs, /_ACTIVE_BASE|ledger_code|onExpenseLedgerReady/);
   assert.doesNotMatch(taxJs, /_ACTIVE_YEAR/);
 
-  assert.match(html, /data-view="expense-sub"[^>]*data-group="雜支管理"[^>]*title="新增細項"/);
+  assert.match(html, /data-view="legacy-expense"[^>]*data-group="收支管理"[^>]*title="舊雜支帳本（唯讀）"/);
   assert.doesNotMatch(html, /id="expSubQuickName"[^>]*style="width:\d+px"/);
   assert.match(css, /#v-expense-sub \.top\{[^}]*flex-wrap:wrap[^}]*min-width:0/);
   assert.match(css, /@media \(max-width:540px\)\{[\s\S]*#expSubQuickName,#expSubQ,#expSubUsageFilter\{width:100%;flex:1 1 100%\}/);

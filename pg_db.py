@@ -85,6 +85,10 @@ class MonthLockedError(RuntimeError):
         )
 
 
+class IdempotencyConflictError(ValueError):
+    """同一 client_request_id 對應到不同請求內容時拋出，避免把未生效變更誤判為成功。"""
+
+
 class MultipleLedgersError(RuntimeError):
     """資料庫偵測到多個不同 ledger_code（舊多帳套殘留），為防止誤讀寫而安全阻擋操作。"""
 
@@ -7204,12 +7208,17 @@ def _fmt_cf_entry_row(row):
     amt = row.get("amount")
     orig_amt = row.get("orig_amt")
     fx_rate = row.get("fx_rate")
+    pcode = row.get("project_code") or ""
+    pname = row.get("project_name") or ""
     return {
         "record_id": row.get("record_id") or "",
         "seq": int(row.get("seq") or 0),
         "ym": row.get("ym_key") or "",
         "date": row.get("entry_date") or "",
-        "project_code": row.get("project_code") or "",
+        "project_code": pcode,
+        "project_name": pname,
+        "project_label": f"{pcode}{pname}" if pname else pcode,
+        "subject_record_id": row.get("subject_record_id") or "",
         "subject_code": row.get("subject_code") or "",
         "subject_name": row.get("subject_name") or "",
         "subject_label": f"{row.get('subject_code') or ''}{row.get('subject_name') or ''}",
@@ -7224,10 +7233,23 @@ def _fmt_cf_entry_row(row):
         "vendor": row.get("vendor") or "",
         "payer": row.get("payer") or "",
         "note": row.get("note") or "",
+        "client_request_id": row.get("client_request_id") or "",
         "attachments": atts,
         "created_at": _fmt_ts(row.get("created_at")),
         "updated_at": _fmt_ts(row.get("updated_at")),
     }
+
+
+def count_legacy_expenses(ledger):
+    """查詢舊版「17 雜支帳本」筆數，供收支管理頁顯示舊帳查閱提示。"""
+    if not (ledger or "").strip():
+        return 0
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM t_17_expense WHERE ledger_code = %s", (ledger,))
+            row = cur.fetchone()
+    return int((row or {}).get("cnt") or 0)
 
 
 def list_cf_projects(ledger, include_inactive=False):
@@ -7299,12 +7321,20 @@ def create_cf_project(ledger, code, name, sort_order=100, operator="管理者"):
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
             _ensure_cf_seeded_cur(cur, ledger)
+            acquire_business_locks(cur, ledger, [("cf_project_code", norm)])
             cur.execute(
                 "SELECT 1 FROM t_cf_project WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE LIMIT 1",
                 (ledger, norm),
             )
             if cur.fetchone():
                 raise ValueError(f"項目代號「{code_clean}」已存在")
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND LOWER(project_code) = %s",
+                (ledger, norm),
+            )
+            hist_cnt = int((cur.fetchone() or {}).get("cnt") or 0)
+            if hist_cnt > 0:
+                raise ValueError(f"項目代號「{code_clean}」已有 {hist_cnt} 筆歷史收支紀錄，為保護歷史帳務歸屬不可重複使用，請改用新代號")
             cur.execute(
                 """
                 INSERT INTO t_cf_project (record_id, ledger_code, code, norm_code, name, sort_order, is_active)
@@ -7484,14 +7514,23 @@ def list_cf_subjects(ledger, include_inactive=False):
             rows = cur.fetchall()
             cur.execute(
                 """
-                SELECT subject_code, COUNT(*) AS cnt
+                SELECT subject_record_id, project_code, subject_code, subject_name, COUNT(*) AS cnt
                 FROM t_cf_entry
                 WHERE ledger_code = %s
-                GROUP BY subject_code
+                GROUP BY subject_record_id, project_code, subject_code, subject_name
                 """,
                 (ledger,),
             )
-            usage_map = {r["subject_code"]: int(r["cnt"] or 0) for r in cur.fetchall()}
+            usage_by_rid = {}
+            usage_by_snap = {}
+            for er in cur.fetchall():
+                c_val = int(er["cnt"] or 0)
+                srid = str(er.get("subject_record_id") or "").strip()
+                if srid:
+                    usage_by_rid[srid] = usage_by_rid.get(srid, 0) + c_val
+                else:
+                    skey = (er.get("project_code") or "", er.get("subject_code") or "", er.get("subject_name") or "")
+                    usage_by_snap[skey] = usage_by_snap.get(skey, 0) + c_val
 
     items = []
     for r in rows:
@@ -7499,6 +7538,7 @@ def list_cf_subjects(ledger, include_inactive=False):
         pcode = r["project_code"]
         pname = proj_map.get(pcode, "")
         scope = r.get("txn_scope") or "both"
+        u_cnt = usage_by_rid.get(r["record_id"], 0) + usage_by_snap.get((pcode, code, r["name"]), 0)
         items.append({
             "record_id": r["record_id"],
             "code": code,
@@ -7511,7 +7551,7 @@ def list_cf_subjects(ledger, include_inactive=False):
             "txn_scope_label": CF_TXN_SCOPES.get(scope, "收支皆可"),
             "sort_order": int(r["sort_order"] or 100),
             "is_active": bool(r["is_active"]),
-            "usage_count": usage_map.get(code, 0),
+            "usage_count": u_cnt,
             "created_at": _fmt_ts(r.get("created_at")),
             "updated_at": _fmt_ts(r.get("updated_at")),
         })
@@ -7531,6 +7571,7 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, txn_scop
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
             _ensure_cf_seeded_cur(cur, ledger)
+            acquire_business_locks(cur, ledger, [("cf_subject_code", norm)])
             cur.execute(
                 """
                 SELECT code, name FROM t_cf_project
@@ -7548,6 +7589,13 @@ def create_cf_subject(ledger, code, name, project_code, sort_order=100, txn_scop
             )
             if cur.fetchone():
                 raise ValueError(f"科目代碼「{code_clean}」已存在")
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND LOWER(subject_code) = %s",
+                (ledger, norm),
+            )
+            hist_cnt = int((cur.fetchone() or {}).get("cnt") or 0)
+            if hist_cnt > 0:
+                raise ValueError(f"科目代碼「{code_clean}」已有 {hist_cnt} 筆歷史收支紀錄，為保護歷史帳務歸屬不可重複使用，請改用新代碼")
             cur.execute(
                 """
                 INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, txn_scope, sort_order, is_active)
@@ -7690,8 +7738,13 @@ def delete_cf_subject(ledger, record_id, operator="管理者"):
             if not old:
                 raise LookupError("找不到此啟用中的會計科目")
             cur.execute(
-                "SELECT COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND subject_code = %s",
-                (ledger, old["code"]),
+                """
+                SELECT COUNT(*) AS cnt FROM t_cf_entry
+                WHERE ledger_code = %s
+                  AND (subject_record_id = %s
+                       OR (subject_record_id = '' AND project_code = %s AND subject_code = %s AND subject_name = %s))
+                """,
+                (ledger, rid, old["project_code"], old["code"], old["name"]),
             )
             usage = int((cur.fetchone() or {}).get("cnt") or 0)
             cur.execute(
@@ -7725,9 +7778,10 @@ def list_cf_entries(ledger):
                 conn.commit()
             cur.execute(
                 """
-                SELECT record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                SELECT record_id, seq, ym_key, entry_date, project_code, project_name,
+                       subject_record_id, subject_code, subject_name,
                        summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
-                       channel, vendor, payer, note, attachments, created_at, updated_at
+                       channel, vendor, payer, note, client_request_id, attachments, created_at, updated_at
                 FROM t_cf_entry
                 WHERE ledger_code = %s
                 ORDER BY entry_date DESC, seq DESC
@@ -7738,52 +7792,219 @@ def list_cf_entries(ledger):
     return [_fmt_cf_entry_row(r) for r in rows]
 
 
+def _cf_lookup_project_name(cur, ledger, project_code):
+    pcode = str(project_code or "").strip()
+    if not pcode:
+        return ""
+    cur.execute(
+        """
+        SELECT name FROM t_cf_project
+        WHERE ledger_code = %s AND code = %s
+        ORDER BY is_active DESC, updated_at DESC
+        LIMIT 1
+        """,
+        (ledger, pcode),
+    )
+    row = cur.fetchone()
+    return (row or {}).get("name") or ""
+
+
+def _cf_dec_norm_str(v, places):
+    if v is None or str(v).strip() == "":
+        return ""
+    q = Decimal("1" if places <= 0 else f"0.{'0' * (places - 1)}1")
+    return str(Decimal(str(v)).quantize(q, rounding=ROUND_HALF_UP))
+
+
+def _cf_request_fingerprint(data):
+    """計算收支新增請求的正規化內容指紋（SHA-256），用於辨識同 ID 重送或內容衝突。"""
+    canon = {
+        "ym_key": str(data.get("ym_key") or "").strip(),
+        "entry_date": str(data.get("entry_date") or "").strip(),
+        "project_code": str(data.get("project_code") or "").strip().upper(),
+        "subject_code": str(data.get("subject_code") or "").strip().upper(),
+        "txn_type": str(data.get("txn_type") or "").strip(),
+        "amount": _cf_dec_norm_str(data.get("amount"), 2),
+        "orig_cur": str(data.get("orig_cur") or "").strip().upper(),
+        "orig_amt": _cf_dec_norm_str(data.get("orig_amt"), 2),
+        "fx_rate": _cf_dec_norm_str(data.get("fx_rate"), 6),
+        "voucher": str(data.get("voucher") or "").strip(),
+        "channel": str(data.get("channel") or "").strip(),
+        "summary": str(data.get("summary") or "").strip(),
+        "vendor": str(data.get("vendor") or "").strip(),
+        "payer": str(data.get("payer") or "").strip(),
+        "note": str(data.get("note") or "").strip(),
+    }
+    raw = json.dumps(canon, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _cf_row_matches_request(ex_row, data, req_fp):
+    stored_fp = str(ex_row.get("request_fingerprint") or "").strip()
+    if stored_fp and req_fp:
+        return stored_fp == req_fp
+    # 舊版已入庫但無 request_fingerprint 時，逐欄比對正規化內容
+    req_proj = str(data.get("project_code") or "").strip().upper()
+    if req_proj and str(ex_row.get("project_code") or "").strip().upper() != req_proj:
+        return False
+    checks = (
+        (str(ex_row.get("ym_key") or "").strip(), str(data.get("ym_key") or "").strip()),
+        (str(ex_row.get("entry_date") or "").strip(), str(data.get("entry_date") or "").strip()),
+        (str(ex_row.get("subject_code") or "").strip().upper(), str(data.get("subject_code") or "").strip().upper()),
+        (str(ex_row.get("txn_type") or "").strip(), str(data.get("txn_type") or "").strip()),
+        (_cf_dec_norm_str(ex_row.get("amount"), 2), _cf_dec_norm_str(data.get("amount"), 2)),
+        (str(ex_row.get("orig_cur") or "").strip().upper(), str(data.get("orig_cur") or "").strip().upper()),
+        (_cf_dec_norm_str(ex_row.get("orig_amt"), 2), _cf_dec_norm_str(data.get("orig_amt"), 2)),
+        (_cf_dec_norm_str(ex_row.get("fx_rate"), 6), _cf_dec_norm_str(data.get("fx_rate"), 6)),
+        (str(ex_row.get("voucher") or "").strip(), str(data.get("voucher") or "").strip()),
+        (str(ex_row.get("channel") or "").strip(), str(data.get("channel") or "").strip()),
+        (str(ex_row.get("summary") or "").strip(), str(data.get("summary") or "").strip()),
+        (str(ex_row.get("vendor") or "").strip(), str(data.get("vendor") or "").strip()),
+        (str(ex_row.get("payer") or "").strip(), str(data.get("payer") or "").strip()),
+        (str(ex_row.get("note") or "").strip(), str(data.get("note") or "").strip()),
+    )
+    return all(a == b for a, b in checks)
+
+
+def _cf_idempotency_conflict_msg(ex_row, data):
+    old_amt = _cf_dec_norm_str(ex_row.get("amount"), 2)
+    new_amt = _cf_dec_norm_str(data.get("amount"), 2)
+    return (
+        f"請求識別碼（client_request_id）已被先前的不同收支內容使用"
+        f"（原紀錄 {ex_row.get('subject_code') or ''} {old_amt} 元，本次 {data.get('subject_code') or ''} {new_amt} 元），"
+        f"本次內容未寫入；請先查核既有明細，若要另記一筆請使用新的請求。"
+    )
+
+
 def create_cf_entry(ledger, data, operator="管理者"):
-    """單一交易原子新增收支流水紀錄（含月度關帳檢核、科目啟用列鎖與稽核留痕）。"""
+    """單一交易原子新增收支流水紀錄（含冪等請求 ID 與內容指紋比對、月度關帳檢核、科目歸屬核對、快照與稽核留痕）。"""
     if not (ledger or "").strip():
         raise ValueError("缺少帳套代號 ledger_code")
     who = (operator or "管理者").strip() or "管理者"
     rid = _new_rid()
     ym = str(data.get("ym_key") or "").strip()
     subj_code, subj_norm = _cf_clean_code(data.get("subject_code"), max_len=20, label="會計科目")
+    req_proj = str(data.get("project_code") or "").strip().upper()
+    req_srid = str(data.get("subject_record_id") or "").strip()
+    client_req_id = str(data.get("client_request_id") or "").strip()[:80]
+    req_fp = _cf_request_fingerprint(data) if client_req_id else ""
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
             _ensure_cf_seeded_cur(cur, ledger)
-            _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
-            cur.execute(
-                """
-                SELECT code, name, project_code, txn_scope
-                FROM t_cf_subject
-                WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
-                FOR SHARE
-                """,
-                (ledger, subj_norm),
-            )
-            subj = cur.fetchone()
-            if not subj:
-                raise ValueError(f"找不到啟用中的會計科目「{subj_code}」，請先至收支設定確認")
-            _assert_cf_subject_scope(subj, data["txn_type"])
-            cur.execute(
-                """
-                INSERT INTO t_cf_entry (
-                    record_id, ledger_code, ym_key, entry_date, project_code, subject_code, subject_name,
-                    summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
-                    channel, vendor, payer, note, attachments
+            locks = [("cf_subject_code", subj_norm)]
+            if client_req_id:
+                locks.append(("cf_create_req", client_req_id))
+            acquire_business_locks(cur, ledger, locks)
+
+            if client_req_id:
+                cur.execute(
+                    """
+                    SELECT record_id, seq, ym_key, entry_date, project_code, project_name,
+                           subject_record_id, subject_code, subject_name,
+                           summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                           channel, vendor, payer, note, client_request_id, request_fingerprint,
+                           attachments, created_at, updated_at
+                    FROM t_cf_entry
+                    WHERE ledger_code = %s AND client_request_id = %s
+                    LIMIT 1
+                    """,
+                    (ledger, client_req_id),
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '[]'::jsonb)
-                RETURNING record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
-                          summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
-                          channel, vendor, payer, note, attachments, created_at, updated_at
-                """,
-                (
-                    rid, ledger, ym, data["entry_date"], subj["project_code"], subj["code"], subj["name"],
-                    data["summary"], data["voucher"], data["txn_type"], data["amount"],
-                    data.get("orig_cur") or "", data.get("orig_amt"), data.get("fx_rate"),
-                    data["channel"], data.get("vendor") or "", data.get("payer") or "", data.get("note") or "",
-                ),
-            )
+                ex_row = cur.fetchone()
+                if ex_row:
+                    if not _cf_row_matches_request(ex_row, data, req_fp):
+                        raise IdempotencyConflictError(_cf_idempotency_conflict_msg(ex_row, data))
+                    out_item = _fmt_cf_entry_row(ex_row)
+                    out_item["idempotent_replay"] = True
+                    return out_item
+
+            _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
+            if req_srid:
+                cur.execute(
+                    """
+                    SELECT record_id, code, name, project_code, txn_scope
+                    FROM t_cf_subject
+                    WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                    FOR SHARE
+                    """,
+                    (ledger, req_srid),
+                )
+                subj = cur.fetchone()
+                if not subj:
+                    raise ValueError(f"會計科目「{subj_code}」已停用或不存在，請重新整理後再選擇")
+                if subj["code"].upper() != subj_code:
+                    raise ValueError(f"會計科目識別與代碼「{subj_code}」不符，請重新整理後再選擇")
+            else:
+                cur.execute(
+                    """
+                    SELECT record_id, code, name, project_code, txn_scope
+                    FROM t_cf_subject
+                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                    FOR SHARE
+                    """,
+                    (ledger, subj_norm),
+                )
+                subj = cur.fetchone()
+                if not subj:
+                    raise ValueError(f"找不到啟用中的會計科目「{subj_code}」，請先至收支設定確認")
+            if req_proj and subj["project_code"].upper() != req_proj:
+                raise ValueError(
+                    f"會計科目「{subj['code']}{subj['name']}」現行歸屬項目已變更為「{subj['project_code']}」，"
+                    f"與表單所選項目「{req_proj}」不符，請重新整理並重新確認科目歸屬"
+                )
+            _assert_cf_subject_scope(subj, data["txn_type"])
+            proj_name = _cf_lookup_project_name(cur, ledger, subj["project_code"])
+            try:
+                cur.execute(
+                    """
+                    INSERT INTO t_cf_entry (
+                        record_id, ledger_code, ym_key, entry_date,
+                        project_code, project_name, subject_record_id, subject_code, subject_name,
+                        summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                        channel, vendor, payer, note, client_request_id, request_fingerprint, attachments
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '[]'::jsonb)
+                    RETURNING record_id, seq, ym_key, entry_date, project_code, project_name,
+                              subject_record_id, subject_code, subject_name,
+                              summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                              channel, vendor, payer, note, client_request_id, attachments, created_at, updated_at
+                    """,
+                    (
+                        rid, ledger, ym, data["entry_date"],
+                        subj["project_code"], proj_name, subj["record_id"], subj["code"], subj["name"],
+                        data["summary"], data["voucher"], data["txn_type"], data["amount"],
+                        data.get("orig_cur") or "", data.get("orig_amt"), data.get("fx_rate"),
+                        data["channel"], data.get("vendor") or "", data.get("payer") or "", data.get("note") or "",
+                        client_req_id, req_fp,
+                    ),
+                )
+            except psycopg.errors.UniqueViolation:
+                conn.rollback()
+                if client_req_id:
+                    with conn.cursor() as cur2:
+                        cur2.execute(
+                            """
+                            SELECT record_id, seq, ym_key, entry_date, project_code, project_name,
+                                   subject_record_id, subject_code, subject_name,
+                                   summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                                   channel, vendor, payer, note, client_request_id, request_fingerprint,
+                                   attachments, created_at, updated_at
+                            FROM t_cf_entry
+                            WHERE ledger_code = %s AND client_request_id = %s
+                            LIMIT 1
+                            """,
+                            (ledger, client_req_id),
+                        )
+                        ex_row = cur2.fetchone()
+                        if ex_row:
+                            if not _cf_row_matches_request(ex_row, data, req_fp):
+                                raise IdempotencyConflictError(_cf_idempotency_conflict_msg(ex_row, data))
+                            out_item = _fmt_cf_entry_row(ex_row)
+                            out_item["idempotent_replay"] = True
+                            return out_item
+                raise
             row = cur.fetchone()
             item = _fmt_cf_entry_row(row)
             cur.execute(
@@ -7803,22 +8024,26 @@ def create_cf_entry(ledger, data, operator="管理者"):
 
 
 def update_cf_entry(ledger, record_id, data, operator="管理者"):
-    """單一交易原子修改收支流水（雙向檢核原/新月份關帳、保留未變更之歷史停用科目）。"""
+    """單一交易原子修改收支流水（雙向檢核原/新月份關帳；區分沿用歷史快照與明確改選現行歸屬）。"""
     rid = str(record_id or "").strip()
     if not rid:
         raise ValueError("缺少 record_id")
     who = (operator or "管理者").strip() or "管理者"
     new_ym = str(data.get("ym_key") or "").strip()
     subj_code, subj_norm = _cf_clean_code(data.get("subject_code"), max_len=20, label="會計科目")
+    req_srid = str(data.get("subject_record_id") or "").strip()
+    req_proj = str(data.get("project_code") or "").strip().upper()
+    keep_snap_raw = data.get("keep_subject_snapshot")
     pool = get_pool()
     with pool.connection() as conn:
         with conn.cursor() as cur:
             _assert_single_ledger_write(cur, ledger)
             cur.execute(
                 """
-                SELECT record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                SELECT record_id, seq, ym_key, entry_date, project_code, project_name,
+                       subject_record_id, subject_code, subject_name,
                        summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
-                       channel, vendor, payer, note, attachments, created_at, updated_at
+                       channel, vendor, payer, note, client_request_id, attachments, created_at, updated_at
                 FROM t_cf_entry
                 WHERE ledger_code = %s AND record_id = %s
                 FOR UPDATE
@@ -7834,55 +8059,118 @@ def update_cf_entry(ledger, record_id, data, operator="管理者"):
                 lock_rows.append({"結算年月": new_ym})
             _assert_not_locked(cur, ledger, "收支帳本", lock_rows)
 
-            if subj_code == old_row["subject_code"]:
-                # 若未更換科目，允許保留已停用歷史科目；若仍啟用則同步最新名稱與項目
-                cur.execute(
-                    """
-                    SELECT code, name, project_code, txn_scope
-                    FROM t_cf_subject
-                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
-                    FOR SHARE
-                    """,
-                    (ledger, subj_norm),
-                )
-                subj = cur.fetchone()
-                if subj and data["txn_type"] != old_row["txn_type"]:
-                    _assert_cf_subject_scope(subj, data["txn_type"])
-                final_proj = subj["project_code"] if subj else old_row["project_code"]
-                final_scode = subj["code"] if subj else old_row["subject_code"]
-                final_sname = subj["name"] if subj else old_row["subject_name"]
+            old_srid = str(old_row.get("subject_record_id") or "").strip()
+            old_proj = str(old_row.get("project_code") or "").strip().upper()
+            old_scode = str(old_row.get("subject_code") or "").strip().upper()
+
+            if keep_snap_raw is True:
+                if subj_code != old_scode or (req_proj and req_proj != old_proj):
+                    raise ValueError("科目或項目選擇與原歷史快照不一致，請重新選擇後再儲存")
+                same_subject = True
+            elif keep_snap_raw is False:
+                # 使用者明確選取現行科目（包含科目已移轉至新項目後改選該新歸屬）
+                same_subject = False
             else:
-                cur.execute(
-                    """
-                    SELECT code, name, project_code, txn_scope
-                    FROM t_cf_subject
-                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
-                    FOR SHARE
-                    """,
-                    (ledger, subj_norm),
+                # 舊版／直接 API 呼叫未傳 keep_subject_snapshot：僅在代碼、項目與識別碼均未變更（或未指定識別碼）時保留原快照
+                same_subject = (
+                    subj_code == old_scode
+                    and (not req_proj or req_proj == old_proj)
+                    and (not req_srid or req_srid == old_srid)
                 )
-                subj = cur.fetchone()
-                if not subj:
-                    raise ValueError(f"找不到啟用中的會計科目「{subj_code}」")
+
+            if same_subject:
+                # 未更換科目：嚴格保留原流水的項目、科目名稱與穩定識別碼快照，絕不因同名代碼重用或移轉而改寫歸屬
+                if data["txn_type"] != old_row["txn_type"]:
+                    subj_for_scope = None
+                    if old_srid:
+                        cur.execute(
+                            """
+                            SELECT record_id, code, name, project_code, txn_scope
+                            FROM t_cf_subject
+                            WHERE ledger_code = %s AND record_id = %s
+                            FOR SHARE
+                            """,
+                            (ledger, old_srid),
+                        )
+                        subj_for_scope = cur.fetchone()
+                    if not subj_for_scope:
+                        cur.execute(
+                            """
+                            SELECT record_id, code, name, project_code, txn_scope
+                            FROM t_cf_subject
+                            WHERE ledger_code = %s AND norm_code = %s AND project_code = %s AND is_active = TRUE
+                            FOR SHARE
+                            """,
+                            (ledger, subj_norm, old_row["project_code"]),
+                        )
+                        subj_for_scope = cur.fetchone()
+                    if subj_for_scope:
+                        _assert_cf_subject_scope(subj_for_scope, data["txn_type"])
+                final_proj = old_row["project_code"]
+                final_proj_name = old_row.get("project_name") or ""
+                final_srid = old_srid
+                final_scode = old_row["subject_code"]
+                final_sname = old_row["subject_name"]
+            else:
+                if req_srid:
+                    cur.execute(
+                        """
+                        SELECT record_id, code, name, project_code, txn_scope
+                        FROM t_cf_subject
+                        WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                        FOR SHARE
+                        """,
+                        (ledger, req_srid),
+                    )
+                    subj = cur.fetchone()
+                    if not subj:
+                        raise ValueError(f"會計科目「{subj_code}」已停用或不存在，請重新整理後再選擇")
+                    if subj["code"].upper() != subj_code:
+                        raise ValueError(f"會計科目識別與代碼「{subj_code}」不符，請重新整理後再選擇")
+                else:
+                    cur.execute(
+                        """
+                        SELECT record_id, code, name, project_code, txn_scope
+                        FROM t_cf_subject
+                        WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                        FOR SHARE
+                        """,
+                        (ledger, subj_norm),
+                    )
+                    subj = cur.fetchone()
+                    if not subj:
+                        raise ValueError(f"找不到啟用中的會計科目「{subj_code}」")
+                if req_proj and subj["project_code"].upper() != req_proj:
+                    raise ValueError(
+                        f"會計科目「{subj['code']}{subj['name']}」現行歸屬項目已變更為「{subj['project_code']}」，"
+                        f"與所選項目「{req_proj}」不符，請重新整理後再選擇"
+                    )
                 _assert_cf_subject_scope(subj, data["txn_type"])
                 final_proj = subj["project_code"]
+                final_proj_name = _cf_lookup_project_name(cur, ledger, subj["project_code"])
+                final_srid = subj["record_id"]
                 final_scode = subj["code"]
                 final_sname = subj["name"]
 
             cur.execute(
                 """
                 UPDATE t_cf_entry
-                SET ym_key = %s, entry_date = %s, project_code = %s, subject_code = %s, subject_name = %s,
+                SET ym_key = %s, entry_date = %s,
+                    project_code = %s, project_name = %s,
+                    subject_record_id = %s, subject_code = %s, subject_name = %s,
                     summary = %s, voucher = %s, txn_type = %s, amount = %s,
                     orig_cur = %s, orig_amt = %s, fx_rate = %s,
                     channel = %s, vendor = %s, payer = %s, note = %s, updated_at = now()
                 WHERE ledger_code = %s AND record_id = %s
-                RETURNING record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                RETURNING record_id, seq, ym_key, entry_date, project_code, project_name,
+                          subject_record_id, subject_code, subject_name,
                           summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
-                          channel, vendor, payer, note, attachments, created_at, updated_at
+                          channel, vendor, payer, note, client_request_id, attachments, created_at, updated_at
                 """,
                 (
-                    new_ym, data["entry_date"], final_proj, final_scode, final_sname,
+                    new_ym, data["entry_date"],
+                    final_proj, final_proj_name,
+                    final_srid, final_scode, final_sname,
                     data["summary"], data["voucher"], data["txn_type"], data["amount"],
                     data.get("orig_cur") or "", data.get("orig_amt"), data.get("fx_rate"),
                     data["channel"], data.get("vendor") or "", data.get("payer") or "", data.get("note") or "",

@@ -595,35 +595,49 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_subject_ledger_norm_active
     WHERE is_active = TRUE;
 
 CREATE TABLE IF NOT EXISTS t_cf_entry (
-    record_id    TEXT PRIMARY KEY,
-    ledger_code  TEXT NOT NULL,
-    seq          BIGSERIAL,
-    ym_key       TEXT NOT NULL,
-    entry_date   TEXT NOT NULL,
-    project_code TEXT NOT NULL,
-    subject_code TEXT NOT NULL,
-    subject_name TEXT NOT NULL,
-    summary      TEXT NOT NULL DEFAULT '',
-    voucher      TEXT NOT NULL DEFAULT '無',
-    txn_type     TEXT NOT NULL DEFAULT '支出',
-    amount       NUMERIC(14,2) NOT NULL DEFAULT 0,
-    orig_cur     TEXT NOT NULL DEFAULT '',
-    orig_amt     NUMERIC(14,2),
-    fx_rate      NUMERIC(12,6),
-    channel      TEXT NOT NULL DEFAULT '零用金',
-    vendor       TEXT NOT NULL DEFAULT '',
-    payer        TEXT NOT NULL DEFAULT '',
-    note         TEXT NOT NULL DEFAULT '',
-    attachments  JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    record_id         TEXT PRIMARY KEY,
+    ledger_code       TEXT NOT NULL,
+    seq               BIGSERIAL,
+    ym_key            TEXT NOT NULL,
+    entry_date        TEXT NOT NULL,
+    project_code      TEXT NOT NULL,
+    project_name      TEXT NOT NULL DEFAULT '',
+    subject_record_id TEXT NOT NULL DEFAULT '',
+    subject_code      TEXT NOT NULL,
+    subject_name      TEXT NOT NULL,
+    summary           TEXT NOT NULL DEFAULT '',
+    voucher           TEXT NOT NULL DEFAULT '無',
+    txn_type          TEXT NOT NULL DEFAULT '支出',
+    amount            NUMERIC(14,2) NOT NULL DEFAULT 0,
+    orig_cur          TEXT NOT NULL DEFAULT '',
+    orig_amt          NUMERIC(14,2),
+    fx_rate           NUMERIC(12,6),
+    channel           TEXT NOT NULL DEFAULT '零用金',
+    vendor            TEXT NOT NULL DEFAULT '',
+    payer             TEXT NOT NULL DEFAULT '',
+    note              TEXT NOT NULL DEFAULT '',
+    client_request_id TEXT NOT NULL DEFAULT '',
+    request_fingerprint TEXT NOT NULL DEFAULT '',
+    attachments       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE t_cf_entry ADD COLUMN IF NOT EXISTS project_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_cf_entry ADD COLUMN IF NOT EXISTS subject_record_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_cf_entry ADD COLUMN IF NOT EXISTS client_request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE t_cf_entry ADD COLUMN IF NOT EXISTS request_fingerprint TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_ym
     ON t_cf_entry (ledger_code, ym_key, entry_date DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_subj
     ON t_cf_entry (ledger_code, subject_code);
 CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_proj
     ON t_cf_entry (ledger_code, project_code);
+CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_subj_rid
+    ON t_cf_entry (ledger_code, subject_record_id)
+    WHERE subject_record_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_entry_ledger_client_req
+    ON t_cf_entry (ledger_code, client_request_id)
+    WHERE client_request_id <> '';
 
 CREATE TABLE IF NOT EXISTS t_cf_option (
     record_id   TEXT PRIMARY KEY,

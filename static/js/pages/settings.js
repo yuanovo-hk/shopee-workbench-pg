@@ -268,7 +268,7 @@ async function loadClosingStatus(){
           side:"所有年份皆存於同一資料庫"})
        +kpiCard({ttl:"受保護帳務表",c:"#6C5CE7",s:"#F1EEFF",ic:KIC.tag,vc:"var(--brand-deep)",
           val:`${(d.protected_tables||[]).length} 張`,pc:"p",pill:"鎖帳自動攔截",
-          side:"進帳／錢包／提領／收支／稅單／對帳單"});
+          side:"進帳／錢包／提領／收支／舊雜支／稅單／對帳單"});
     }
     if(!items.length){tb.innerHTML="";if(em)em.style.display="block";return;}
     if(em)em.style.display="none";
@@ -284,7 +284,8 @@ async function loadClosingStatus(){
         <td class="num">${x.income_n}</td>
         <td class="num">${x.wallet_n}</td>
         <td class="num">${x.withdraw_n}</td>
-        <td class="num">${x.cashflow_n ?? x.expense_n ?? 0}</td>
+        <td class="num">${x.cashflow_n ?? 0}</td>
+        <td class="num">${x.expense_n ?? 0}</td>
         <td class="num">${x.tax_n}</td>
         <td class="num">${x.settlement_n}</td>
         <td style="font-size:12.5px">${info}</td>
