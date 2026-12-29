@@ -378,22 +378,24 @@ function renderCfList() {
           ? `<div style="font-size:11px;color:var(--ink3)">${esc(it.orig_cur)} ${cfFmt(it.orig_amt, false)}${it.fx_rate ? ` × ${it.fx_rate}` : ""}</div>`
           : "";
         const ymDisp = it.ym && it.ym.length === 6 ? `${it.ym.slice(0, 4)}-${it.ym.slice(4)}` : it.ym;
+        const dateYm = String(it.date || "").replace(/[^0-9]/g, "").slice(0, 6);
+        const crossYmHtml = (it.ym && dateYm && it.ym !== dateYm)
+          ? `<div><span class="cf-ym-sub" title="實際付款日與歸屬帳期不同">歸屬 ${esc(ymDisp)}</span></div>`
+          : "";
         const amtColor = it.txn_type === "收入" ? "var(--green-ink)" : "var(--red-ink)";
         const amtSign = it.txn_type === "收入" ? "+" : "-";
         return `<tr data-cf-row="${esc(it.record_id)}" style="cursor:pointer">
-          <td class="mono">${esc(ymDisp)}</td>
-          <td class="mono" style="white-space:nowrap">${esc(it.date)}</td>
-          <td><span class="tag p" title="${esc(it.project_label || it.project_code)}">${esc(it.project_code)}</span></td>
-          <td style="white-space:nowrap"><b>${esc(it.subject_code)}</b> <span style="color:var(--ink2)">${esc(it.subject_name)}</span></td>
-          <td style="max-width:260px;white-space:normal">${esc(it.summary || "—")}</td>
+          <td class="mono" style="white-space:nowrap"><div>${esc(it.date)}</div>${crossYmHtml}</td>
+          <td style="white-space:nowrap"><span class="tag p" title="${esc(it.project_label || it.project_code)}">${esc(it.project_code)}</span> <b>${esc(it.subject_code)}</b> <span style="color:var(--ink2)">${esc(it.subject_name)}</span></td>
+          <td class="cf-col-sum"><div class="cf-clamp2" title="${esc(it.summary || "")}">${esc(it.summary || "—")}</div></td>
           <td style="white-space:nowrap">${cfVoucherTag(it.voucher)}${attHtml}</td>
-          <td>${cfTypeTag(it.txn_type)}</td>
-          <td class="num mono" style="color:${amtColor};font-weight:700">${amtSign}${cfFmt(it.amount, false)}${fxHint}</td>
+          <td style="white-space:nowrap">${cfTypeTag(it.txn_type)}</td>
+          <td class="num mono" style="white-space:nowrap;color:${amtColor};font-weight:700">${amtSign}${cfFmt(it.amount, false)}${fxHint}</td>
           <td style="white-space:nowrap">${esc(it.channel || "—")}</td>
-          <td>${esc(it.vendor || "—")}</td>
-          <td>${esc(it.payer || "—")}</td>
-          <td style="max-width:180px;white-space:normal;color:var(--ink2);font-size:12.5px">${esc(it.note || "—")}</td>
-          <td style="white-space:nowrap">
+          <td><div class="cf-ell1" title="${esc(it.vendor || "")}">${esc(it.vendor || "—")}</div></td>
+          <td style="white-space:nowrap">${esc(it.payer || "—")}</td>
+          <td class="cf-col-note" style="color:var(--ink2);font-size:12.5px"><div class="cf-clamp2" title="${esc(it.note || "")}">${esc(it.note || "—")}</div></td>
+          <td class="cf-col-act">
             <button type="button" class="btn sm" data-cf-edit="${esc(it.record_id)}">編輯</button>
             <button type="button" class="btn sm dng" data-cf-del="${esc(it.record_id)}">刪除</button>
           </td>
