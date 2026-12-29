@@ -136,7 +136,7 @@ function openRateForm(rid="", tsPrefill=null){
     </div>`;
 
   openDrawer(isEdit?`編輯匯率 #${item.no_str}`:"新增時段匯率",
-    "儲存後即時生效於「批次提領」與「雜支帳本」的台幣／人民幣結算換算",
+    "儲存後即時生效於「批次提領」的台幣／人民幣結算換算",
     html,
     async()=>{
       const rec={

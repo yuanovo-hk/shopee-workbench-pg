@@ -552,3 +552,73 @@ CREATE INDEX IF NOT EXISTS idx_notify_log_ledger_time
     ON t_notify_log (ledger_code, notify_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notify_log_ledger_date
     ON t_notify_log (ledger_code, notify_type, send_date, trigger_mode, status);
+
+-- ==================== 收支管理（營業項目、會計科目與收支流水帳） ====================
+
+CREATE TABLE IF NOT EXISTS t_cf_project (
+    record_id   TEXT PRIMARY KEY,
+    ledger_code TEXT NOT NULL,
+    code        TEXT NOT NULL,
+    norm_code   TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 100,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted_at  TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cf_project_ledger_active
+    ON t_cf_project (ledger_code, is_active, sort_order, code);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_project_ledger_norm_active
+    ON t_cf_project (ledger_code, norm_code)
+    WHERE is_active = TRUE;
+
+CREATE TABLE IF NOT EXISTS t_cf_subject (
+    record_id    TEXT PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    code         TEXT NOT NULL,
+    norm_code    TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    project_code TEXT NOT NULL,
+    sort_order   INTEGER NOT NULL DEFAULT 100,
+    is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted_at   TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cf_subject_ledger_active
+    ON t_cf_subject (ledger_code, is_active, sort_order, code);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cf_subject_ledger_norm_active
+    ON t_cf_subject (ledger_code, norm_code)
+    WHERE is_active = TRUE;
+
+CREATE TABLE IF NOT EXISTS t_cf_entry (
+    record_id    TEXT PRIMARY KEY,
+    ledger_code  TEXT NOT NULL,
+    seq          BIGSERIAL,
+    ym_key       TEXT NOT NULL,
+    entry_date   TEXT NOT NULL,
+    project_code TEXT NOT NULL,
+    subject_code TEXT NOT NULL,
+    subject_name TEXT NOT NULL,
+    summary      TEXT NOT NULL DEFAULT '',
+    voucher      TEXT NOT NULL DEFAULT '無',
+    txn_type     TEXT NOT NULL DEFAULT '支出',
+    amount       NUMERIC(14,2) NOT NULL DEFAULT 0,
+    orig_cur     TEXT NOT NULL DEFAULT '',
+    orig_amt     NUMERIC(14,2),
+    fx_rate      NUMERIC(12,6),
+    channel      TEXT NOT NULL DEFAULT '零用金',
+    vendor       TEXT NOT NULL DEFAULT '',
+    payer        TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    attachments  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_ym
+    ON t_cf_entry (ledger_code, ym_key, entry_date DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_subj
+    ON t_cf_entry (ledger_code, subject_code);
+CREATE INDEX IF NOT EXISTS idx_cf_entry_ledger_proj
+    ON t_cf_entry (ledger_code, project_code);

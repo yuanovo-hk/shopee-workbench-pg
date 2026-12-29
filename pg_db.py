@@ -66,7 +66,7 @@ PERIOD_LOCK_TABLES = {
     "10 對帳單彙總", "11 對帳單明細", "12 稅單明細",
     "Summary", "Income", "Service Fee Details", "Adjustment", "Adjustment Detail",
     "Transaction Report", "Transaction Detail",
-    "15 批次提領", "16 提領明細", "17 雜支帳本",
+    "15 批次提領", "16 提領明細", "17 雜支帳本", "收支帳本",
 }
 
 
@@ -2359,6 +2359,9 @@ _LEDGER_DATA_TABLES = tuple(
         "t_upload_commit_watch",
         "t_notify_config",
         "t_notify_log",
+        "t_cf_project",
+        "t_cf_subject",
+        "t_cf_entry",
         "t_single_ledger_guard",
     ]
 )
@@ -2899,6 +2902,7 @@ def list_closing_status(ledger):
                 "wallet_n": 0,
                 "withdraw_n": 0,
                 "expense_n": 0,
+                "cashflow_n": 0,
                 "tax_n": 0,
                 "settlement_n": 0,
                 "locked": False,
@@ -2915,6 +2919,7 @@ def list_closing_status(ledger):
                 ("wallet_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_wallet_report WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
                 ("withdraw_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_16_withdraw WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
                 ("expense_n", "SELECT COALESCE(NULLIF(fields->>'結算年月', ''), NULLIF(fields->>'結算年月KEY', ''), substring(COALESCE(fields->>'日期', '') FROM '(20[0-9]{2}[-/]?[0-9]{2})'), '') AS ym, COUNT(*) AS c FROM t_17_expense WHERE ledger_code = %s GROUP BY 1"),
+                ("cashflow_n", "SELECT ym_key AS ym, COUNT(*) AS c FROM t_cf_entry WHERE ledger_code = %s AND ym_key <> '' GROUP BY ym_key"),
                 ("tax_n", "SELECT import_ym AS ym, COUNT(*) AS c FROM t_12_tax WHERE ledger_code = %s AND import_ym <> '' GROUP BY import_ym"),
                 ("settlement_n", "SELECT substring(COALESCE(fields->>'結算起日', fields->>'開立日期', fields->>'報表識別號', '') FROM '(20[0-9]{2}[-/]?[0-9]{2})') AS ym, COUNT(*) AS c FROM t_10_settlement WHERE ledger_code = %s GROUP BY 1"),
             ]
@@ -6998,3 +7003,1086 @@ def run_upload_item_transaction(ledger, batch_id, item_id, work_fn, claim_versio
             raise CommitOutcomeUnknownError(f"資料庫提交回應逾時或連線中斷，已保留原件與待核對識別：{str(exc)[:160]}") from exc
 
     return _retry_on_deadlock(_run)
+
+
+# ==================== 收支管理（營業項目、會計科目、流水帳與憑證附件） ====================
+
+DEFAULT_CF_PROJECTS = (
+    ("A", "刷單/測評", 10),
+    ("B", "待分帳", 20),
+    ("C", "辦公室", 30),
+    ("E", "蝦皮", 40),
+    ("F", "本鋪/批發", 50),
+    ("G", "門市/批發", 60),
+    ("H", "三和倉庫", 70),
+    ("I", "電商", 80),
+    ("J", "備貨", 90),
+    ("K", "嘉義貼單", 100),
+    ("L", "倉儲項目", 110),
+    ("M", "線下", 120),
+    ("N", "直播", 130),
+    ("O", "酷彭", 140),
+    ("P", "系統", 150),
+    ("Y", "其他雜項", 160),
+)
+
+DEFAULT_CF_SUBJECTS = (
+    ("A001", "取貨代付", "A", 10),
+    ("A002", "刷單/測評", "A", 20),
+    ("A003", "暫無", "A", 30),
+    ("A004", "嘉義貼單", "A", 40),
+    ("B001", "平分帳務", "B", 50),
+    ("B002", "平分燃料費", "B", 60),
+    ("C001", "辦公室", "C", 70),
+    ("C002", "辦公室人事費用", "C", 80),
+    ("C003", "辦公室裝潢花費", "C", 90),
+    ("C004", "西平路-裝潢/裝修", "C", 100),
+    ("E001", "蝦皮管銷", "E", 110),
+    ("E002", "蝦皮稅金", "E", 120),
+    ("E003", "蝦皮匯差", "E", 130),
+    ("E004", "蝦皮買手", "E", 140),
+    ("E005", "蝦皮雜支", "E", 150),
+    ("E006", "蝦皮信用卡充值", "E", 160),
+    ("E007", "蝦皮物流", "E", 170),
+    ("F001", "本鋪/網購", "F", 180),
+    ("G001", "門市/水門店", "G", 190),
+    ("G002", "門市/廈門店", "G", 200),
+    ("H001", "三和倉庫", "H", 210),
+    ("I001", "電商", "I", 220),
+    ("J001", "備貨/空衣", "J", 230),
+    ("J002", "備貨/耗材/自黏袋", "J", 240),
+    ("J003", "備貨/耗材/快遞袋", "J", 250),
+    ("J004", "備貨/耗材/DTF(轉印機)", "J", 260),
+    ("J005", "備貨/耗材/DTF(直噴機)", "J", 270),
+    ("L001", "代印代發", "L", 280),
+    ("L002", "現貨倉儲", "L", 290),
+    ("L003", "客製服飾/團體服", "L", 300),
+    ("M001", "線下", "M", 310),
+    ("M002", "線下運費", "M", 320),
+    ("N001", "直播", "N", 330),
+    ("O001", "酷彭", "O", 340),
+    ("P001", "系統", "P", 350),
+    ("Y001", "其他暫付", "Y", 360),
+    ("Y002", "其他人事費用", "Y", 370),
+)
+
+CF_TXN_TYPES = ("支出", "收入")
+CF_VOUCHER_TYPES = ("無", "收據", "發票")
+CF_CHANNELS = ("零用金", "信用卡", "存/匯", "現金", "支付寶", "其他")
+CF_ALLOWED_ATT_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf"})
+CF_MAX_ATT_BYTES = 15 * 1024 * 1024
+CF_MAX_ATT_PER_ENTRY = 10
+
+
+def _cf_clean_code(raw, max_len=20, label="代碼"):
+    s = re.sub(r"\s+", "", str(raw or "")).upper()
+    if not s:
+        raise ValueError(f"{label}不可為空")
+    if len(s) > max_len:
+        raise ValueError(f"{label}長度不可超過 {max_len} 字元")
+    if not re.fullmatch(r"[A-Z0-9_\-]+", s):
+        raise ValueError(f"{label}僅限英文字母、數字、底線或連字號")
+    return s, s.lower()
+
+
+def _cf_clean_name(raw, max_len=60, label="名稱"):
+    s = re.sub(r"[\s\u3000\u00a0\u202f]+", " ", str(raw or "")).strip()
+    if not s:
+        raise ValueError(f"{label}不可為空")
+    if len(s) > max_len:
+        raise ValueError(f"{label}長度不可超過 {max_len} 字元")
+    return s
+
+
+def _cf_clean_sort(raw, default=100):
+    if raw is None or raw == "":
+        return default
+    try:
+        n = int(str(raw).strip())
+    except (ValueError, TypeError):
+        raise ValueError("排序必須為整數")
+    if n < 0 or n > 999999:
+        raise ValueError("排序須介於 0 與 999999 之間")
+    return n
+
+
+def _ensure_cf_seeded_cur(cur, ledger):
+    """首次使用收支管理時，以交易鎖一次性預載預設營業項目與會計科目主檔。"""
+    cur.execute("SELECT 1 FROM t_cf_project WHERE ledger_code = %s LIMIT 1", (ledger,))
+    has_proj = cur.fetchone() is not None
+    cur.execute("SELECT 1 FROM t_cf_subject WHERE ledger_code = %s LIMIT 1", (ledger,))
+    has_subj = cur.fetchone() is not None
+    if has_proj and has_subj:
+        return False
+
+    acquire_business_locks(cur, ledger, [("cf_seed", ledger)])
+    seeded = False
+    cur.execute("SELECT 1 FROM t_cf_project WHERE ledger_code = %s LIMIT 1", (ledger,))
+    if cur.fetchone() is None:
+        for code, name, sort_order in DEFAULT_CF_PROJECTS:
+            cur.execute(
+                """
+                INSERT INTO t_cf_project (record_id, ledger_code, code, norm_code, name, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, TRUE)
+                ON CONFLICT DO NOTHING
+                """,
+                (_new_rid(), ledger, code, code.lower(), name, sort_order),
+            )
+        seeded = True
+
+    cur.execute("SELECT 1 FROM t_cf_subject WHERE ledger_code = %s LIMIT 1", (ledger,))
+    if cur.fetchone() is None:
+        for code, name, proj_code, sort_order in DEFAULT_CF_SUBJECTS:
+            cur.execute(
+                """
+                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
+                ON CONFLICT DO NOTHING
+                """,
+                (_new_rid(), ledger, code, code.lower(), name, proj_code, sort_order),
+            )
+        seeded = True
+    return seeded
+
+
+def _fmt_cf_entry_row(row):
+    atts = row.get("attachments")
+    if not isinstance(atts, list):
+        atts = []
+    amt = row.get("amount")
+    orig_amt = row.get("orig_amt")
+    fx_rate = row.get("fx_rate")
+    return {
+        "record_id": row.get("record_id") or "",
+        "seq": int(row.get("seq") or 0),
+        "ym": row.get("ym_key") or "",
+        "date": row.get("entry_date") or "",
+        "project_code": row.get("project_code") or "",
+        "subject_code": row.get("subject_code") or "",
+        "subject_name": row.get("subject_name") or "",
+        "subject_label": f"{row.get('subject_code') or ''}{row.get('subject_name') or ''}",
+        "summary": row.get("summary") or "",
+        "voucher": row.get("voucher") or "無",
+        "txn_type": row.get("txn_type") or "支出",
+        "amount": round(float(amt), 2) if amt is not None else 0.0,
+        "orig_cur": row.get("orig_cur") or "",
+        "orig_amt": round(float(orig_amt), 2) if orig_amt is not None else None,
+        "fx_rate": round(float(fx_rate), 6) if fx_rate is not None else None,
+        "channel": row.get("channel") or "零用金",
+        "vendor": row.get("vendor") or "",
+        "payer": row.get("payer") or "",
+        "note": row.get("note") or "",
+        "attachments": atts,
+        "created_at": _fmt_ts(row.get("created_at")),
+        "updated_at": _fmt_ts(row.get("updated_at")),
+    }
+
+
+def list_cf_projects(ledger, include_inactive=False):
+    """列出收支管理營業項目清單（附旗下啟用科目數與歷史流水引用數）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_cf_seeded_cur(cur, ledger)
+            if seeded:
+                conn.commit()
+            where = "ledger_code = %s" if include_inactive else "ledger_code = %s AND is_active = TRUE"
+            cur.execute(
+                f"""
+                SELECT record_id, code, name, sort_order, is_active, created_at, updated_at
+                FROM t_cf_project
+                WHERE {where}
+                ORDER BY sort_order ASC, code ASC
+                """,
+                (ledger,),
+            )
+            rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT project_code, COUNT(*) AS cnt
+                FROM t_cf_subject
+                WHERE ledger_code = %s AND is_active = TRUE
+                GROUP BY project_code
+                """,
+                (ledger,),
+            )
+            subj_cnt = {r["project_code"]: int(r["cnt"] or 0) for r in cur.fetchall()}
+            cur.execute(
+                """
+                SELECT project_code, COUNT(*) AS cnt
+                FROM t_cf_entry
+                WHERE ledger_code = %s
+                GROUP BY project_code
+                """,
+                (ledger,),
+            )
+            entry_cnt = {r["project_code"]: int(r["cnt"] or 0) for r in cur.fetchall()}
+
+    items = []
+    for r in rows:
+        code = r["code"]
+        items.append({
+            "record_id": r["record_id"],
+            "code": code,
+            "name": r["name"],
+            "label": f"{code}{r['name']}",
+            "sort_order": int(r["sort_order"] or 100),
+            "is_active": bool(r["is_active"]),
+            "subject_count": subj_cnt.get(code, 0),
+            "usage_count": entry_cnt.get(code, 0),
+            "created_at": _fmt_ts(r.get("created_at")),
+            "updated_at": _fmt_ts(r.get("updated_at")),
+        })
+    return {"ok": True, "items": items}
+
+
+def create_cf_project(ledger, code, name, sort_order=100, operator="管理者"):
+    code_clean, norm = _cf_clean_code(code, max_len=10, label="項目代號")
+    name_clean = _cf_clean_name(name, max_len=40, label="營業項目名稱")
+    sort_val = _cf_clean_sort(sort_order, 100)
+    rid = _new_rid()
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            _ensure_cf_seeded_cur(cur, ledger)
+            cur.execute(
+                "SELECT 1 FROM t_cf_project WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE LIMIT 1",
+                (ledger, norm),
+            )
+            if cur.fetchone():
+                raise ValueError(f"項目代號「{code_clean}」已存在")
+            cur.execute(
+                """
+                INSERT INTO t_cf_project (record_id, ledger_code, code, norm_code, name, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, TRUE)
+                RETURNING record_id, code, name, sort_order, is_active, created_at, updated_at
+                """,
+                (rid, ledger, code_clean, norm, name_clean, sort_val),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '收支科目管理', %s, 'CREATE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"新增營業項目：{code_clean} {name_clean}",
+                 Jsonb({"code": code_clean, "name": name_clean, "sort_order": sort_val})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "code": row["code"],
+            "name": row["name"],
+            "label": f"{row['code']}{row['name']}",
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "subject_count": 0,
+            "usage_count": 0,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def update_cf_project(ledger, record_id, name=None, sort_order=None, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少項目 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, code, name, sort_order, is_active
+                FROM t_cf_project
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的營業項目")
+            new_name = _cf_clean_name(name, max_len=40, label="營業項目名稱") if name is not None else old["name"]
+            new_sort = _cf_clean_sort(sort_order, int(old["sort_order"] or 100)) if sort_order is not None else int(old["sort_order"] or 100)
+            cur.execute(
+                """
+                UPDATE t_cf_project
+                SET name = %s, sort_order = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, code, name, sort_order, is_active, created_at, updated_at
+                """,
+                (new_name, new_sort, ledger, rid),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, '收支科目管理', %s, 'UPDATE', '', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, who, f"修改營業項目：{old['code']} {new_name}",
+                    Jsonb({"code": old["code"], "name": old["name"], "sort_order": int(old["sort_order"] or 100)}),
+                    Jsonb({"code": row["code"], "name": row["name"], "sort_order": int(row["sort_order"] or 100)}),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "code": row["code"],
+            "name": row["name"],
+            "label": f"{row['code']}{row['name']}",
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def delete_cf_project(ledger, record_id, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少項目 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, code, name, sort_order
+                FROM t_cf_project
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的營業項目")
+            cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM t_cf_subject
+                WHERE ledger_code = %s AND project_code = %s AND is_active = TRUE
+                """,
+                (ledger, old["code"]),
+            )
+            active_sub = int((cur.fetchone() or {}).get("cnt") or 0)
+            if active_sub > 0:
+                raise ValueError(f"項目「{old['code']} {old['name']}」底下仍有 {active_sub} 個啟用中的會計科目，請先停用或調整科目歸屬")
+            cur.execute(
+                """
+                UPDATE t_cf_project
+                SET is_active = FALSE, deleted_at = now(), updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (ledger, rid),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '收支科目管理', %s, 'DELETE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"停用營業項目：{old['code']} {old['name']}",
+                 Jsonb({"code": old["code"], "name": old["name"]})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {"ok": True, "record_id": rid, "code": old["code"]}
+
+
+def list_cf_subjects(ledger, include_inactive=False):
+    """列出收支管理會計科目清單（附所屬營業項目名稱與歷史流水引用數）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_cf_seeded_cur(cur, ledger)
+            if seeded:
+                conn.commit()
+            cur.execute(
+                "SELECT code, name FROM t_cf_project WHERE ledger_code = %s ORDER BY is_active DESC, sort_order ASC",
+                (ledger,),
+            )
+            proj_map = {}
+            for p in cur.fetchall():
+                proj_map.setdefault(p["code"], p["name"])
+
+            where = "ledger_code = %s" if include_inactive else "ledger_code = %s AND is_active = TRUE"
+            cur.execute(
+                f"""
+                SELECT record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                FROM t_cf_subject
+                WHERE {where}
+                ORDER BY sort_order ASC, code ASC
+                """,
+                (ledger,),
+            )
+            rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT subject_code, COUNT(*) AS cnt
+                FROM t_cf_entry
+                WHERE ledger_code = %s
+                GROUP BY subject_code
+                """,
+                (ledger,),
+            )
+            usage_map = {r["subject_code"]: int(r["cnt"] or 0) for r in cur.fetchall()}
+
+    items = []
+    for r in rows:
+        code = r["code"]
+        pcode = r["project_code"]
+        pname = proj_map.get(pcode, "")
+        items.append({
+            "record_id": r["record_id"],
+            "code": code,
+            "name": r["name"],
+            "label": f"{code}{r['name']}",
+            "project_code": pcode,
+            "project_name": pname,
+            "project_label": f"{pcode}{pname}" if pname else pcode,
+            "sort_order": int(r["sort_order"] or 100),
+            "is_active": bool(r["is_active"]),
+            "usage_count": usage_map.get(code, 0),
+            "created_at": _fmt_ts(r.get("created_at")),
+            "updated_at": _fmt_ts(r.get("updated_at")),
+        })
+    return {"ok": True, "items": items}
+
+
+def create_cf_subject(ledger, code, name, project_code, sort_order=100, operator="管理者"):
+    code_clean, norm = _cf_clean_code(code, max_len=20, label="科目代碼")
+    name_clean = _cf_clean_name(name, max_len=60, label="科目名稱")
+    pcode_clean, pnorm = _cf_clean_code(project_code, max_len=10, label="歸屬項目代號")
+    sort_val = _cf_clean_sort(sort_order, 100)
+    rid = _new_rid()
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            _ensure_cf_seeded_cur(cur, ledger)
+            cur.execute(
+                """
+                SELECT code, name FROM t_cf_project
+                WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                FOR SHARE
+                """,
+                (ledger, pnorm),
+            )
+            proj = cur.fetchone()
+            if not proj:
+                raise ValueError(f"找不到啟用中的營業項目「{pcode_clean}」")
+            cur.execute(
+                "SELECT 1 FROM t_cf_subject WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE LIMIT 1",
+                (ledger, norm),
+            )
+            if cur.fetchone():
+                raise ValueError(f"科目代碼「{code_clean}」已存在")
+            cur.execute(
+                """
+                INSERT INTO t_cf_subject (record_id, ledger_code, code, norm_code, name, project_code, sort_order, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
+                RETURNING record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                """,
+                (rid, ledger, code_clean, norm, name_clean, proj["code"], sort_val),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '收支科目管理', %s, 'CREATE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"新增會計科目：{code_clean}{name_clean}（歸屬 {proj['code']}）",
+                 Jsonb({"code": code_clean, "name": name_clean, "project_code": proj["code"], "sort_order": sort_val})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "code": row["code"],
+            "name": row["name"],
+            "label": f"{row['code']}{row['name']}",
+            "project_code": row["project_code"],
+            "project_name": proj["name"],
+            "project_label": f"{proj['code']}{proj['name']}",
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "usage_count": 0,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def update_cf_subject(ledger, record_id, name=None, project_code=None, sort_order=None, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少科目 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, code, name, project_code, sort_order
+                FROM t_cf_subject
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的會計科目")
+            new_name = _cf_clean_name(name, max_len=60, label="科目名稱") if name is not None else old["name"]
+            new_sort = _cf_clean_sort(sort_order, int(old["sort_order"] or 100)) if sort_order is not None else int(old["sort_order"] or 100)
+            new_pcode = old["project_code"]
+            if project_code is not None and str(project_code).strip():
+                pcode_clean, pnorm = _cf_clean_code(project_code, max_len=10, label="歸屬項目代號")
+                cur.execute(
+                    """
+                    SELECT code, name FROM t_cf_project
+                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                    FOR SHARE
+                    """,
+                    (ledger, pnorm),
+                )
+                proj = cur.fetchone()
+                if not proj:
+                    raise ValueError(f"找不到啟用中的營業項目「{pcode_clean}」")
+                new_pcode = proj["code"]
+            cur.execute(
+                """
+                UPDATE t_cf_subject
+                SET name = %s, project_code = %s, sort_order = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, code, name, project_code, sort_order, is_active, created_at, updated_at
+                """,
+                (new_name, new_pcode, new_sort, ledger, rid),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, '收支科目管理', %s, 'UPDATE', '', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, who, f"修改會計科目：{old['code']}{new_name}（歸屬 {new_pcode}）",
+                    Jsonb({"code": old["code"], "name": old["name"], "project_code": old["project_code"], "sort_order": int(old["sort_order"] or 100)}),
+                    Jsonb({"code": row["code"], "name": row["name"], "project_code": row["project_code"], "sort_order": int(row["sort_order"] or 100)}),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {
+        "ok": True,
+        "item": {
+            "record_id": row["record_id"],
+            "code": row["code"],
+            "name": row["name"],
+            "label": f"{row['code']}{row['name']}",
+            "project_code": row["project_code"],
+            "sort_order": int(row["sort_order"] or 100),
+            "is_active": True,
+            "created_at": _fmt_ts(row.get("created_at")),
+            "updated_at": _fmt_ts(row.get("updated_at")),
+        },
+    }
+
+
+def delete_cf_subject(ledger, record_id, operator="管理者"):
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少科目 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, code, name, project_code
+                FROM t_cf_subject
+                WHERE ledger_code = %s AND record_id = %s AND is_active = TRUE
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old = cur.fetchone()
+            if not old:
+                raise LookupError("找不到此啟用中的會計科目")
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM t_cf_entry WHERE ledger_code = %s AND subject_code = %s",
+                (ledger, old["code"]),
+            )
+            usage = int((cur.fetchone() or {}).get("cnt") or 0)
+            cur.execute(
+                """
+                UPDATE t_cf_subject
+                SET is_active = FALSE, deleted_at = now(), updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (ledger, rid),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '收支科目管理', %s, 'DELETE', '', %s, %s, %s)
+                """,
+                (ledger, rid, who, f"停用會計科目：{old['code']}{old['name']}（保留歷史帳目 {usage} 筆）",
+                 Jsonb({"code": old["code"], "name": old["name"], "project_code": old["project_code"], "usage_count": usage})),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return {"ok": True, "record_id": rid, "code": old["code"], "usage_count": usage}
+
+
+def list_cf_entries(ledger):
+    """列出帳套內所有收支流水帳（最新日期與序號優先）。"""
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            seeded = _ensure_cf_seeded_cur(cur, ledger)
+            if seeded:
+                conn.commit()
+            cur.execute(
+                """
+                SELECT record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                       summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                       channel, vendor, payer, note, attachments, created_at, updated_at
+                FROM t_cf_entry
+                WHERE ledger_code = %s
+                ORDER BY entry_date DESC, seq DESC
+                """,
+                (ledger,),
+            )
+            rows = cur.fetchall()
+    return [_fmt_cf_entry_row(r) for r in rows]
+
+
+def create_cf_entry(ledger, data, operator="管理者"):
+    """單一交易原子新增收支流水紀錄（含月度關帳檢核、科目啟用列鎖與稽核留痕）。"""
+    if not (ledger or "").strip():
+        raise ValueError("缺少帳套代號 ledger_code")
+    who = (operator or "管理者").strip() or "管理者"
+    rid = _new_rid()
+    ym = str(data.get("ym_key") or "").strip()
+    subj_code, subj_norm = _cf_clean_code(data.get("subject_code"), max_len=20, label="會計科目")
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            _ensure_cf_seeded_cur(cur, ledger)
+            _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
+            cur.execute(
+                """
+                SELECT code, name, project_code
+                FROM t_cf_subject
+                WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                FOR SHARE
+                """,
+                (ledger, subj_norm),
+            )
+            subj = cur.fetchone()
+            if not subj:
+                raise ValueError(f"找不到啟用中的會計科目「{subj_code}」，請先至科目管理確認")
+            cur.execute(
+                """
+                INSERT INTO t_cf_entry (
+                    record_id, ledger_code, ym_key, entry_date, project_code, subject_code, subject_name,
+                    summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                    channel, vendor, payer, note, attachments
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '[]'::jsonb)
+                RETURNING record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                          summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                          channel, vendor, payer, note, attachments, created_at, updated_at
+                """,
+                (
+                    rid, ledger, ym, data["entry_date"], subj["project_code"], subj["code"], subj["name"],
+                    data["summary"], data["voucher"], data["txn_type"], data["amount"],
+                    data.get("orig_cur") or "", data.get("orig_amt"), data.get("fx_rate"),
+                    data["channel"], data.get("vendor") or "", data.get("payer") or "", data.get("note") or "",
+                ),
+            )
+            row = cur.fetchone()
+            item = _fmt_cf_entry_row(row)
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                VALUES (%s, '收支帳本', %s, 'CREATE', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, ym, who,
+                    f"新增收支：{item['txn_type']} {item['subject_label']} {item['amount']:,.2f}（{item['summary'][:30]}）",
+                    Jsonb(item),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return item
+
+
+def update_cf_entry(ledger, record_id, data, operator="管理者"):
+    """單一交易原子修改收支流水（雙向檢核原/新月份關帳、保留未變更之歷史停用科目）。"""
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    new_ym = str(data.get("ym_key") or "").strip()
+    subj_code, subj_norm = _cf_clean_code(data.get("subject_code"), max_len=20, label="會計科目")
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                       summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                       channel, vendor, payer, note, attachments, created_at, updated_at
+                FROM t_cf_entry
+                WHERE ledger_code = %s AND record_id = %s
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old_row = cur.fetchone()
+            if not old_row:
+                raise LookupError("找不到此筆收支紀錄")
+            old_item = _fmt_cf_entry_row(old_row)
+            lock_rows = [{"結算年月": old_row["ym_key"]}]
+            if new_ym != old_row["ym_key"]:
+                lock_rows.append({"結算年月": new_ym})
+            _assert_not_locked(cur, ledger, "收支帳本", lock_rows)
+
+            if subj_code == old_row["subject_code"]:
+                # 若未更換科目，允許保留已停用歷史科目；若仍啟用則同步最新名稱與項目
+                cur.execute(
+                    """
+                    SELECT code, name, project_code
+                    FROM t_cf_subject
+                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                    FOR SHARE
+                    """,
+                    (ledger, subj_norm),
+                )
+                subj = cur.fetchone()
+                final_proj = subj["project_code"] if subj else old_row["project_code"]
+                final_scode = subj["code"] if subj else old_row["subject_code"]
+                final_sname = subj["name"] if subj else old_row["subject_name"]
+            else:
+                cur.execute(
+                    """
+                    SELECT code, name, project_code
+                    FROM t_cf_subject
+                    WHERE ledger_code = %s AND norm_code = %s AND is_active = TRUE
+                    FOR SHARE
+                    """,
+                    (ledger, subj_norm),
+                )
+                subj = cur.fetchone()
+                if not subj:
+                    raise ValueError(f"找不到啟用中的會計科目「{subj_code}」")
+                final_proj = subj["project_code"]
+                final_scode = subj["code"]
+                final_sname = subj["name"]
+
+            cur.execute(
+                """
+                UPDATE t_cf_entry
+                SET ym_key = %s, entry_date = %s, project_code = %s, subject_code = %s, subject_name = %s,
+                    summary = %s, voucher = %s, txn_type = %s, amount = %s,
+                    orig_cur = %s, orig_amt = %s, fx_rate = %s,
+                    channel = %s, vendor = %s, payer = %s, note = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                RETURNING record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                          summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                          channel, vendor, payer, note, attachments, created_at, updated_at
+                """,
+                (
+                    new_ym, data["entry_date"], final_proj, final_scode, final_sname,
+                    data["summary"], data["voucher"], data["txn_type"], data["amount"],
+                    data.get("orig_cur") or "", data.get("orig_amt"), data.get("fx_rate"),
+                    data["channel"], data.get("vendor") or "", data.get("payer") or "", data.get("note") or "",
+                    ledger, rid,
+                ),
+            )
+            row = cur.fetchone()
+            item = _fmt_cf_entry_row(row)
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data, after_data)
+                VALUES (%s, '收支帳本', %s, 'UPDATE', %s, %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, new_ym, who,
+                    f"修改收支：{item['txn_type']} {item['subject_label']} {item['amount']:,.2f}",
+                    Jsonb(old_item), Jsonb(item),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    return item
+
+
+def delete_cf_entry(ledger, record_id, operator="管理者"):
+    """刪除收支流水紀錄（含關帳鎖檢查、稽核留痕與關聯憑證附件清理）。"""
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    who = (operator or "管理者").strip() or "管理者"
+    unlink_paths = []
+    root = storage_root().resolve()
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT record_id, seq, ym_key, entry_date, project_code, subject_code, subject_name,
+                       summary, voucher, txn_type, amount, orig_cur, orig_amt, fx_rate,
+                       channel, vendor, payer, note, attachments, created_at, updated_at
+                FROM t_cf_entry
+                WHERE ledger_code = %s AND record_id = %s
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            old_row = cur.fetchone()
+            if not old_row:
+                raise LookupError("找不到此筆收支紀錄")
+            old_item = _fmt_cf_entry_row(old_row)
+            _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": old_row["ym_key"]}])
+
+            cur.execute(
+                "SELECT storage_path FROM attachments WHERE ledger_code = %s AND table_name = '收支帳本' AND record_id = %s",
+                (ledger, rid),
+            )
+            for ar in cur.fetchall():
+                sp = ar.get("storage_path") or ""
+                if sp:
+                    cand = (root / sp).resolve()
+                    try:
+                        cand.relative_to(root)
+                        unlink_paths.append(cand)
+                    except ValueError:
+                        pass
+            cur.execute(
+                "DELETE FROM attachments WHERE ledger_code = %s AND table_name = '收支帳本' AND record_id = %s",
+                (ledger, rid),
+            )
+            cur.execute(
+                "DELETE FROM t_cf_entry WHERE ledger_code = %s AND record_id = %s",
+                (ledger, rid),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '收支帳本', %s, 'DELETE', %s, %s, %s, %s)
+                """,
+                (
+                    ledger, rid, old_row["ym_key"], who,
+                    f"刪除收支：{old_item['txn_type']} {old_item['subject_label']} {old_item['amount']:,.2f}",
+                    Jsonb(old_item),
+                ),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    _unlink_quiet(unlink_paths)
+    return {"ok": True, "record_id": rid}
+
+
+def add_cf_attachment(ledger, record_id, filename, raw_bytes, mime="", operator="管理者"):
+    """為收支流水紀錄上傳並排他歸檔憑證圖片／PDF（同步寫入 attachments 表與 t_cf_entry.attachments）。"""
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("缺少 record_id")
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("上傳檔案不可為空")
+    if len(raw_bytes) > CF_MAX_ATT_BYTES:
+        raise ValueError(f"單檔大小不可超過 {CF_MAX_ATT_BYTES // (1024 * 1024)} MB")
+    raw_name = os.path.basename(str(filename or "").strip())
+    ext = Path(raw_name).suffix.lower()
+    if ext not in CF_ALLOWED_ATT_EXTS:
+        raise ValueError("憑證僅支援 JPG、PNG、WEBP、GIF 圖片或 PDF 檔案")
+    stem = _safe_path_seg(Path(raw_name).stem, fallback="憑證", max_len=60)
+    disp = f"{stem}{ext}"
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    token = "att_" + secrets.token_hex(12)
+    who = (operator or "管理者").strip() or "管理者"
+
+    root = storage_root()
+    abs_path = None
+    commit_started = False
+    pool = get_pool()
+    try:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                _assert_single_ledger_write(cur, ledger)
+                cur.execute(
+                    """
+                    SELECT ym_key, subject_code, attachments
+                    FROM t_cf_entry
+                    WHERE ledger_code = %s AND record_id = %s
+                    FOR UPDATE
+                    """,
+                    (ledger, rid),
+                )
+                erow = cur.fetchone()
+                if not erow:
+                    raise LookupError("找不到對應的收支紀錄")
+                ym = erow["ym_key"] or ""
+                _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
+                cur_atts = erow.get("attachments") if isinstance(erow.get("attachments"), list) else []
+                if len(cur_atts) >= CF_MAX_ATT_PER_ENTRY:
+                    raise ValueError(f"單筆收支最多上傳 {CF_MAX_ATT_PER_ENTRY} 張憑證附件")
+
+                year_seg = ym[:4] if len(ym) == 6 else "未分類年份"
+                ym_seg = f"{ym[:4]}-{ym[4:]}" if len(ym) == 6 else "未分類月份"
+                rel_dir = Path("attachments") / year_seg / ym_seg / "收支憑證"
+                (root / rel_dir).mkdir(parents=True, exist_ok=True)
+
+                written_rel = None
+                for attempt in range(1, 50):
+                    cand_name = disp if attempt == 1 else f"{stem}_{token[-6:]}_{attempt}{ext}"
+                    cand_rel = (rel_dir / cand_name).as_posix()
+                    cand_abs = root / cand_rel
+                    try:
+                        fd = os.open(str(cand_abs), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                        try:
+                            os.write(fd, raw_bytes)
+                        finally:
+                            os.close(fd)
+                        written_rel = cand_rel
+                        abs_path = cand_abs
+                        break
+                    except FileExistsError:
+                        continue
+                if not written_rel or abs_path is None:
+                    raise RuntimeError("無法建立唯一的憑證檔案路徑，請重試")
+
+                cur.execute(
+                    """
+                    INSERT INTO attachments (token, ledger_code, table_name, record_id, field_name, filename, sha256, size_bytes, storage_path)
+                    VALUES (%s, %s, '收支帳本', %s, '憑證附件', %s, %s, %s, %s)
+                    """,
+                    (token, ledger, rid, disp, sha, len(raw_bytes), written_rel),
+                )
+                att_obj = {
+                    "name": disp,
+                    "file_token": token,
+                    "size": len(raw_bytes),
+                    "mime": (mime or "").strip(),
+                    "uploaded_at": datetime.datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                new_atts = list(cur_atts) + [att_obj]
+                cur.execute(
+                    """
+                    UPDATE t_cf_entry
+                    SET attachments = %s, updated_at = now()
+                    WHERE ledger_code = %s AND record_id = %s
+                    """,
+                    (Jsonb(new_atts), ledger, rid),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, after_data)
+                    VALUES (%s, '收支帳本', %s, 'UPDATE', %s, %s, %s, %s)
+                    """,
+                    (ledger, rid, ym, who, f"上傳憑證附件：{disp}", Jsonb(att_obj)),
+                )
+                _assert_single_ledger_write(cur, ledger)
+            commit_started = True
+            conn.commit()
+    except Exception:
+        if abs_path is not None and not commit_started:
+            _unlink_quiet([abs_path])
+        raise
+    return {"ok": True, "record_id": rid, "attachment": att_obj, "attachments": new_atts}
+
+
+def delete_cf_attachment(ledger, record_id, token, operator="管理者"):
+    """移除收支紀錄中的單一憑證附件並清理磁碟檔案。"""
+    rid = str(record_id or "").strip()
+    tok = str(token or "").strip()
+    if not (rid and tok):
+        raise ValueError("缺少 record_id 或 file_token")
+    who = (operator or "管理者").strip() or "管理者"
+    root = storage_root().resolve()
+    unlink_paths = []
+    pool = get_pool()
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            _assert_single_ledger_write(cur, ledger)
+            cur.execute(
+                """
+                SELECT ym_key, attachments
+                FROM t_cf_entry
+                WHERE ledger_code = %s AND record_id = %s
+                FOR UPDATE
+                """,
+                (ledger, rid),
+            )
+            erow = cur.fetchone()
+            if not erow:
+                raise LookupError("找不到對應的收支紀錄")
+            ym = erow["ym_key"] or ""
+            _assert_not_locked(cur, ledger, "收支帳本", [{"結算年月": ym}])
+            cur_atts = erow.get("attachments") if isinstance(erow.get("attachments"), list) else []
+            removed = [a for a in cur_atts if isinstance(a, dict) and a.get("file_token") == tok]
+            if not removed:
+                raise LookupError("找不到指定的憑證附件")
+            new_atts = [a for a in cur_atts if not (isinstance(a, dict) and a.get("file_token") == tok)]
+
+            cur.execute(
+                "SELECT storage_path FROM attachments WHERE ledger_code = %s AND table_name = '收支帳本' AND record_id = %s AND token = %s",
+                (ledger, rid, tok),
+            )
+            arow = cur.fetchone()
+            if arow and arow.get("storage_path"):
+                cand = (root / arow["storage_path"]).resolve()
+                try:
+                    cand.relative_to(root)
+                    unlink_paths.append(cand)
+                except ValueError:
+                    pass
+            cur.execute(
+                "DELETE FROM attachments WHERE ledger_code = %s AND table_name = '收支帳本' AND record_id = %s AND token = %s",
+                (ledger, rid, tok),
+            )
+            cur.execute(
+                """
+                UPDATE t_cf_entry
+                SET attachments = %s, updated_at = now()
+                WHERE ledger_code = %s AND record_id = %s
+                """,
+                (Jsonb(new_atts), ledger, rid),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_logs (ledger_code, table_name, record_id, action, ym_key, operator, summary, before_data)
+                VALUES (%s, '收支帳本', %s, 'UPDATE', %s, %s, %s, %s)
+                """,
+                (ledger, rid, ym, who, f"移除憑證附件：{removed[0].get('name', tok)}", Jsonb(removed[0])),
+            )
+            _assert_single_ledger_write(cur, ledger)
+        conn.commit()
+    _unlink_quiet(unlink_paths)
+    return {"ok": True, "record_id": rid, "file_token": tok, "attachments": new_atts}

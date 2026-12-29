@@ -75,14 +75,14 @@
     <span class="nav-t">新增提領</span>
   </button>
 
-  <div class="nav-label">雜支管理</div>
-  <button class="nav" data-view="expense" data-group="雜支管理" title="雜支帳本">
+  <div class="nav-label">收支管理</div>
+  <button class="nav" data-view="cashflow" data-group="收支管理" title="收支帳本">
     <svg class="ic" aria-hidden="true" style="--c:#0891B2;--s:#E6F6FA" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 2h10v12l-2-1.3L9 14l-2-1.3L5 14l-2-1.3z"/><path d="M5.5 5.5h5M5.5 8.5h5M5.5 11h3"/></svg>
-    <span class="nav-t">雜支帳本</span>
+    <span class="nav-t">收支帳本</span>
   </button>
-  <button class="nav" data-view="expense-sub" data-group="雜支管理" title="新增細項">
+  <button class="nav" data-view="cf-subjects" data-group="收支管理" title="科目管理">
     <svg class="ic" aria-hidden="true" style="--c:#6C5CE7;--s:#F1EEFF" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.4 8.6V3.2h5.4l5.8 5.8-5.4 5.4z"/><circle cx="5.3" cy="5.9" r="1"/></svg>
-    <span class="nav-t">新增細項</span>
+    <span class="nav-t">科目管理</span>
   </button>
 
   <div class="nav-label">基礎資訊</div>
@@ -998,168 +998,203 @@
     <div class="hint">資料來自 PostgreSQL「16 提領明細」。點任一列或操作按鈕可編輯／刪除；新增與異動會自動清除「批次提領」快取以重新彙算已提領與未提領金額。</div>
   </section>
 
-  <!-- ============ 雜支帳本（單一統一表「17 雜支帳本」：營運商×月總帳矩陣 ＋ 統一流水帳） ============ -->
-  <section class="view" id="v-expense">
+  <!-- ============ 收支帳本（收支流水帳 ＋ 月度彙總表 ＋ 憑證圖片上傳） ============ -->
+  <section class="view" id="v-cashflow">
     <div class="top">
-      <div><h1>雜支帳本</h1>
-        <p>單一統一表「17 雜支帳本」· 整合雜支、廣告充值與預支，即時自動彙總營運商月帳、零對帳誤差。</p></div>
+      <div><h1>收支帳本</h1>
+        <p>日常收入與支出流水帳，支援憑證圖片／PDF 上傳預覽、付款方式統計與營業項目／會計科目月度彙總。</p></div>
       <div class="sp">
-        <span class="chip" id="expCount">—</span>
-        <button class="btn" id="expExport">匯出 CSV</button>
-        <button class="btn pri" id="expAdd">＋ 新增一筆</button>
+        <span class="chip" id="cfCount">—</span>
+        <button type="button" class="btn" id="cfExport">匯出 CSV</button>
+        <button type="button" class="btn pri" id="cfAdd">＋ 新增一筆</button>
       </div>
     </div>
 
-    <div class="kpis kbx" id="expKpis"></div>
+    <div class="kpis kbx" id="cfKpis"></div>
 
     <div class="card">
       <div class="card-h">
-        <div class="ov-ph-tabs" role="tablist" aria-label="雜支帳本視角切換">
-          <button type="button" class="ov-ph-tab on" id="expTabMat" data-exp-view="mat">營運商 × 月份總帳</button>
-          <button type="button" class="ov-ph-tab" id="expTabList" data-exp-view="list">統一明細流水帳</button>
+        <div class="ov-ph-tabs" role="tablist" aria-label="收支帳本視角切換">
+          <button type="button" class="ov-ph-tab on" id="cfTabList" data-cf-view="list">收支流水帳</button>
+          <button type="button" class="ov-ph-tab" id="cfTabSum" data-cf-view="summary">月度彙總表</button>
         </div>
-        <span class="sub" id="expSub">載入中…</span>
+        <span class="sub" id="cfSub">載入中…</span>
       </div>
 
-      <!-- 視角 A：營運商 × 月份總帳矩陣（預設） -->
-      <div id="expMatPane">
-        <div class="filters">
-          <input id="expMatQ" placeholder="搜尋營運商／結算年月">
-          <select id="expMatYm"><option value="">全部年月</option></select>
-          <select id="expMatOp"><option value="">全部營運商</option></select>
-          <button class="reset" id="expMatReset">清除篩選</button>
-          <span class="found" id="expMatFound"></span>
-        </div>
-        <div class="tw"><table>
-          <thead><tr>
-            <th>結算年月</th><th>營運商</th>
-            <th class="num">雜支 (=RMB)</th>
-            <th class="num">廣告充值 TWD</th>
-            <th class="num">廣告充值 (=RMB)</th>
-            <th class="num">預支 (=RMB)</th>
-            <th class="num">合計折合 RMB</th>
-            <th>組成（雜／充／預）</th>
-            <th>明細</th>
-          </tr></thead>
-          <tbody id="tbExpMat"></tbody>
-        </table></div>
-        <div class="empty" id="emExpMat" style="display:none">沒有符合條件的營運商月帳</div>
-        <div class="filters" id="expMatPager" style="border-top:1px solid var(--line2)">
-          <button class="btn" id="expMatPrev">← 上一頁</button>
-          <span class="found" id="expMatPage" style="margin-left:0">第 1 頁</span>
-          <button class="btn" id="expMatNext">下一頁 →</button>
-          <span class="fl">每頁</span>
-          <select id="expMatSize">
-            <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
-          </select>
-          <span class="found" id="expMatRange"></span>
-        </div>
-      </div>
-
-      <!-- 視角 B：統一明細流水帳（三色膠囊秒切全類／雜支／廣告充值／預支） -->
-      <div id="expListPane" style="display:none">
+      <!-- 視角 A：收支流水帳（預設） -->
+      <div id="cfListPane">
         <div class="filters" style="background:#fff;border-bottom:1px solid var(--line2)">
-          <div class="ov-ph-tabs" id="expCatTabs" role="tablist" aria-label="費用類別快篩">
-            <button type="button" class="ov-ph-tab on" data-exp-cat="">全部 <b id="expCatAll">0</b></button>
-            <button type="button" class="ov-ph-tab" data-exp-cat="雜支">雜支 <b id="expCatMisc">0</b></button>
-            <button type="button" class="ov-ph-tab w" data-exp-cat="廣告充值">廣告充值 <b id="expCatChg">0</b></button>
-            <button type="button" class="ov-ph-tab r" data-exp-cat="預支">預支 <b id="expCatAdv">0</b></button>
+          <div class="ov-ph-tabs" id="cfTypeTabs" role="tablist" aria-label="收支類型快篩">
+            <button type="button" class="ov-ph-tab on" data-cf-type="">全部 <b id="cfTypeAll">0</b></button>
+            <button type="button" class="ov-ph-tab r" data-cf-type="支出">支出 <b id="cfTypeExp">0</b></button>
+            <button type="button" class="ov-ph-tab g" data-cf-type="收入">收入 <b id="cfTypeInc">0</b></button>
           </div>
-          <span class="found" id="expListFound"></span>
+          <span class="found" id="cfListFound"></span>
         </div>
         <div class="filters">
-          <input id="expListQ" placeholder="搜尋編號／營運商／備註／信用卡">
-          <select id="expListYm"><option value="">全部年月</option></select>
-          <select id="expListOp"><option value="">全部營運商</option></select>
-          <select id="expListCur"><option value="">全部幣別</option>
-            <option value="RMB">RMB</option><option value="TW">TW</option></select>
-          <select id="expListCard"><option value="">全部信用卡</option></select>
-          <button class="reset" id="expListReset">清除篩選</button>
+          <select id="cfYm"><option value="">全部年月</option></select>
+          <select id="cfProj"><option value="">全部項目</option></select>
+          <select id="cfSubj"><option value="">全部科目</option></select>
+          <select id="cfChan"><option value="">全部金流</option></select>
+          <select id="cfVouch"><option value="">全部憑證</option></select>
+          <select id="cfHasAtt">
+            <option value="">附件不限</option>
+            <option value="yes">有憑證圖片/PDF</option>
+            <option value="no">無憑證附件</option>
+          </select>
+          <input id="cfQ" placeholder="搜尋摘要／科目／廠商／支付者／備註">
+          <button type="button" class="reset" id="cfReset">清除篩選</button>
         </div>
         <div class="tw"><table class="tight">
           <thead><tr>
-            <th>編號</th><th>日期</th><th>結算年月</th><th>營運商</th>
-            <th>費用類別</th><th>細項分類</th><th>幣別</th>
-            <th class="num">原幣金額</th><th class="num">匯率</th><th class="num">折合 RMB</th>
-            <th>信用卡</th><th>備註</th><th>操作</th>
+            <th>歸屬年月</th><th>日期</th><th>代號</th><th>科目</th>
+            <th>摘要</th><th>憑證</th><th>收/支</th>
+            <th class="num">金額 (TWD)</th><th>金流</th>
+            <th>廠商</th><th>支付者</th><th>備註</th><th>操作</th>
           </tr></thead>
-          <tbody id="tbExpList"></tbody>
+          <tbody id="tbCfList"></tbody>
         </table></div>
-        <div class="empty" id="emExpList" style="display:none">沒有符合條件的帳本明細</div>
-        <div class="filters" id="expListPager" style="border-top:1px solid var(--line2)">
-          <button class="btn" id="expListPrev">← 上一頁</button>
-          <span class="found" id="expListPage" style="margin-left:0">第 1 頁</span>
-          <button class="btn" id="expListNext">下一頁 →</button>
+        <div class="empty" id="emCfList" style="display:none">沒有符合條件的收支明細</div>
+        <div class="filters" id="cfListPager" style="border-top:1px solid var(--line2)">
+          <button type="button" class="btn" id="cfListPrev">← 上一頁</button>
+          <span class="found" id="cfListPage" style="margin-left:0">第 1 頁</span>
+          <button type="button" class="btn" id="cfListNext">下一頁 →</button>
           <span class="fl">每頁</span>
-          <select id="expListSize">
+          <select id="cfListSize">
             <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
           </select>
-          <span class="found" id="expListRange"></span>
+          <span class="found" id="cfListRange"></span>
+        </div>
+      </div>
+
+      <!-- 視角 B：月度彙總表（付款方式總額 ＋ 營業項目結餘 ＋ 會計科目彙總） -->
+      <div id="cfSumPane" style="display:none">
+        <div class="filters">
+          <select id="cfSumYm"><option value="">全部年月</option></select>
+          <input id="cfSumQ" placeholder="搜尋項目代號／會計科目">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);cursor:pointer">
+            <input type="checkbox" id="cfSumNonZero" checked> 僅顯示有發生額
+          </label>
+          <button type="button" class="reset" id="cfSumReset">清除篩選</button>
+          <span class="found" id="cfSumFound"></span>
+        </div>
+
+        <div class="cf-ch-grid" id="cfChannelGrid"></div>
+
+        <div class="cf-sum-split">
+          <div class="cf-sub-card">
+            <div class="card-h">
+              <h3>營業項目結餘表（A～Y）</h3>
+              <span class="sub">點任一列可下鑽該營業項目之收支流水明細</span>
+            </div>
+            <div class="tw"><table>
+              <thead><tr>
+                <th style="width:90px">項目代號</th><th>營業項目</th>
+                <th class="num">收入</th><th class="num">支出</th>
+                <th class="num">結餘（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
+              </tr></thead>
+              <tbody id="tbCfProjSum"></tbody>
+            </table></div>
+            <div class="empty" id="emCfProjSum" style="display:none">沒有符合條件的營業項目彙總</div>
+          </div>
+
+          <div class="cf-sub-card">
+            <div class="card-h">
+              <h3>會計科目彙總表</h3>
+              <span class="sub">點任一列可下鑽該會計科目之收支流水明細</span>
+            </div>
+            <div class="tw"><table>
+              <thead><tr>
+                <th style="width:110px">科目代碼</th><th>會計科目</th><th style="width:120px">歸屬項目</th>
+                <th class="num">收入</th><th class="num">支出</th>
+                <th class="num">淨額（收入−支出）</th><th class="num">筆數</th><th style="width:88px">明細</th>
+              </tr></thead>
+              <tbody id="tbCfSubjSum"></tbody>
+            </table></div>
+            <div class="empty" id="emCfSubjSum" style="display:none">沒有符合條件的會計科目彙總</div>
+          </div>
         </div>
       </div>
     </div>
-    <div class="hint">所有資料統一寫入 PostgreSQL「17 雜支帳本」單表管理；點任一「營運商 × 月份」列可展開當月全部分類明細並直接新增、編輯或刪除。</div>
+    <div class="hint">說明：點任一流水帳列可開啟編輯並上傳／預覽憑證圖片或 PDF（編輯抽屜內支援直接拖放檔案或 Ctrl+V 貼上截圖）；若該歸屬月份已於「系統設定 → 月度關帳鎖定」鎖定，將自動禁止異動。</div>
   </section>
 
-  <!-- ============ 新增細項（雜支帳本細項分類管理） ============ -->
-  <section class="view" id="v-expense-sub">
+  <!-- ============ 科目管理（營業項目與會計科目主檔） ============ -->
+  <section class="view" id="v-cf-subjects">
     <div class="top">
-      <div><h1>新增細項</h1>
-        <p>管理「17 雜支帳本」的細項分類選項，支援新增、修改與停用刪除；異動後即時同步至新增雜支表單，刪除不影響歷史雜支帳目。</p></div>
+      <div><h1>科目管理</h1>
+        <p>管理收支帳本的營業項目代號（A～Y）與會計科目（A001～Y002），支援新增、修改與軟刪除停用；停用不影響歷史帳目。</p></div>
       <div class="sp">
-        <span class="chip" id="expSubCount">—</span>
-        <button type="button" class="btn" id="expSubGoExpense">← 返回雜支帳本</button>
-        <button type="button" class="btn pri" id="expSubAddBtn">＋ 新增細項分類</button>
+        <span class="chip" id="cfMetaCount">—</span>
+        <button type="button" class="btn" id="cfMetaGoLedger">← 返回收支帳本</button>
+        <button type="button" class="btn pri" id="cfMetaAddBtn">＋ 新增會計科目</button>
       </div>
     </div>
 
-    <div class="kpis kbx" id="expSubKpis"></div>
+    <div class="kpis kbx" id="cfMetaKpis"></div>
 
     <div class="card">
       <div class="card-h">
-        <h2>細項分類清單</h2>
-        <span class="sub" id="expSubMeta">即時持久化至 PostgreSQL，與雜支帳本新增表單同步</span>
+        <div class="ov-ph-tabs" role="tablist" aria-label="科目管理分頁切換">
+          <button type="button" class="ov-ph-tab on" id="cfMetaTabSubj" data-cf-mtab="subjects">會計科目</button>
+          <button type="button" class="ov-ph-tab" id="cfMetaTabProj" data-cf-mtab="projects">營業項目</button>
+        </div>
+        <span class="sub" id="cfMetaSub">即時持久化至 PostgreSQL，與收支帳本表單即時同步</span>
       </div>
-      <div class="filters exp-sub-bar exp-sub-quick" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
-        <span class="fl" style="font-weight:500;color:var(--ink2)">快速新增</span>
-        <input id="expSubQuickName" placeholder="輸入細項分類名稱（例：包材費、快遞運費）" maxlength="50">
-        <button type="button" class="btn pri sm" id="expSubQuickAdd">＋ 新增分類</button>
-        <span class="sub exp-sub-tip" style="font-size:12px;color:var(--ink3)">自動去除前後空白，拒絕空白與重名</span>
+
+      <!-- 分頁 1：會計科目 -->
+      <div id="cfMetaSubjPane">
+        <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
+          <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增科目</span>
+          <select id="cfQuickSubjProj" style="min-width:140px"><option value="">選擇歸屬項目</option></select>
+          <input id="cfQuickSubjCode" placeholder="科目代碼（例：E008）" maxlength="20" style="width:150px">
+          <input id="cfQuickSubjName" placeholder="科目名稱（例：蝦皮包材）" maxlength="60" style="width:220px">
+          <button type="button" class="btn pri sm" id="cfQuickSubjAdd">＋ 新增科目</button>
+        </div>
+        <div class="filters">
+          <select id="cfMetaSubjProjFilter"><option value="">全部營業項目</option></select>
+          <input id="cfMetaSubjQ" placeholder="搜尋科目代碼／名稱">
+          <button type="button" class="reset" id="cfMetaSubjReset">清除篩選</button>
+          <span class="found" id="cfMetaSubjFound"></span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th style="width:80px">排序</th><th style="width:110px">科目代碼</th>
+            <th>會計科目名稱</th><th style="width:150px">歸屬項目</th>
+            <th class="num" style="width:110px">歷史引用</th><th style="width:160px">更新時間</th>
+            <th style="width:150px">操作</th>
+          </tr></thead>
+          <tbody id="tbCfSubjects"></tbody>
+        </table></div>
+        <div class="empty" id="emCfSubjects" style="display:none">沒有符合條件的會計科目</div>
       </div>
-      <div class="filters exp-sub-bar">
-        <input id="expSubQ" placeholder="搜尋細項分類名稱">
-        <select id="expSubUsageFilter">
-          <option value="">全部引用狀態</option>
-          <option value="used">已有歷史帳目引用</option>
-          <option value="unused">尚未引用（0 筆）</option>
-        </select>
-        <button type="button" class="reset" id="expSubReset">清除篩選</button>
-        <span class="found" id="expSubFound"></span>
-      </div>
-      <div class="tw"><table>
-        <thead><tr>
-          <th style="width:86px">排序</th>
-          <th>細項分類名稱</th>
-          <th>歷史帳目引用</th>
-          <th>建立時間</th>
-          <th>更新時間</th>
-          <th style="width:150px">操作</th>
-        </tr></thead>
-        <tbody id="tbExpSub"></tbody>
-      </table></div>
-      <div class="empty" id="emExpSub" style="display:none">沒有符合條件的細項分類</div>
-      <div class="filters" id="expSubPager" style="border-top:1px solid var(--line2)">
-        <button type="button" class="btn" id="expSubPrev">← 上一頁</button>
-        <span class="found" id="expSubPage" style="margin-left:0">第 1 頁</span>
-        <button type="button" class="btn" id="expSubNext">下一頁 →</button>
-        <span class="fl">每頁</span>
-        <select id="expSubSize">
-          <option value="20">20 筆</option><option value="50">50 筆</option><option value="100">100 筆</option>
-        </select>
-        <span class="found" id="expSubRange"></span>
+
+      <!-- 分頁 2：營業項目 -->
+      <div id="cfMetaProjPane" style="display:none">
+        <div class="filters" style="background:#FAFBFD;border-bottom:1px solid var(--line2)">
+          <span class="fl" style="font-weight:600;color:var(--ink2)">快速新增項目</span>
+          <input id="cfQuickProjCode" placeholder="項目代號（例：Q）" maxlength="10" style="width:140px">
+          <input id="cfQuickProjName" placeholder="營業項目名稱（例：新業務）" maxlength="40" style="width:220px">
+          <button type="button" class="btn pri sm" id="cfQuickProjAdd">＋ 新增項目</button>
+        </div>
+        <div class="filters">
+          <input id="cfMetaProjQ" placeholder="搜尋項目代號／名稱">
+          <button type="button" class="reset" id="cfMetaProjReset">清除篩選</button>
+          <span class="found" id="cfMetaProjFound"></span>
+        </div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th style="width:80px">排序</th><th style="width:100px">項目代號</th>
+            <th>營業項目名稱</th><th class="num" style="width:110px">旗下科目數</th>
+            <th class="num" style="width:110px">歷史引用</th><th style="width:160px">更新時間</th>
+            <th style="width:150px">操作</th>
+          </tr></thead>
+          <tbody id="tbCfProjects"></tbody>
+        </table></div>
+        <div class="empty" id="emCfProjects" style="display:none">沒有符合條件的營業項目</div>
       </div>
     </div>
-    <div class="hint">說明：刪除細項分類採用「停用（軟刪除）」機制，僅會從「新增雜支表單」的細項分類選項中移除，絕對不會刪除或修改任何歷史雜支帳目；歷史帳目仍可完整查詢、統計、顯示與編輯原分類，日後亦可重新新增同名分類。</div>
+    <div class="hint">說明：停用會計科目或營業項目採用「軟刪除」機制，僅會從新增表單選單隱藏，不會修改或刪除任何歷史收支帳目；欲停用營業項目時，須先停用或改派其底下啟用中的會計科目。</div>
   </section>
 
   <!-- ============ 公司 ============ -->
@@ -1552,7 +1587,6 @@
         <div class="filters">
           <input id="spreadQ" placeholder="搜尋營運商名稱／備註" style="width:220px">
           <button type="button" class="btn" id="spreadAllHistBtn">📋 全部歷史紀錄</button>
-          <button type="button" class="btn" id="spreadRecalcBtn">🔄 試算並回溯修正歷史雜支</button>
           <button type="button" class="btn pri" id="spreadAddBtn">＋ 新增匯差規則</button>
           <span class="found" id="spreadFound"></span>
         </div>
@@ -1566,7 +1600,7 @@
         </table></div>
         <div class="empty" id="emSpreadOv" style="display:none">目前沒有符合條件的營運商</div>
       </div>
-      <div class="hint">真實結算匯率 = 實際結算匯率 + 營運商固定加點匯差（支援正負數，如 +0.03 或 -0.01）。新增規則且未填迄日時，系統會自動把該營運商原先「至今有效」的舊規則迄日補成新起日的前一天，確保歷史月份不受調價影響。點各營運商的「歷史」或上方「📋 全部歷史紀錄」可在抽屜中檢視／編輯／刪除歷史異動；雜支帳本歷史台幣（TW）紀錄可點「🔄 試算並回溯修正歷史雜支」批次更新（已關帳月份會自動跳過保護）。</div>
+      <div class="hint">真實結算匯率 = 實際結算匯率 + 營運商固定加點匯差（支援正負數，如 +0.03 或 -0.01）。新增規則且未填迄日時，系統會自動把該營運商原先「至今有效」的舊規則迄日補成新起日的前一天，確保歷史月份不受調價影響。點各營運商的「歷史」或上方「📋 全部歷史紀錄」可在抽屜中檢視／編輯／刪除歷史異動。</div>
     </div>
   </section>
 
@@ -1596,7 +1630,7 @@
       <div class="card">
         <div class="card-h" style="flex-wrap:wrap;gap:8px">
           <h2>各月份關帳狀態</h2>
-          <span class="sub">鎖定後，系統會禁止對該月份的進帳、錢包、提領、雜支、稅單、對帳單進行新增、修改或刪除（基礎主檔 01~05 不受影響）</span>
+          <span class="sub">鎖定後，系統會禁止對該月份的進帳、錢包、提領、收支、稅單、對帳單進行新增、修改或刪除（基礎主檔 01~05 不受影響）</span>
           <div class="sp" style="display:flex;gap:8px;align-items:center">
             <input id="clManualYm" placeholder="手動指定年月（如 202611）" style="height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;width:190px;font-size:13px">
             <button type="button" class="btn pri sm" id="clManualLockBtn">🔒 鎖定指定月份</button>
@@ -1605,7 +1639,7 @@
         <div class="tw"><table>
           <thead><tr>
             <th>結算月份</th><th>狀態</th><th class="num">進帳報表</th><th class="num">錢包報表</th>
-            <th class="num">提領明細</th><th class="num">雜支帳本</th><th class="num">海關稅單</th>
+            <th class="num">提領明細</th><th class="num">收支帳本</th><th class="num">海關稅單</th>
             <th class="num">對帳單</th><th>鎖定時間／備註</th><th>操作</th>
           </tr></thead>
           <tbody id="tbClosing"></tbody>
@@ -1890,6 +1924,27 @@
   </div>
 </aside>
 
+<div class="cf-lb" id="cfLightbox" role="dialog" aria-modal="true" aria-label="憑證圖片預覽">
+  <div class="cf-lb-card">
+    <div class="cf-lb-h">
+      <div class="cf-lb-title" id="cfLbTitle">憑證預覽</div>
+      <button type="button" class="x" id="cfLbClose" aria-label="關閉預覽">×</button>
+    </div>
+    <div class="cf-lb-b" id="cfLbBody"></div>
+    <div class="cf-lb-f">
+      <div class="sp" style="display:flex;gap:8px;align-items:center">
+        <button type="button" class="btn sm" id="cfLbPrev">← 上一張</button>
+        <span class="sub" id="cfLbIdx" style="font-size:12.5px">1 / 1</span>
+        <button type="button" class="btn sm" id="cfLbNext">下一張 →</button>
+      </div>
+      <div class="sp" style="display:flex;gap:8px;align-items:center">
+        <a class="btn sm" id="cfLbNewTab" target="_blank" rel="noopener">新分頁開啟</a>
+        <a class="btn pri sm" id="cfLbDownload" download>下載原檔</a>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script src="/static/js/core/state_utils.js"></script>
@@ -1901,7 +1956,7 @@
 <script src="/static/js/pages/upload_history.js"></script>
 <script src="/static/js/pages/tax.js"></script>
 <script src="/static/js/pages/withdraw.js"></script>
-<script src="/static/js/pages/expense.js"></script>
+<script src="/static/js/pages/cashflow.js"></script>
 <script src="/static/js/pages/settings.js"></script>
 <script src="/static/js/pages/rate.js"></script>
 <script src="/static/js/pages/overview.js"></script>

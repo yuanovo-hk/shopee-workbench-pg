@@ -14,6 +14,7 @@ from parse_utils import parse_num
 import pg_db as DB
 import v3_common as V
 import wb_backup as BKP
+import wb_cashflow as CF
 import wb_core as C
 import wb_notify as NFY
 import wb_tax_review as TR
@@ -2042,6 +2043,10 @@ class H(BaseHTTPRequestHandler):
                 self._send(fetch_expenses(force))
             elif p == "/api/expense-subitems":
                 self._send(fetch_expense_subitems(force))
+            elif p == "/api/cashflow":
+                self._send(CF.fetch_cashflow(force))
+            elif p == "/api/cashflow/meta":
+                self._send(CF.fetch_cf_meta(force))
             elif p == "/api/rates":
                 self._send(fetch_rates(force))
             elif p == "/api/rates/spreads":
@@ -2256,6 +2261,101 @@ class H(BaseHTTPRequestHandler):
                 code = res.get("code")
                 status = 423 if code == "ERR_MONTH_LOCKED" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200))
                 self._send(res, status)
+
+            elif p == "/api/cashflow/create":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = CF.cf_create_entry(rec)
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200))
+                self._send(res, status)
+
+            elif p == "/api/cashflow/update":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = CF.cf_update_entry(body.get("record_id") or rec.get("record_id"), rec)
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (404 if code == "ERR_NOT_FOUND" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200)))
+                self._send(res, status)
+
+            elif p == "/api/cashflow/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_delete_entry(body.get("record_id"))
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (404 if code == "ERR_NOT_FOUND" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200)))
+                self._send(res, status)
+
+            elif p == "/api/cashflow/attachment/upload":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_upload_attachment(
+                    body.get("record_id"),
+                    body.get("name"),
+                    body.get("data"),
+                    body.get("mime") or "",
+                )
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (404 if code == "ERR_NOT_FOUND" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200)))
+                self._send(res, status)
+
+            elif p == "/api/cashflow/attachment/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_delete_attachment(body.get("record_id"), body.get("file_token"))
+                code = res.get("code")
+                status = 423 if code == "ERR_MONTH_LOCKED" else (404 if code == "ERR_NOT_FOUND" else (400 if code == "ERR_BAD_REQUEST" else (500 if not res.get("ok") else 200)))
+                self._send(res, status)
+
+            elif p == "/api/cashflow/projects/create":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = CF.cf_create_project(rec)
+                self._send(res, 400 if not res.get("ok") else 200)
+
+            elif p == "/api/cashflow/projects/update":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                if "record_id" in body and "record_id" not in rec:
+                    rec = dict(rec, record_id=body["record_id"])
+                res = CF.cf_update_project(rec)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
+
+            elif p == "/api/cashflow/projects/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_delete_project(body)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
+
+            elif p == "/api/cashflow/subjects/create":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                res = CF.cf_create_subject(rec)
+                self._send(res, 400 if not res.get("ok") else 200)
+
+            elif p == "/api/cashflow/subjects/update":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                rec = body.get("record") if isinstance(body.get("record"), dict) else body
+                if "record_id" in body and "record_id" not in rec:
+                    rec = dict(rec, record_id=body["record_id"])
+                res = CF.cf_update_subject(rec)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
+
+            elif p == "/api/cashflow/subjects/delete":
+                if not body:
+                    self._send(api_err("缺少 JSON body", "ERR_BAD_REQUEST"), 400); return
+                res = CF.cf_delete_subject(body)
+                code = res.get("code")
+                self._send(res, 404 if code == "ERR_NOT_FOUND" else (400 if not res.get("ok") else 200))
 
             elif p in ("/api/expenses/update", "/api/expenses/detail/update"):
                 if not body:
