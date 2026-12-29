@@ -895,3 +895,7 @@ table.tight td{padding:7px 8px;font-size:13.5px}
 .cf-scope-sel.sc-expense{background:#FFF5F5;border-color:#F5B8B3;color:#B42318}
 .cf-scope-sel.sc-income{background:#ECFDF3;border-color:#A6F4C5;color:#067647}
 .cf-scope-sel.sc-both{background:#F8FAFC;border-color:var(--line);color:var(--ink2)}
+
+/* 篩選列內複選框重置（覆蓋 .filters input 的 width:180px / height:36px） */
+.filters .cf-chk-wrap{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);cursor:pointer;white-space:nowrap;user-select:none;padding:0 4px}
+.filters .cf-chk-wrap input[type="checkbox"]{width:15px !important;height:15px !important;min-width:15px;padding:0 !important;margin:0;flex:0 0 auto;accent-color:var(--brand);cursor:pointer}

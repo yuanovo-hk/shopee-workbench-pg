@@ -1140,8 +1140,8 @@
         <select id="cfSumProj"><option value="">全部營業項目</option></select>
         <select id="cfSumSubj"><option value="">全部會計科目</option></select>
         <input id="cfSumQ" placeholder="關鍵字篩選項目／科目">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);cursor:pointer">
-          <input type="checkbox" id="cfSumNonZero" checked> 僅顯示有發生額
+        <label class="cf-chk-wrap">
+          <input type="checkbox" id="cfSumNonZero" checked> <span>僅顯示有發生額</span>
         </label>
         <button type="button" class="reset" id="cfSumReset">清除篩選</button>
         <span class="found" id="cfSumFound"></span>
